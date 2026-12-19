@@ -283,6 +283,32 @@ function signingReport(overrides = {}) {
   };
 }
 
+function desktopReports() {
+  const fixtures = [], packaged = [];
+  for (const name of ["shell","counter","virtual-list","shadcn","workbench","excalidraw"]) {
+    for (const variant of ["A","B","C"]) {
+      const runtime = evidenceReport().artifacts[variant === "A" ? "reference" : "compact"].artifact;
+      const executableSha256 = (fixtures.length + 1).toString(16).padStart(64,"0");
+      fixtures.push({
+        name, variant, executableSha256, templateSha256:runtime.sha256, runtimeBytes:runtime.size,
+        packBytes:100, packSha256:"b".repeat(64), input:"e".repeat(64), wholeExecutableBytes:runtime.size + 100,
+        hooks:true, compiled:variant === "C" && name !== "shell",
+      });
+      packaged.push({name,variant,sha256:executableSha256,passed:true,diffRatio:0,reopened:true});
+    }
+  }
+  const installation = {
+    schema:1, ephemeralOnly:true, developerHooks:true, offline:true,
+    kind:"AppImage", target:"linux-x86_64", templateSha256:COMPACT_SHA,
+    damagedUpdateRejected:true, storagePreserved:true,
+    launches:["1.0.0","1.0.0","1.1.0","1.0.0","1.0.0"],
+    releases:["1.0.0","1.1.0"].map((version,i) => ({
+      version, imageBytes:900, executableBytes:1100, sha256:String(i+5).repeat(64),
+    })),
+  };
+  return {fixtures, packaged, installation};
+}
+
 function writeCompleteEvidence(t, { skip = [], mutations = {} } = {}) {
   const dir = tempDir(t);
   const platformDir = path.join(dir, PLATFORM);
@@ -290,6 +316,12 @@ function writeCompleteEvidence(t, { skip = [], mutations = {} } = {}) {
   if (!skip.includes("evidence")) put("evidence.json", mutations.evidence ?? evidenceReport());
   if (!skip.includes("smoke")) put("smoke.json", mutations.smoke ?? smokeReport());
   if (!skip.includes("rollback")) put("rollback.json", mutations.rollback ?? rollbackReport());
+  const desktop = desktopReports();
+  if (!skip.includes("apps")) {
+    put("apps/fixtures.json", mutations.fixtures ?? desktop.fixtures);
+    put("apps/packaged.json", mutations.packaged ?? desktop.packaged);
+  }
+  if (!skip.includes("installation")) put("installation.json", mutations.installation ?? desktop.installation);
   if (!skip.includes("audit")) writeJson(path.join(dir, "audit.json"), mutations.audit ?? auditReport());
   if (!skip.includes("matrix")) writeJson(path.join(dir, "matrix.json"), mutations.matrix ?? matrixReport());
   if (!skip.includes("benchmark")) writeJson(path.join(dir, "benchmark.json"), mutations.benchmark ?? benchmarkReport());
@@ -593,4 +625,37 @@ test("evidence must bind to the signed platform artifacts before promotion", asy
   const blockedRollback = await evaluateReleaseGate({ ...BASE_GATE_OPTIONS, "evidence-dir": dirRollback });
   assert.equal(blockedRollback.verdict, "blocked");
   assert.equal(blockedRollback.criteria.find((criterion) => criterion.id === "rollback-rehearsal").status, "blocked");
+});
+
+
+test("M8 requires the native installer and all packaged variants for the measured templates", async t => {
+  const evaluate = options => evaluateReleaseGate({...BASE_GATE_OPTIONS, "evidence-dir":writeCompleteEvidence(t,options)});
+  for (const skip of ["apps", "installation"]) {
+    assert.equal((await evaluate({skip:[skip]})).verdict,"blocked");
+  }
+  const old = desktopReports();
+  delete old.installation.templateSha256;
+  assert.equal((await evaluate({mutations:old})).verdict,"blocked");
+  for (const change of [
+    d => d.fixtures.pop(),
+    d => d.fixtures[1].input = "c".repeat(64),
+    d => d.fixtures[5].compiled = false,
+    d => d.fixtures[6].templateSha256 = COMPACT_SHA,
+    d => d.packaged[11].diffRatio = 0.00501,
+    d => d.packaged[15].sha256 = "f".repeat(64),
+    d => d.packaged[17].reopened = false,
+    d => d.packaged[16] = d.packaged[17],
+    d => d.installation.templateSha256 = REFERENCE_SHA,
+    d => d.installation.target = "windows-x86_64",
+    d => d.installation.launches[3] = "1.1.0",
+    d => d.installation.releases[1].sha256 = d.installation.releases[0].sha256,
+    d => d.installation.damagedUpdateRejected = false,
+    d => d.installation.storagePreserved = false,
+  ]) {
+    const mutations = desktopReports();
+    change(mutations);
+    const result = await evaluate({mutations});
+    assert.equal(result.verdict,"fail",String(change));
+    assert.equal(result.promotionAllowed,false);
+  }
 });

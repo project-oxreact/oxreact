@@ -10,7 +10,7 @@ back to V8. Linux is the primary validation platform. The release criteria are u
 | --- | --- | --- |
 | M0 | Six-fixture ledgers and paired startup, interaction, memory, pan and typing runs | Linux measurements miss performance budgets. The other platforms need paired workloads. |
 | M1 | Shared document host contract and engine probes | Several realm, loader, clone and worker operations are still engine-specific. |
-| M2 | Linux counter in a separate V8-free executable, with source and bytecode paths | The parser and original sources remain. Clean-machine verification is outstanding. |
+| M2 | Linux counter in a separate V8-free executable, with source and bytecode paths | Isolated Linux packaging and headless launch passed. The parser and original sources remain. |
 | M3 | Unmodified React apps, Excalidraw traces and artifact rejection checks | Linux passed all 12 comparison lanes under the existing exceptions. Multi-window services and OS integration remain incomplete. |
 | M4 | Capability analysis and audited selection of two templates | Only developer tooling is pruned. |
 | M5 | Control-flow analysis, partial tables, opt-in rewrite tests and bytecode comparisons | Rewrites require explicit opt-in. Dynamic expressions remain generic. |
@@ -79,6 +79,16 @@ Run `node tests/aot/native.mjs target/dist/oxreact target/aot/native-app`
 to build a disposable application in all three compact modes. The fixture
 checks prelude execution, a native command, denied access to a disabled
 module and delivery of a canceled promise rejection to Rust.
+
+Native-linked compact apps configure the local Rust panic reporter before
+module setup. Use `app.crash_reports().pending()` to inspect records from
+earlier runs and `acknowledge` to remove a reviewed record. Reports live
+under the compact data directory, keyed by distribution identifier or
+app name. Set `crashReports: false` in the app configuration to disable
+recording. The native fixture triggers a recoverable panic, reads and
+acknowledges it on the next launch, verifies removal on the third and
+repeats with recording disabled. The standalone template does not enable
+this reporter. OS fault monitoring and minidumps remain unsupported.
 
 Desktop builds use the shared clipboard, file picker and external URL
 backends. Linux test control uses an isolated clipboard and queued file
@@ -296,7 +306,12 @@ result includes existing exceptions and does not authorize a release.
   A separate offline installation test launched Counter five times
   through the AppImage launcher. A damaged update was rejected, a valid
   upgrade, rollback and reinstall succeeded, and storage survived.
-  Neither test establishes production signing or network update behavior.
+  [Isolated packaging and execution](aot-release.md#isolated-linux-packaging-and-launch)
+  also passed twice on Linux with identical reports. The pipe-enabled
+  developer template measured 43,048,752 bytes, an increase of 25,344
+  bytes from the comparison build. The V8 audit found 13 loaded modules
+  including the application, with no helpers. Neither rehearsal establishes
+  production signing or network update behavior.
 
 ### Opt-in precalculation
 
@@ -454,7 +469,7 @@ establish embedding, distribution cost or platform support.
 The compact runtime supports related iframe realms, native calls and
 preludes. It reserves a bounded pool of 16 contexts for synchronous frame
 creation in one host turn. It still lacks full structured clone parity,
-multi-window support, product crash reporting and the production updater.
+multi-window support, native fault monitoring and the production updater.
 Keep V8 for applications requiring these features. Recover by reinstalling the
 last known-good signed release and rebuilding incompatible packages.
 

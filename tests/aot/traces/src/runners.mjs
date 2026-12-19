@@ -12,6 +12,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 
+import { resolveBuiltApp } from "../../../../scripts/aot/release-fixtures.mjs";
 import { chromiumVersion, findChromiumPath, pinnedChromium } from "../../../../scripts/chromium-path.mjs";
 import { ChromiumDriver } from "../../../compat/src/chromium-driver.mjs";
 import { OxreactDriver } from "../../../compat/src/oxreact-driver.mjs";
@@ -337,7 +338,7 @@ export function buildCompactBytecodeArtifact(
 
   const outBinary = path.join(stagingDir, `${fixtureId}-compact${EXE_SUFFIX}`);
   const outOxpak = path.join(stagingDir, `${fixtureId}-compact.oxpak`);
-  for (const p of [outBinary, outOxpak]) {
+  for (const p of [outBinary, outOxpak, outBinary + ".app"]) {
     if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
   }
 
@@ -369,9 +370,13 @@ export function buildCompactBytecodeArtifact(
   );
   const bytecodeBuildMs = roundMs(performance.now() - startedAt);
 
-  const packInfo = inspectPackFile(outBinary, { oxreactBin: oxreactInfo.path, timeoutMs });
+  const { executable, pack } = resolveBuiltApp(outBinary);
+  const packInfo = inspectPackFile(pack ?? executable, { oxreactBin: oxreactInfo.path, timeoutMs });
+  if (pack && packInfo.sha256 !== sha256File(outOxpak)) {
+    throw new Error("macOS resource pack differs from the inspected standalone archive");
+  }
   return {
-    executablePath: outBinary,
+    executablePath: executable,
     oxpakPath: outOxpak,
     pack: packInfo,
     bytecodeBuildMs,
@@ -718,6 +723,9 @@ export async function runControlTrace({
   const launchStart = performance.now();
   const driver = await OxreactDriver.launch({
     binaryPath: binInfo.path,
+    // In-process comparisons must keep the V8 driver on its own protocol.
+    stdioControl: engineKind === "compact" &&
+      (process.platform !== "linux" || process.env.OXREACT_CONTROL_STDIO === "1"),
     args: launchArgs,
     width: viewport.width,
     height: viewport.height,

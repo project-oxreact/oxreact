@@ -4171,6 +4171,7 @@ dependencies = [
  "oxreact-gpu",
  "oxreact-journal",
  "oxreact-layout",
+ "oxreact-native",
  "oxreact-net",
  "oxreact-paint",
  "oxreact-types",

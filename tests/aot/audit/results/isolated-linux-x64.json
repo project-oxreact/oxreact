@@ -1,0 +1,148 @@
+{
+  "schema": 1,
+  "platform": "linux-x64",
+  "headless": true,
+  "developerHooks": true,
+  "cli": {
+    "size": 11861728,
+    "sha256": "8b5ec1d3931e12b5fd062c8d3e17a56e04cca2eda783dc1905a4bfc6e9a1ba6b"
+  },
+  "template": {
+    "size": 43048752,
+    "sha256": "8c8596a71cdee51fa56523152073f1732c6cff32139dc2e6950c916f9eb7d0a0"
+  },
+  "font": {
+    "size": 410820,
+    "sha256": "baccc64becc3eb7d104b7c84d99f5314a0a1f896e2b3ea6c2f22fc08d2003bee"
+  },
+  "buildLibraries": [
+    {
+      "name": "/lib/libgcc_s.so.1",
+      "sha256": "e618cb9c90c2eb3a1dad1cfea5b6c1eebcf2e799ad805976f4ae47bdd61c716a"
+    },
+    {
+      "name": "/lib/libm.so.6",
+      "sha256": "05ce19136f2bbf9c588abc4a747d09c3adb9a5a1216de344f2609cca50f262e8"
+    },
+    {
+      "name": "/lib/libc.so.6",
+      "sha256": "5884f2c5fdfcfca450fe536c1fba8c36d89d84fb0f851522078343b402bbccd9"
+    },
+    {
+      "name": "/lib64/ld-linux-x86-64.so.2",
+      "sha256": "0460a979877b7d7c1524d800b38205b70a7b27b294f933f05cbc92a77890b3ff"
+    },
+    {
+      "name": "/lib/libfontconfig.so.1",
+      "sha256": "ea856e202615c9198c76bbd72a4de6b4bd91ad160a33eb51500ef132d8fc6536"
+    },
+    {
+      "name": "/lib/libfreetype.so.6",
+      "sha256": "0b0e16faaaed2145c89e193bc52f308bfb909ccd182fbed0d2f245329c248fca"
+    },
+    {
+      "name": "/lib/libexpat.so.1",
+      "sha256": "b290851d05411c95096a5dca2502d322c8ebd367fc50baa10fff72e78a978320"
+    },
+    {
+      "name": "/lib/libz.so.1",
+      "sha256": "c2c5f54b3ec754b47e843ca661ada7448d73a33d7fa241f342550f1ed87c7f82"
+    },
+    {
+      "name": "/lib/libbz2.so.1.0",
+      "sha256": "3265f0647d9157aaa820c5094eba03c5be0f101c49e9ffd21289978b8e1875af"
+    },
+    {
+      "name": "/lib/libpng16.so.16",
+      "sha256": "36579634fdc89d6b7b567f1a890c13194bce0ba95e65ada1f775af1e7452b398"
+    },
+    {
+      "name": "/lib/libbrotlidec.so.1",
+      "sha256": "380ec042c35705a2dbfcb3e0ed392ce7e1262d62b7e626252cd8bce4adad43f2"
+    },
+    {
+      "name": "/lib/libbrotlicommon.so.1",
+      "sha256": "98826693f4a8c563890f89ed04ab255d871948e07eabf314d10f79c895e0f03c"
+    }
+  ],
+  "runLibraries": [
+    {
+      "name": "/lib/libfontconfig.so.1",
+      "sha256": "ea856e202615c9198c76bbd72a4de6b4bd91ad160a33eb51500ef132d8fc6536"
+    },
+    {
+      "name": "/lib/libgcc_s.so.1",
+      "sha256": "e618cb9c90c2eb3a1dad1cfea5b6c1eebcf2e799ad805976f4ae47bdd61c716a"
+    },
+    {
+      "name": "/lib/libm.so.6",
+      "sha256": "05ce19136f2bbf9c588abc4a747d09c3adb9a5a1216de344f2609cca50f262e8"
+    },
+    {
+      "name": "/lib/libc.so.6",
+      "sha256": "5884f2c5fdfcfca450fe536c1fba8c36d89d84fb0f851522078343b402bbccd9"
+    },
+    {
+      "name": "/lib64/ld-linux-x86-64.so.2",
+      "sha256": "0460a979877b7d7c1524d800b38205b70a7b27b294f933f05cbc92a77890b3ff"
+    },
+    {
+      "name": "/lib/libfreetype.so.6",
+      "sha256": "0b0e16faaaed2145c89e193bc52f308bfb909ccd182fbed0d2f245329c248fca"
+    },
+    {
+      "name": "/lib/libexpat.so.1",
+      "sha256": "b290851d05411c95096a5dca2502d322c8ebd367fc50baa10fff72e78a978320"
+    },
+    {
+      "name": "/lib/libz.so.1",
+      "sha256": "c2c5f54b3ec754b47e843ca661ada7448d73a33d7fa241f342550f1ed87c7f82"
+    },
+    {
+      "name": "/lib/libbz2.so.1.0",
+      "sha256": "3265f0647d9157aaa820c5094eba03c5be0f101c49e9ffd21289978b8e1875af"
+    },
+    {
+      "name": "/lib/libpng16.so.16",
+      "sha256": "36579634fdc89d6b7b567f1a890c13194bce0ba95e65ada1f775af1e7452b398"
+    },
+    {
+      "name": "/lib/libbrotlidec.so.1",
+      "sha256": "380ec042c35705a2dbfcb3e0ed392ce7e1262d62b7e626252cd8bce4adad43f2"
+    },
+    {
+      "name": "/lib/libbrotlicommon.so.1",
+      "sha256": "98826693f4a8c563890f89ed04ab255d871948e07eabf314d10f79c895e0f03c"
+    }
+  ],
+  "reports": [
+    {
+      "compiled": false,
+      "size": 43241488,
+      "sha256": "d56c8791337c8cdb670754103590a1bba6d3d7f59ce1e14b3cfd494a6dfb2fd5",
+      "initial": "0",
+      "after": [
+        "2",
+        "inc",
+        2
+      ],
+      "width": 407,
+      "focusedButton": "+1",
+      "shutdown": true
+    },
+    {
+      "compiled": true,
+      "size": 43818760,
+      "sha256": "d82e5336be57e1f595b0d49f3cb90471c3b792ec9e8bafbb1bd8c03d3523f570",
+      "initial": "0",
+      "after": [
+        "2",
+        "inc",
+        2
+      ],
+      "width": 407,
+      "focusedButton": "+1",
+      "shutdown": true
+    }
+  ]
+}

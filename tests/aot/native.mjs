@@ -19,6 +19,7 @@ if (fs.existsSync(root) && fs.readdirSync(root).length && !fs.existsSync(path.jo
 function write(name, text) {
   const file = path.join(root, name);
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (fs.existsSync(file) && fs.readFileSync(file,"utf8") === text) return;
   fs.writeFileSync(file, text);
 }
 const env = { ...process.env, XDG_DATA_HOME: path.join(root, "data"), OXREACT_SOURCE_DIR: checkout, OXREACT_AOT_DIR: path.join(root,"cache") };
@@ -34,6 +35,7 @@ function run(exe, args, seconds) {
 write(".native-test", "compact-native\n");
 write("package.json", JSON.stringify({name:"compact-native-test",version:"1.0.0"}));
 write("oxreact.config.json",JSON.stringify({
+  name:"compact-native-test",
   native:{crate:"commands",modules:["math"]},
   preludes:[{file:"./init.js",globals:{seed:6}},{file:"./second.js"}],
 }));
@@ -61,8 +63,20 @@ oxreact-native="=${version}"
 write("commands/src/lib.rs",`use oxreact_native::{export,handlers,Module};
 #[export]
 fn multiply(left:i32, right:i32)->i32 {left*right}
+#[export]
+fn test_failure()->i32 { panic!("recoverable compact fixture panic") }
 pub fn modules()->Vec<Module> {
-    let math = Module::new("math").commands(handlers![multiply]).setup(|app| {
+    let math = Module::new("math").commands(handlers![multiply,test_failure]).setup(|app| {
+        let reports = app.crash_reports();
+        assert_eq!(reports.app().name, "compact-native-test");
+        let pending = reports.pending().unwrap();
+        for report in &pending {
+            assert_eq!(report.kind, "panic");
+            assert!(report.recovered && report.message.contains("recoverable compact fixture panic"));
+            assert_eq!(report.thread.kind, "native");
+            reports.acknowledge(&report.id).unwrap();
+        }
+        std::fs::write("previous.txt",format!("{} {}",reports.directory().is_some(),pending.len())).unwrap();
         app.on_script_error(|_, report| {
             if report.default_prevented && report.message.contains("compact fixture error") {
                 std::fs::write("script-report.txt", &report.message).unwrap();
@@ -73,6 +87,23 @@ pub fn modules()->Vec<Module> {
 }
 `);
 write("steps.json",JSON.stringify([{wait:12},{eval:"results"}]));
+const previous = path.join(root, "previous.txt");
+write("failure.json", JSON.stringify([
+  {eval:"(()=>{globalThis.recovered=false; globalThis[Symbol.for('oxreact.native')].invoke('math','test_failure',{}).catch(()=>{recovered=true});})()"},
+  {wait:1200},{eval:"recovered"},
+]));
+function verifyRecovery(exe, enabled) {
+  const launch = (trace, count) => {
+    fs.rmSync(previous, {force:true});
+    const result = JSON.parse(run(exe,["--headless","--trace",path.join(root,trace)],45));
+    assert.equal(result.shutdown,true);
+    assert.equal(fs.readFileSync(previous,"utf8"),enabled+" "+count);
+    return result;
+  };
+  assert.equal(launch("failure.json",0).results.at(-1),true);
+  launch("steps.json",enabled ? 1 : 0);
+  launch("steps.json",0);
+}
 const binary = path.join(root, "native-test"+(process.platform==="win32"?".exe":""));
 for (const flag of ["--experimental-precalculation","--no-precalculation","--compact-source"]) {
   run(cli, ["build", root, "--runtime","compact",flag,"--explain","--developer-hooks","--skip-app-build","--no-installer","--out",binary],2700);
@@ -89,5 +120,11 @@ for (const flag of ["--experimental-precalculation","--no-precalculation","--com
   assert.equal(results.length,2);
   assert.ok(results.includes("denied"));
   assert.deepEqual(results.find(Array.isArray),[42,42,6,7,8]);
+  if (flag==="--no-precalculation") verifyRecovery(exe,true);
   console.log(flag,"passed");
 }
+const config = JSON.parse(fs.readFileSync(path.join(root,"oxreact.config.json")));
+write("oxreact.config.json", JSON.stringify({...config,crashReports:false}));
+run(cli, ["build",root,"--runtime","compact","--developer-hooks","--skip-app-build","--no-installer","--out",binary],2700);
+verifyRecovery(resolveBuiltApp(binary).executable,false);
+console.log("native report opt-out passed");

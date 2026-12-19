@@ -43,6 +43,8 @@ mod platform;
 mod query;
 pub use platform::{Platform, Reply};
 mod services;
+#[cfg(feature = "app-runtime")]
+pub(crate) use services::crash_directory;
 
 self_cell::self_cell! {
     struct Engine {

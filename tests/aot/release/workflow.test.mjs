@@ -66,3 +66,17 @@ test("release evidence is isolated from restored build artifacts", () => {
   assert.match(workflow, /desktop-install\.mjs/);
   assert.match(workflow, /install-nsis\.ps1/);
 });
+
+test("full compatibility collects the paired traces and matrix in the gated platform directory", () => {
+  assert.match(workflow, /full_compatibility:\s+description:[^\n]+\s+type: boolean\s+default: false/);
+  assert.match(workflow, /inputs\.full_compatibility && steps\.build_cli\.outcome/);
+  assert.match(workflow, /playwright-core\/cli\.js install chromium/);
+  assert.match(workflow, /tests\/react-dom\/prepare\.mjs --react all/);
+  assert.match(workflow, /for mode in source bytecode/);
+  assert.match(workflow, /--engines chromium,v8,compact/);
+  assert.match(workflow, /--runtime-kind compact --variant C --preset m8/);
+  assert.match(workflow, /--compare-committed-v8/);
+  assert.match(workflow, /cp "\$dir\/report.json" "\$evidence\/matrix.json"/);
+  assert.match(workflow, /--accessibility "\$evidence\/accessibility.json"/);
+  assert.match(workflow, /exit "\$failed"/);
+});

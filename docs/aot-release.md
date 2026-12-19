@@ -14,6 +14,12 @@ evidence under the release criteria in `oxreact-aot.md`.
 
 - `gate_mode` — `report` (default) records the M8 verdict even when evidence is
   missing; `enforce` exits nonzero unless every required criterion passes.
+- `full_compatibility` runs the pinned Chromium comparisons, React
+  checkouts and all 12 M8 lanes for each platform. The default is off.
+  It increases the job timeout from 100 to 260 minutes. The workflow
+  keeps intermediate binaries and screenshots outside the upload tree
+  and copies only the trace, accessibility and matrix reports. A failed
+  trace still allows the matrix to run and report its own failures.
 - `claimed_features` — optional comma-separated list of feature promotion
   claims (`precalculation`, `uiir`, `compiled-roots`). Empty evaluates the base
   compact runtime.
@@ -46,8 +52,9 @@ The `paired-builds` matrix runs on `linux-x64` (Ubuntu 24.04), `darwin-arm64`
 7. Checks local compiled-root selection and React fallback, then links a
    native Rust module and exercises permissions, preloads and error delivery.
    Windows also checks PowerShell argument boundaries on a live subprocess.
-8. On Linux, builds two real AppImages and tests offline replacement in a
-   temporary directory. See [AppImage rehearsal](#appimage-rehearsal).
+8. Checks developer control over inherited pipes and sealed rejection.
+   Rehearses [offline desktop installation](#offline-desktop-installation-rehearsal)
+   using AppImage, DMG or NSIS on the host platform.
 9. Uploads the platform directory as the `aot-release-<platform>` artifact even
    if an earlier step failed (`if: always()`).
 
@@ -90,6 +97,35 @@ The test removes its temporary keys and installation. It uses developer
 hooks. Production keys, notarization, Authenticode, the network updater
 and FUSE mounts remain outside this check. CI stores the installation
 results separately from the portable rollback fixture.
+
+## Isolated Linux packaging and launch
+
+On x86-64 Linux with Bubblewrap, user namespaces, glibc and Fontconfig,
+use the same local builds as the installer test. Run only with trusted
+binaries. The controller runs Node and `ldd` on the host.
+
+```sh
+timeout 180s node tests/aot/isolated-linux.mjs target/dist/oxreact \
+  target/dist/oxreact-compact apps/counter/dist target/preview/isolated.json
+timeout 600s unshare --user --map-root-user --net node tests/aot/desktop-install.mjs \
+  target/dist/oxreact target/dist/oxreact-compact apps/counter/dist target/preview/offline.json
+```
+
+The first command creates a fresh filesystem and network namespace per
+build and per launch. Packaging sees the prebuilt Counter files, CLI,
+compact template, explicitly allowed system libraries and an empty output
+directory. Launch sees only the packed executable, test trace, a font and
+its configuration, the allowed runtime libraries and private system mounts.
+No Node, V8 runtime, Rust toolchain, source checkout or host home directory
+is mounted. Two rapid clicks must produce two history entries, preserve
+focus on the accessible increment button and allow a synchronous layout
+read after a write. The [recorded run](../tests/aot/audit/results/isolated-linux-x64.json)
+includes content digests for both variants and every mounted library.
+This headless check complements the separate graph, link and load audit.
+
+The second command isolates networking for the AppImage rehearsal including
+all five launches. Both checks passed locally. Neither exercises a window
+server or remote update service.
 
 ## Scripts
 
@@ -340,6 +376,11 @@ node scripts/aot/release-gate.mjs \
   --out target/aot-release/gate.json
 ```
 
+Place `installation.json`, `apps/fixtures.json` and `apps/packaged.json`
+beside each platform's `evidence.json`. The gate requires them even when
+the paired report was supplied explicitly. A missing report or older
+installation report without a template digest blocks promotion.
+
 `--evidence-dir` is scanned for `<platform>/{evidence,smoke,rollback}.json` and
 for top-level external reports (`audit.json`, `matrix.json`, `benchmark.json`,
 `accessibility.json`, `signing.json`) plus optional feature reports under
@@ -361,6 +402,8 @@ Criteria map to the M8 release checks:
 | `paired-build-evidence` | One valid evidence report per required platform, distinct V8/compact binaries, valid descriptors, consistent git revision and `Cargo.lock` / `package-lock.json` / `rust-toolchain.toml` digests. |
 | `smoke-and-negatives` | Complete smoke report per platform bound to the compact and reference artifact digests: all positive and negative cases pass, no skipped/timeout/crash, source vs bytecode manifests match expectations, screenshot dimensions match. |
 | `rollback-rehearsal` | Complete rollback report per platform bound to the artifact digests: both runtime fixture cases and every required `signing:*` case pass, restored digests match previous, no stale staging, independent signature verification and all tamper/wrong-key/wrong-app/wrong-version/wrong-target rejections pass, signed install/update/rollback restores v1, ephemeral key removed, disposable workspace removed. |
+| `packaged-apps` | All 18 executable hashes match their results and the fixture templates match the paired builds. Inputs agree across variants. Screenshots meet the 0.5% limit and both compact Excalidraw variants reopen their drawing. |
+| `offline-installation` | The native installer report matches the target and compact template digest. Two distinct versions pass the five-launch sequence, damaged update rejection and storage checks with disposable credentials. |
 | `v8-exclusion` | A passing `oxreact-v8-exclusion-audit/1` report at milestone `M8` per required platform compact binary digest, with all required evidence layers (`rustGraph`, `imports`, `linkMap`, `runtimeTrace`, `helpers`) explicitly true, Rust graph, imports/markers, link map, complete runtime load trace and helpers all clean, `v8Detected: false` and zero findings. |
 | `react-and-dom` | M8 compatibility matrix on the compact runtime matching each required platform digest: all required lanes pass, React 18.3.1 / 19.0.0 / 19.3.1 Node and runtime lanes executed and passing, tracked results unchanged. |
 | `existing-applications` | Same matrix: `react-apps`, `interactive-apps`, `library-apps`, `workbench`, `frames` passing. Unrelated matrix lane failures (for example `frames`) do not cascade into other criteria; non-frame app diagnostic counts remain visible. |
@@ -429,11 +472,10 @@ through the explicit flags:
 - The workflow matrix currently covers `linux-x64`, `darwin-arm64` and
   `win32-x64`; other supported architectures are not included by default (the
   gate accepts `--platforms` for a different required set).
-- The compatibility matrix and paired benchmark harnesses are still supplied as
-  external evidence rather than launched by the manual workflow: its gate job
-  reports `blocked` in `report` mode until complete per-platform reports and
-  production signing evidence are provided. This is deliberate fail-closed
-  behavior, not a pass by inference.
+- The full compatibility run is optional. Supply external matrix reports
+  when it is disabled. Windowed hardware benchmarks and production signing
+  evidence must always come from separate runs. Missing evidence blocks
+  promotion even when all rehearsal jobs succeed.
 - Platform audit collection requires the platform load collector tooling:
   `strace`/`readelf` on Linux, dyld library logging and `/bin/ps` on macOS, and
   PowerShell/CIM process-module queries on Windows. Missing tools or unobserved

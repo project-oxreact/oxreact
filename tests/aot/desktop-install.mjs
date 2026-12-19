@@ -24,6 +24,7 @@ const bundle = path.join(dir, "Counter.app");
 const winDir = windows ? path.join(process.env.LOCALAPPDATA,"Programs",app,"current") : null;
 if (windows) assert.ok(!fs.existsSync(path.dirname(winDir)));
 const target = hostTargetString();
+const templateSha256 = fileDigest(compact).sha256;
 const active = windows ? path.join(winDir,"app.exe") : path.join(dir, "Counter.AppImage");
 const key = path.join(dir, "test.key");
 const pub = path.join(dir, "test.pub");
@@ -160,7 +161,8 @@ try {
   uninstall();
   install(previous);
   launch(previous);
-  const report = {schema:1, target, ephemeralOnly:true, developerHooks:true, offline:true,
+  assert.equal(fileDigest(compact).sha256, templateSha256);
+  const report = {schema:1, target, templateSha256, ephemeralOnly:true, developerHooks:true, offline:true,
     kind, method:mac ? "verified DMG mount and bundle copy" : windows ?
       "per-user NSIS silent setup" : "AppImage extract-and-run with verified local file replacement",
     releases:[previous,next].map(({version,sha256,imageBytes,executableBytes}) =>
