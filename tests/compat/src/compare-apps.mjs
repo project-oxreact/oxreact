@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { comparePngBuffers } from "../../reftests/src/compare.mjs";
 import { launchable } from "../../excalidraw/src/build.mjs";
 import { ChromiumDriver } from "./chromium-driver.mjs";
+import { appScrollbarOptions } from "./driver.mjs";
 import { LIBRARY_APPS } from "./library-apps.mjs";
 import { OxreactDriver } from "./oxreact-driver.mjs";
 import { runFramePreviewScript } from "./scripts/frame-preview.mjs";
@@ -130,8 +131,10 @@ async function compareApp({
 
   // 2. Run the interaction script in the built native binary via OxreactDriver first so
   // windowed runs can report the compositor's actual viewport/DPR to Chromium.
+  const scrollbars = appScrollbarOptions(headless);
   const oxreactDriver = await OxreactDriver.launch({
     binaryPath: launchable(nativeBinary).executable,
+    env: scrollbars.nativeEnv,
     width,
     height,
     dpr: headless ? dpr : null,
@@ -167,6 +170,7 @@ async function compareApp({
   // 3. Run the exact same interaction script in headless Chromium at matching viewport/DPR.
   const chromiumDriver = await ChromiumDriver.launch({
     distDir,
+    classicScrollbars: scrollbars.classicScrollbars,
     width: effectiveWidth,
     height: effectiveHeight,
     dpr: effectiveDpr,

@@ -209,6 +209,21 @@ impl Bridge {
     pub fn tick(&self) -> FrameTick {
         self.0.borrow().input.tick
     }
+
+    /// Configure the headless test document before its first script. Child
+    /// frames and subsequent resizes inherit the same media state.
+    #[cfg(feature = "developer-tools")]
+    pub fn set_initial_scrollbar_theme(&self, theme: oxreact_types::engine::ScrollbarTheme) {
+        let mut state = self.0.borrow_mut();
+        let State { engine, input, .. } = &mut *state;
+        input.media.scrollbars.theme = theme;
+        if let Some(engine) = engine {
+            engine.with_dependent_mut(|_, engine| {
+                engine.set_media_state(&input.tick.viewport, &input.media)
+            });
+        }
+    }
+
     pub fn set_tick(&self, tick: FrameTick) {
         let mut state = self.0.borrow_mut();
         let input = &mut state.input;

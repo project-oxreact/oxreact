@@ -10,7 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 import { OxreactDriver, controlSocketPath, encodeModifiers, keyToCode } from "./oxreact-driver.mjs";
-import { platformModifiers } from "./driver.mjs";
+import { appScrollbarOptions, platformModifiers } from "./driver.mjs";
 import { startMockTestControlServer } from "./mock-server.mjs";
 import { runCounterScript } from "./scripts/counter.mjs";
 
@@ -27,6 +27,22 @@ test("platformModifiers maps primary to Command on macOS and Control elsewhere",
 function tempSock(tag) {
   return controlSocketPath(`test-${tag}`);
 }
+
+test("headless macOS app comparisons request the same classic gutter in both engines", () => {
+  assert.deepEqual(appScrollbarOptions(true, "darwin"), {
+    nativeEnv: { OXREACT_TEST_CLASSIC_SCROLLBARS: "1" },
+    classicScrollbars: true,
+  });
+  for (const platform of ["darwin", "linux", "win32"]) {
+    for (const headless of [false, true]) {
+      if (headless && platform === "darwin") continue;
+      assert.deepEqual(appScrollbarOptions(headless, platform), {
+        nativeEnv: {},
+        classicScrollbars: false,
+      });
+    }
+  }
+});
 
 test("OxreactDriver runs the shared counter script over NDJSON Unix socket", async () => {
   const sock = tempSock("counter");

@@ -119,3 +119,13 @@ export function platformModifiers(modifiers = {}, platform = process.platform) {
   if (!primary) return rest;
   return platform === "darwin" ? { ...rest, meta: true } : { ...rest, ctrl: true };
 }
+
+// Compare headless macOS apps with a reserved gutter in both engines, as in
+// scrollbar WPT. Visibility still follows OXREACT_VISIBLE_SCROLLBARS on both.
+export function appScrollbarOptions(headless, platform = process.platform) {
+  const classicScrollbars = headless && platform === "darwin";
+  return {
+    nativeEnv: classicScrollbars ? { OXREACT_TEST_CLASSIC_SCROLLBARS: "1" } : {},
+    classicScrollbars,
+  };
+}

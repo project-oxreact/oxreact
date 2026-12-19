@@ -307,15 +307,24 @@ mod tests {
     use std::io::Write;
 
     fn trace_pack(pack: Pack, steps: Vec<Step>) -> Result<Vec<Value>> {
+        trace_pack_with(pack, steps, |_| {})
+    }
+
+    fn trace_pack_with(
+        pack: Pack,
+        steps: Vec<Step>,
+        configure: impl FnOnce(&oxreact_compact::bridge::Bridge) + Send + 'static,
+    ) -> Result<Vec<Value>> {
         thread::Builder::new()
             .stack_size(16 << 20)
             .spawn(move || {
                 let pixels = steps.iter().any(|step| matches!(step, Step::Screenshot(_)));
-                let mut trace = Trace::open(
+                let mut trace = Trace::open_with(
                     Arc::new(pack),
                     Size::new(800, 600, 1.)?,
                     AdapterPreference::Auto,
                     pixels,
+                    configure,
                 )?;
                 let outcome = trace.play(steps, None);
                 trace.document.finish(outcome)
@@ -339,6 +348,30 @@ mod tests {
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(&bytes).unwrap();
         Pack::open_file(file).unwrap()
+    }
+
+    #[test]
+    fn mac_scrollbar_geometry_is_set_before_script_and_survives_resize() {
+        use oxreact_types::engine::ScrollbarTheme::{MacLegacy, MacOverlay};
+
+        let html = r#"<!doctype html>
+            <div id="port" style="width:100px;height:80px;overflow:scroll"></div>
+            <script>
+            const port = document.getElementById('port');
+            globalThis.measure = () => [port.clientWidth, port.clientHeight];
+            globalThis.initial = measure();
+            </script>"#;
+        for (theme, size) in [(MacOverlay, [100, 80]), (MacLegacy, [85, 65])] {
+            let steps = vec![
+                Step::Resize([640, 480]),
+                Step::Eval("[initial, measure()]".into()),
+            ];
+            let values = trace_pack_with(appended(html), steps, move |bridge| {
+                bridge.set_initial_scrollbar_theme(theme)
+            })
+            .unwrap();
+            assert_eq!(values[1], json!([size, size]));
+        }
     }
 
     #[test]
