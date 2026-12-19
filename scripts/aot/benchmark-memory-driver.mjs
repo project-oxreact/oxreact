@@ -3,7 +3,7 @@
 // Runs the exact Excalidraw workload defined in tests/excalidraw/src/memory.mjs
 // (startup -> draw -> 10 canonical scenes -> 1,000-element pan), while
 // continuously sampling the entire runtime process tree (root + all recursive
-// child processes such as crash-monitor) via /proc on Linux.
+// child processes such as crash-monitor) with the platform RSS collector.
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -22,6 +22,7 @@ import {
   readLavapipeTouchedBytes,
 } from "../../tests/excalidraw/src/memory.mjs";
 
+import { PORTABLE_RSS, portableRssProblem } from "./benchmark-rss.mjs";
 import { readProcessTreeRss, startProcessTreeSampler } from "./benchmark-workloads.mjs";
 
 const DRAW_STEPS = [
@@ -37,9 +38,10 @@ const DRAW_STEPS = [
 const [binary, output] = process.argv.slice(2);
 assert.ok(binary, "pass the path to the packed Excalidraw binary");
 assert.ok(output, "pass the output directory");
-assert.equal(process.platform, "linux", "process-tree memory driver reads /proc on Linux");
+assert.ok(["linux", "darwin", "win32"].includes(process.platform), "unsupported RSS platform");
 
 const lavapipe = process.argv.includes("--lavapipe");
+assert.ok(!lavapipe || process.platform === "linux", "lavapipe accounting requires /proc");
 // A separate headless diagnostic runs the complete scene sequence on hosts
 // without a windowed control transport. Keep its numbers out of release gates.
 const diagnostic = process.argv.includes("--headless-rss");
@@ -83,8 +85,15 @@ const loadStart = loadAverage();
 
 let sampleMemoryUnavailableReason = null;
 
+async function snapshot() {
+  if (!sampler.checkpoint) return readProcessTreeRss(pid);
+  const tree = await sampler.checkpoint();
+  if (!tree) throw new Error("native process-tree RSS snapshot unavailable");
+  return tree;
+}
+
 async function recordPhase(id) {
-  const tree = readProcessTreeRss(pid);
+  const tree = await snapshot();
   let memory = null;
   if (sampleMemory && !sampleMemoryUnavailableReason) {
     try {
@@ -103,6 +112,7 @@ async function recordPhase(id) {
     id,
     ...(memory ? { memory } : {}),
     rootVmHwmBytes: tree?.rootVmHwmBytes ?? null,
+    ...(tree?.rootPeakWorkingSetBytes ? { rootPeakWorkingSetBytes: tree.rootPeakWorkingSetBytes } : {}),
     rootVmRssBytes: tree?.rootVmRssBytes ?? null,
     childRssBytes: tree?.childRssBytes ?? 0,
     processTreeRssBytes: tree?.totalRssBytes ?? null,
@@ -192,12 +202,13 @@ try {
   await sleep(500);
   await recordPhase("large-scene");
 
-  finalTree = readProcessTreeRss(pid);
+  finalTree = await snapshot();
 } catch (error) {
   reasons.push(`the workload failed: ${String(error?.message ?? error).split("\n")[0]}`);
   console.error(error);
 } finally {
-  const stopped = sampler?.stop() ?? null;
+  const stopped = await sampler?.stop() ?? null;
+  if (stopped?.rssError) reasons.push(stopped.rssError);
   if (driver) {
     fs.writeFileSync(path.join(work, "runtime.log"), driver.driver.stderrText());
     await driver.close();
@@ -254,7 +265,16 @@ try {
     peakBytes: peakProcessTreeRssBytes,
     peakProcessTreeRssBytes,
     peakMiB: typeof peakProcessTreeRssBytes === "number" ? Number((peakProcessTreeRssBytes / 1048576).toFixed(1)) : null,
-    method: "max(sampled recursive process-tree VmRSS every 100 ms, root VmHWM + max child VmRSS)",
+    method: {
+      linux: "max(sampled recursive process-tree VmRSS every 100 ms, root VmHWM + max child VmRSS)",
+      win32: "max(sampled tree working set, root PeakWorkingSet64 + maximum simultaneous child working set)",
+      darwin: "maximum sampled recursive process-tree resident bytes (ps RSS KiB × 1024)",
+    }[process.platform],
+    ...(stopped?.residency ? {
+      residency: stopped.residency,
+      rootPeakWorkingSetBytes: stopped.rootPeakWorkingSetBytes,
+      ...(stopped.rssError ? { rssError: stopped.rssError } : {}),
+    } : {}),
     sampledPeakTreeRssBytes: stopped?.sampledPeakTreeRssBytes ?? null,
     rootVmHwmBytes: stopped?.rootVmHwmBytes ?? finalTree?.rootVmHwmBytes ?? null,
     maxChildRssBytes: stopped?.maxChildRssBytes ?? 0,
@@ -271,6 +291,13 @@ try {
     loadEnd: loadAverage(),
   };
 
+  if (summary.valid && Object.hasOwn(PORTABLE_RSS, process.platform)) {
+    const problem = portableRssProblem(summary, process.platform, headless);
+    if (problem) {
+      reasons.push(problem);
+      summary.valid = false;
+    }
+  }
   fs.writeFileSync(path.join(work, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
   process.exitCode = summary.valid ? 0 : 1;
 }

@@ -334,6 +334,50 @@ and saved 10,352 pack bytes. The other three apps kept generic code.
 All packaged smoke comparisons passed with the same screenshot threshold.
 This is limited evidence for a size reduction. No speedup is established.
 
+### Measuring desktop process-tree RSS
+
+Run the native rehearsal on the desktop being measured, from the repository
+root with the usual Node dependencies installed.
+
+```sh
+node scripts/with-timeout.mjs 45 node --test tests/aot/benchmark/portable-rss.test.mjs
+```
+
+The live test faults in pages in a root, child and grandchild and checks both
+descendant PIDs in the sampled results. It also checks a one-shot tree read.
+Inspect the printed sample count, child bytes and peak source. A rehearsal
+does not certify the application. Use the paired hardware run below with
+`--workloads memory-warm,memory-cold --memory-pairs 10` for the memory
+workloads alone. Use platform-native executable paths and omit the Linux
+`--systemd-scope` flag on macOS and Windows. Cold results are report-only.
+Headless diagnostics and Linux lavapipe remain excluded from promotion.
+
+| Desktop | Prerequisites and accounting |
+| --- | --- |
+| Linux | Readable `/proc` task children and status files. Take the greater of the sampled tree and root VmHWM plus the largest simultaneous child sum. |
+| macOS | System `/bin/ps` with PID, parent PID, RSS, state and start time visible. Convert RSS from KiB to bytes and use the largest sampled tree sum. No lifetime high-water correction is available from this collector. |
+| Windows | Windows PowerShell 5.1, CimCmdlets access to local `Win32_Process`, and permission to read the root .NET Process counters. Use `WorkingSetSize` in bytes and the greater of the sampled tree and root `PeakWorkingSet64` plus the largest simultaneous child sum. |
+
+The memory driver starts observing when the launch driver returns the runtime
+PID. In a windowed run the shell has already mounted. Each snapshot sums the
+root and all reachable live descendants. Shared pages may count in multiple
+processes. A child that exits or loses its parent before a snapshot can be
+missed, as can a brief spike between readings or before observation starts.
+The root lifetime counter can cover earlier spikes on Linux and Windows.
+Combining root and child maxima can overestimate a simultaneous peak. Compare
+builds on the same desktop. Keep heap and GPU allocation diagnostics separate.
+
+Both portable collectors target a 100 ms interval, run outside the measured
+tree and allow one outstanding read. Each phase also requests a fresh sample.
+A query has a five-second deadline. The Windows observer reuses one local
+PowerShell process and shuts down on EOF. The driver's `summary.json`
+records `samples`, `observedChildPids` and `residency`, including the collector,
+largest completion gap, skipped intervals, peak source and the measured tree
+and child peaks with their PIDs and times relative to sampler start. Slow
+queries can widen the effective interval. Process creation times help detect
+PID reuse, with second precision on macOS. A failed observer, lost runtime,
+unreadable required counters or inconsistent evidence invalidates the run.
+
 ### Canvas history and process memory
 
 The Linux headless diagnostic drives Excalidraw through drawing, ten

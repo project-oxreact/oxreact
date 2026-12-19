@@ -15,7 +15,8 @@ export function summarizePeaks(valid) {
     maxCorrectionBytes: corrected.reduce((max, s) =>
       Math.max(max, s.peakProcessTreeRssBytes - s.sampledPeakTreeRssBytes), sampled.length ? 0 : null),
     sampledTreeMedianBytes: median(sampled.map((s) => s.sampledPeakTreeRssBytes)),
-    rootHwmMedianBytes: median(valid.map((s) => s.rootVmHwmBytes)),
+    rootHwmMedianBytes: median(valid.map((s) => s.rootVmHwmBytes ?? s.rootPeakWorkingSetBytes)),
+    ...(sampled[0]?.residency ? { collector: sampled[0].residency.collector } : {}),
     childPeakMedianBytes: median(valid.map((s) => s.maxChildRssBytes)),
     checkpointTreeMedianBytes: Object.fromEntries([...phases].map((id) => [id,
       median(valid.map((s) => s.phases?.find((p) => p.id === id)?.processTreeRssBytes)),
@@ -40,8 +41,13 @@ export function workloadDetails(key, wl) {
     if (!side) continue;
     const peaks = side.peakSources;
     if (peaks?.samples) {
-      lines.push(`  - ${role} RSS medians (MiB) — sampled tree peak ${mib(peaks.sampledTreeMedianBytes)}, root VmHWM ${mib(peaks.rootHwmMedianBytes)}, child peak ${mib(peaks.childPeakMedianBytes)}. `
-        + `Root VmHWM plus peak child RSS raised ${peaks.correctedRuns}/${peaks.samples} peaks by up to ${mib(peaks.maxCorrectionBytes)} MiB.`);
+      const hwm = peaks.collector === "cim-working-set-bytes" ? "PeakWorkingSet64" : "VmHWM";
+      const sampledOnly = peaks.collector === "ps-rss-kib";
+      const highWater = sampledOnly ? "" : `root ${hwm} ${mib(peaks.rootHwmMedianBytes)}, `;
+      const attribution = sampledOnly
+        ? "macOS ps RSS, sampled peak only (no kernel RSS high-water counter)."
+        : `Root ${hwm} plus peak child RSS raised ${peaks.correctedRuns}/${peaks.samples} peaks by up to ${mib(peaks.maxCorrectionBytes)} MiB.`;
+      lines.push(`  - ${role} RSS medians (MiB) — sampled tree peak ${mib(peaks.sampledTreeMedianBytes)}, ${highWater}child peak ${mib(peaks.childPeakMedianBytes)}. ${attribution}`);
       const checkpoints = Object.entries(peaks.checkpointTreeMedianBytes);
       if (checkpoints.length) {
         lines.push(`  - ${role} checkpoint tree RSS medians (MiB) — ${checkpoints.map(([id, bytes]) => id + " " + mib(bytes)).join(", ")}. `

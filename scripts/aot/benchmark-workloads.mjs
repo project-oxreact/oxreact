@@ -14,6 +14,7 @@ import { parseStartupProfile } from "../../tests/excalidraw/src/measure.mjs";
 import { COLD_CACHE_ENV } from "../../tests/excalidraw/src/memory.mjs";
 import { TYPING_TARGETS, latencyStats } from "../../tests/excalidraw/src/typing.mjs";
 
+import { PORTABLE_RSS, portableRssProblem, readPortableTree, startPortableSampler } from "./benchmark-rss.mjs";
 import { summarizePeaks } from "./benchmark-attribution.mjs";
 import { REPO_ROOT, readCpuWeight } from "./benchmark-env.mjs";
 import {
@@ -100,8 +101,8 @@ export function parseProcStatusBytes(text) {
 }
 
 /**
- * Walks /proc/<pid>/task/*\/children recursively on Linux to snapshot the
- * entire process tree's live RSS and root VmHWM.
+ * Snapshot the root and live descendants. Linux uses /proc task children.
+ * Portable sampling uses the asynchronous observers below for repeated reads.
  */
 export function readProcessTreeRss(
   rootPid,
@@ -111,7 +112,9 @@ export function readProcessTreeRss(
     readdir = fs.readdirSync,
   } = {},
 ) {
-  if (!rootPid || platform !== "linux") return null;
+  if (!rootPid) return null;
+  if (Object.hasOwn(PORTABLE_RSS, platform)) return readPortableTree(platform, rootPid);
+  if (platform !== "linux") return null;
 
   const visited = new Set();
   const queue = [rootPid];
@@ -172,11 +175,15 @@ export function readProcessTreeRss(
   };
 }
 
-/** Polls process-tree RSS at `intervalMs`, preserving peak tree RSS & root VmHWM. */
+/** Await stop() to include pending asynchronous counters on Windows and macOS. */
 export function startProcessTreeSampler(
   rootPid,
-  { intervalMs = 50, readTree = readProcessTreeRss } = {},
+  { intervalMs = 50, readTree, platform = process.platform, hasExited } = {},
 ) {
+  if (!readTree && Object.hasOwn(PORTABLE_RSS, platform)) {
+    return startPortableSampler(rootPid, { intervalMs, platform, hasExited });
+  }
+  readTree ??= (pid) => readProcessTreeRss(pid, { platform });
   const state = {
     samples: 0,
     peakTreeRssBytes: null,
@@ -305,7 +312,8 @@ export function runTimedCommand(
     cwd = REPO_ROOT,
     env = process.env,
     timeoutMs = 120_000,
-    rssIntervalMs = 50,
+    // Keep portable observers out of unrelated driver and timing runs.
+    rssIntervalMs = process.platform === "linux" ? 50 : null,
     onStderrChunk = null,
     onStdoutChunk = null,
   } = {},
@@ -324,7 +332,12 @@ export function runTimedCommand(
       windowsHide: true,
     });
 
-    const sampler = child.pid ? startProcessTreeSampler(child.pid, { intervalMs: rssIntervalMs }) : null;
+    const sampler = child.pid && rssIntervalMs !== null
+      ? startProcessTreeSampler(child.pid, {
+        intervalMs: rssIntervalMs,
+        hasExited: () => child.exitCode !== null || child.signalCode !== null,
+      })
+      : null;
     let killEscalation;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -344,18 +357,18 @@ export function runTimedCommand(
       if (onStderrChunk) onStderrChunk(text, stderr, performance.now() - started);
     });
 
-    child.on("error", (err) => {
+    child.on("error", async (err) => {
       clearTimeout(timer);
       clearTimeout(killEscalation);
-      sampler?.stop();
+      await sampler?.stop();
       reject(err);
     });
 
-    child.on("close", (exitCode, signal) => {
+    child.on("close", async (exitCode, signal) => {
       clearTimeout(timer);
       clearTimeout(killEscalation);
       const wallMs = Number((performance.now() - started).toFixed(2));
-      const memory = sampler ? sampler.stop() : null;
+      const memory = sampler ? await sampler.stop() : null;
       resolve({
         exitCode,
         signal: signal ?? null,
@@ -384,6 +397,7 @@ export async function measureBuildMetrics({
     const [cmd, ...args] = buildCommand;
     const res = await runTimedCommand(cmd, args, {
       timeoutMs,
+      rssIntervalMs: 50,
       env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "2" },
     });
     const cacheBytesAfter = cacheDir ? directorySizeBytes(cacheDir) : null;
@@ -395,6 +409,7 @@ export async function measureBuildMetrics({
       timedOut: res.timedOut,
       buildTimeMs: res.wallMs,
       compilerPeakMemoryBytes: res.memory?.peakProcessTreeRssBytes ?? null,
+      ...(res.memory?.rssError ? { missingEvidence: [res.memory.rssError] } : {}),
       cacheDir: cacheDir ?? null,
       cacheSizeBeforeBytes: cacheBytesBefore,
       cacheSizeBytes: cacheBytesAfter,
@@ -1326,8 +1341,7 @@ async function runIsolatedDriver(
 }
 
 /**
- * Runs a single command directly and records its true process-tree peak RSS
- * (root process + all recursive child processes via /proc on Linux).
+ * Measure a command and all live descendants using native resident counters.
  */
 export async function runProcessTreeMemorySample({
   artifact,
@@ -1357,8 +1371,8 @@ export async function runProcessTreeMemorySample({
     const reasons = [];
     if (res.timedOut) reasons.push(`timed out after ${timeoutMs} ms`);
     if (res.exitCode !== 0) reasons.push(`exited with code ${res.exitCode}`);
-    if (process.platform === "linux" && typeof res.memory?.peakProcessTreeRssBytes !== "number") {
-      reasons.push("process exited before /proc process-tree RSS sample was captured");
+    if (!Number.isSafeInteger(res.memory?.peakProcessTreeRssBytes) || res.memory.peakProcessTreeRssBytes <= 0) {
+      reasons.push(res.memory?.rssError ?? "no process-tree RSS sample captured");
     }
     return {
       valid: reasons.length === 0,
@@ -1372,6 +1386,10 @@ export async function runProcessTreeMemorySample({
       maxChildRssBytes: res.memory?.maxChildRssBytes ?? 0,
       observedChildPids: res.memory?.observedChildPids ?? [],
       samples: res.memory?.samples ?? 0,
+      ...(res.memory?.residency ? {
+        residency: res.memory.residency,
+        rootPeakWorkingSetBytes: res.memory.rootPeakWorkingSetBytes,
+      } : {}),
       loadStart,
       loadEnd: loadAverage(),
     };
@@ -1401,12 +1419,12 @@ export async function runInterleavedMemory({
   const roles = isPaired ? ["baseline", "candidate"] : ["baseline"];
   const missingEvidence = [];
 
-  if (process.platform !== "linux") {
+  if (process.platform !== "linux" && (!Object.hasOwn(PORTABLE_RSS, process.platform) || lavapipe)) {
     return {
       status: "missing-evidence",
       cacheState,
       pairs: 0,
-      missingEvidence: ["process-tree peak RSS via /proc is implemented on Linux only"],
+      missingEvidence: [lavapipe ? "lavapipe accounting requires Linux /proc" : "unsupported process-tree RSS platform"],
     };
   }
   const effectiveHeadless = Boolean(lavapipe || headlessRss);
@@ -1416,7 +1434,7 @@ export async function runInterleavedMemory({
       cacheState,
       pairs: 0,
       missingEvidence: [
-        "Excalidraw memory workload requires windowed hardware (nested Hyprland), --lavapipe, or diagnostic --headless-rss",
+        "Excalidraw memory workload requires windowed hardware, --lavapipe, or diagnostic --headless-rss",
       ],
     };
   }
@@ -1480,7 +1498,7 @@ export async function runInterleavedMemory({
 
     let runResult;
     try {
-      const { summary } = await driverRunner(cmd, {
+      const { summary, driverRes } = await driverRunner(cmd, {
         runDir,
         hz: 60,
         timeoutMs,
@@ -1490,16 +1508,26 @@ export async function runInterleavedMemory({
       });
       const unsupportedReason = classifyControlSupportError((summary.invalidReasons ?? []).join("\n"));
       if (unsupportedReason) unsupportedRoles.set(step.role, unsupportedReason);
-      const peakProcessTreeRssBytes =
-        summary.peakProcessTreeRssBytes ?? summary.peakBytes ?? null;
+      const invalidReasons = [...(summary.invalidReasons ?? [])];
+      if (driverRes?.timedOut) invalidReasons.push("memory driver timed out");
+      if (driverRes && driverRes.exitCode !== 0) invalidReasons.push("memory driver failed");
+      const peakProcessTreeRssBytes = summary.peakProcessTreeRssBytes ?? summary.peakBytes ?? null;
+      if (!Number.isSafeInteger(peakProcessTreeRssBytes) || peakProcessTreeRssBytes <= 0) {
+        invalidReasons.push("missing or invalid process-tree RSS peak");
+      }
+      if (summary.rssError && !invalidReasons.includes(summary.rssError)) invalidReasons.push(summary.rssError);
+      if (summary.valid && (summary.residency || (driverRes && Object.hasOwn(PORTABLE_RSS, process.platform)))) {
+        const problem = portableRssProblem(summary, process.platform, effectiveHeadless);
+        if (problem) invalidReasons.push(problem);
+      }
       runResult = {
         ...summary,
         peakBytes: peakProcessTreeRssBytes,
         peakProcessTreeRssBytes,
         unsupportedControl: Boolean(unsupportedReason),
         unsupportedReason,
-        valid: summary.valid === true && typeof peakProcessTreeRssBytes === "number",
-        invalidReasons: Array.isArray(summary.invalidReasons) ? summary.invalidReasons : [],
+        valid: summary.valid === true && invalidReasons.length === 0,
+        invalidReasons,
         launchAssertionPassed: true,
         launchAssertionErrors: [],
       };
@@ -1573,10 +1601,11 @@ export async function runInterleavedMemory({
     : null;
 
   const anyValid = baseline.validRuns > 0 || (candidate?.validRuns ?? 0) > 0;
+  if (!anyValid) missingEvidence.push("no valid process-tree RSS samples");
   const status =
-    unsupportedRoles.size > 0 && !anyValid
+    !anyValid
       ? "missing-evidence"
-      : unsupportedRoles.size > 0 || (anyValid && (!baseline.valid || (candidate && !candidate.valid)))
+      : unsupportedRoles.size > 0 || !baseline.valid || (candidate && !candidate.valid)
         ? "partial"
         : "measured";
 

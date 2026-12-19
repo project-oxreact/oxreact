@@ -69,7 +69,9 @@ try {
     },
     timeoutMs,
   });
-  if (driver._child?.pid) {
+  // Keep external RSS observers out of latency measurements. The dedicated
+  // memory driver collects process-tree peaks on all three desktops.
+  if (process.platform === "linux" && driver._child?.pid) {
     sampler = startProcessTreeSampler(driver._child.pid, { intervalMs: 50 });
   }
   await driver.waitForSelector(selector, timeoutMs);
