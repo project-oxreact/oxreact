@@ -15,7 +15,7 @@ use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 
 use crate::{
-    aot_catalog::{Profile, Selection},
+    aot_catalog::{ImageProfile, Profile, Selection},
     config::RawOxreactConfig,
     error::CliError,
     pack::{MimeSpec, PackBuilder, PackOptions, resolved_output},
@@ -239,7 +239,7 @@ pub fn compact_runtime(developer_hooks: bool) -> Result<PathBuf, CliError> {
         source,
     })?;
     let profile = verify_image(&bytes)?;
-    if developer_hooks && !profile.tools {
+    if developer_hooks && !profile.profile().tools {
         return Err(CliError::Usage(
             "compact runtime is missing required developer-tools".into(),
         ));
@@ -299,7 +299,7 @@ fn target_image(bytes: &[u8]) -> Result<object::File<'_>, CliError> {
     Ok(file)
 }
 
-pub(crate) fn verify_image(bytes: &[u8]) -> Result<Profile, CliError> {
+pub(crate) fn verify_image(bytes: &[u8]) -> Result<ImageProfile, CliError> {
     let file = target_image(bytes)?;
     let invalid =
         |detail: &str| CliError::Usage(format!("incompatible compact runtime ({detail})"));
@@ -312,6 +312,7 @@ pub(crate) fn verify_image(bytes: &[u8]) -> Result<Profile, CliError> {
     let mut window = false;
     let mut plan = false;
     let mut stats = false;
+    let mut record = None;
     for section in file.sections().filter(|s| {
         matches!(
             s.kind(),
@@ -322,19 +323,26 @@ pub(crate) fn verify_image(bytes: &[u8]) -> Result<Profile, CliError> {
         engine |= memchr::memmem::find(data, marker).is_some();
         desktop |= memchr::memmem::find(data, b"OXREACT-COMPACT-QUICKJS-NG-0001!").is_some();
         window |= memchr::memmem::find(data, b"OXREACT-COMPACT-QUICKJS-NG-0001-").is_some();
-        // Both strings belong to bridge/planned.rs. This consistency check
-        // supplements the audited Cargo graph and exact executable digest.
+        ImageProfile::scan(data, &mut record)?;
+        // Legacy templates predate explicit evidence. Keep their diagnostics
+        // for direct overrides and schema 1 only.
         plan |= memchr::memmem::find(data, b"OXREACT_UIIR_PLAN").is_some();
         stats |= memchr::memmem::find(data, b"OXREACT_UIIR_STATS").is_some();
     }
     if engine && (desktop ^ window) {
+        if let Some(record) = record {
+            if record.profile().tools != desktop {
+                return Err(invalid("capability record conflicts with developer ABI"));
+            }
+            return Ok(record);
+        }
         if plan != stats || (plan && !desktop) {
             return Err(invalid("inconsistent UIIR receiver markers"));
         }
-        return Ok(Profile {
+        return Ok(ImageProfile::Legacy(Profile {
             tools: desktop,
             uiir: plan,
-        });
+        }));
     }
     Err(invalid("missing or mismatched QuickJS-ng ABI"))
 }
@@ -358,6 +366,7 @@ impl BuildPlan {
         image: &[u8],
         builder: &mut PackBuilder,
     ) -> Result<(), CliError> {
+        let mut capabilities = None;
         if self.roots {
             roots::verify(image)?;
             self.report["runtime"] = json!({"requested":"compiled-roots","selected":"oxreact-roots-app",
@@ -365,14 +374,16 @@ impl BuildPlan {
             self.report["runtimeSelection"] =
                 json!({"variant":"oxreact-roots-app","catalogVerified":false});
         } else if self.compact {
-            let profile = verify_image(image)?;
+            let inspected = verify_image(image)?;
+            let profile = inspected.profile();
+            capabilities = inspected.descriptor();
             if !profile.tools && self.developer_hooks {
                 return Err(CliError::Usage(
                     "compact runtime is missing required developer-tools".into(),
                 ));
             }
             if let Some(selected) = &self.selection {
-                selected.verify(image, profile, &self.report)?;
+                selected.verify(image, inspected, &self.report)?;
             }
             let receiver = self
                 .selection
@@ -387,6 +398,8 @@ impl BuildPlan {
                 "reason": if receiver {"trusted host journal plan requested"} else if self.selection.is_some() {"smallest audited superset"} else if self.developer_hooks {"developer hooks requested"} else {"explicit template"},
                 "cacheKey":self.selection.as_ref().map(|s| s.variant.cache_key()),
                 "catalogVerified":self.selection.is_some(),
+                "catalogSchema":self.selection.as_ref().map(|s| s.schema),
+                "capabilities":capabilities,
                 "verificationScope":"template profile only",
                 "applicationProfile":"full-compact",
             });
@@ -423,13 +436,16 @@ impl BuildPlan {
             builder.add_entry(path, MimeSpec::from_mime(mime), data)?;
         }
         let sha = sha256(image);
-        let descriptor = if self.roots {
+        let mut descriptor = if self.roots {
             json!({"runtime":"oxreact-roots-app","schema":oxreact_roots::ir::SCHEMA})
         } else if self.compact {
             oxreact_bytecode::descriptor()
         } else {
             json!({"runtime":"reference-or-custom"})
         };
+        if let Some(capabilities) = capabilities {
+            descriptor["capabilities"] = capabilities;
+        }
         self.report["selectedRuntime"] = json!({"descriptor":descriptor,"templateSha256":sha,"bytes":image.len(),
             "execution":if self.roots {"compiled-root"} else if sections.is_empty() {"source"} else {"bytecode-with-source-validation"}});
         if self.compact {

@@ -30,6 +30,7 @@ struct Catalog {
 
 #[derive(Debug)]
 pub(crate) struct Selection {
+    pub schema: u32,
     pub variant: Variant,
     pub required: BTreeSet<String>,
 }
@@ -38,6 +39,77 @@ pub(crate) struct Selection {
 pub(crate) struct Profile {
     pub tools: bool,
     pub uiir: bool,
+}
+
+/// Older templates have no capabilities record. Never synthesize a v1
+/// attestation from a filename, audit metadata or environment string.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ImageProfile {
+    Legacy(Profile),
+    V1 { profile: Profile, app_runtime: bool },
+}
+
+impl ImageProfile {
+    pub fn profile(self) -> Profile {
+        match self {
+            Self::Legacy(profile) | Self::V1 { profile, .. } => profile,
+        }
+    }
+
+    pub fn descriptor(self) -> Option<Value> {
+        let Self::V1 {
+            profile,
+            app_runtime,
+        } = self
+        else {
+            return None;
+        };
+        Some(
+            serde_json::json!({"schema":1, "developerTools":profile.tools,
+            "uiirReceiver":profile.uiir, "appRuntime":app_runtime}),
+        )
+    }
+
+    // See oxreact-compact/src/descriptor.rs. Search only read-only image
+    // sections. Reject unknown layouts and duplicate or truncated records.
+    pub fn scan(data: &[u8], found: &mut Option<Self>) -> Result<(), CliError> {
+        const PREFIX: &[u8] = b"OXREACT_COMPACT_CAPS_";
+        for offset in memchr::memmem::find_iter(data, PREFIX) {
+            let record = &data[offset + PREFIX.len()..];
+            if found.is_some() {
+                return Err(CliError::Usage(
+                    "duplicate compact capability record".into(),
+                ));
+            }
+            let [
+                b'V',
+                b'1',
+                b':',
+                tools @ (b'0' | b'1'),
+                uiir @ (b'0' | b'1'),
+                native @ (b'0' | b'1'),
+                0,
+                ..,
+            ] = record
+            else {
+                return Err(CliError::Usage("invalid compact capability record".into()));
+            };
+            let profile = Profile {
+                tools: *tools == b'1',
+                uiir: *uiir == b'1',
+            };
+            if profile.uiir && !profile.tools {
+                return Err(CliError::Usage(
+                    "UIIR receiver requires developer tools".into(),
+                ));
+            }
+            *found = Some(Self::V1 {
+                profile,
+                app_runtime: *native == b'1',
+            });
+        }
+        Ok(())
+    }
 }
 
 impl Profile {
@@ -199,11 +271,32 @@ pub(crate) fn select(path: &Path, tools: bool) -> Result<(PathBuf, Selection), C
         .map_err(CliError::Usage)?
         .clone();
     let image = parent.join(format!("{}{}", variant.id, std::env::consts::EXE_SUFFIX));
-    Ok((image, Selection { variant, required }))
+    Ok((
+        image,
+        Selection {
+            schema: catalog.schema,
+            variant,
+            required,
+        },
+    ))
 }
 
 impl Selection {
-    pub fn verify_image(&self, bytes: &[u8], profile: Profile) -> Result<(), CliError> {
+    pub fn verify_image(&self, bytes: &[u8], image: ImageProfile) -> Result<(), CliError> {
+        if self.schema == 2
+            && !matches!(
+                image,
+                ImageProfile::V1 {
+                    app_runtime: false,
+                    ..
+                }
+            )
+        {
+            return Err(CliError::Usage(
+                "schema 2 catalog requires a standalone compact capability record v1".into(),
+            ));
+        }
+        let profile = image.profile();
         let capabilities = profile.capabilities();
         if self.variant.id != profile.id() || !capabilities.is_superset(&self.required) {
             return Err(CliError::Usage(
@@ -215,7 +308,7 @@ impl Selection {
             .map_err(CliError::Usage)
     }
 
-    pub fn verify(&self, bytes: &[u8], profile: Profile, plan: &Value) -> Result<(), CliError> {
+    pub fn verify(&self, bytes: &[u8], image: ImageProfile, plan: &Value) -> Result<(), CliError> {
         // Runtime resolution precedes the web build analysis in the packer.
         // Reconcile the actual plan with the exact bytes about to be sealed.
         let closure: BTreeSet<String> = serde_json::from_value(plan["capabilities"].clone())?;
@@ -235,7 +328,7 @@ impl Selection {
                 "compact template does not match the planned host requirements".into(),
             ));
         }
-        self.verify_image(bytes, profile)
+        self.verify_image(bytes, image)
     }
 }
 

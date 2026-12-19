@@ -118,14 +118,31 @@ not supply a plan or activate a compiler pass. `passes.uiir` stays false.
 The CLI preserves the planner's key as `analysisCacheKey` and binds the final
 `cacheKey` to the image, execution mode, host policy and passes.
 
-Keep each image and its `<name>.audit.json` beside the catalog. Use matching
-Cargo metadata per variant, including its feature flags. In particular,
+Keep each image and its `<name>.audit.json` beside the catalog. On Windows
+only the executable takes the `.exe` suffix. Use matching Cargo metadata
+per variant, including its feature flags. In particular,
 generate window metadata with `--manifest-path crates/oxreact-compact/Cargo.toml
 --no-default-features`. The CLI rejects missing or inconsistent audit layers,
 feature closure, trace digest, architecture, engine markers and selected
-bytes. This also applies to schema 1. Regenerate stale audits. The journal
-receiver currently has two independent read-only environment string markers.
-These supplement the trusted audit and never authorize a template by themselves.
+bytes. This also applies to schema 1. Regenerate stale audits.
+
+Schema 2 additionally requires a single read-only runtime capability record
+`OXREACT_COMPACT_CAPS_V1:xyz\0`. Each digit is 0 or 1, in order for developer
+tools, the UIIR receiver and the app-linked runtime. Only standalone templates
+qualify. The CLI checks the embedded record before packing and again against
+the final plan. The developer command `--aot-descriptor` exposes those same
+bits as `capabilities` with `schema: 1`, `developerTools`, `uiirReceiver` and
+`appRuntime`. Sealed images keep that command disabled. The build report
+includes the record under `selectedRuntime.descriptor.capabilities` and
+`runtimeSelection.capabilities`. Bytecode manifests stay profile independent.
+
+The matrix checks every schema 2 audit and hashes the selected template while
+scanning its record. An explicit matrix probe can measure a wider template
+when the receiver is optional. Only a receiver template satisfies a required
+policy. These checks assume trusted local catalogs and audits. Older templates
+without a record remain usable with direct overrides and schema 1. The matrix
+labels schema 1 provenance `legacy-diagnostic` because historical audits can
+predate Cargo feature evidence. That diagnostic does not authorize packaging.
 
 ## Tests
 
@@ -149,4 +166,5 @@ Run the following on their native target.
 
 ```sh
 CARGO_BUILD_JOBS=2 timeout 180s cargo test --locked -p oxreact-cli --lib aot_catalog -- --include-ignored
+timeout 90s node --test tests/aot/matrix/provenance*.test.mjs
 ```

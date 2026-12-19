@@ -63,20 +63,20 @@ fn selection_requires_a_complete_audit_and_the_requested_tools() {
     let (_, small) = select(&path, false).unwrap();
     assert_eq!(small.variant.id, WINDOW);
     assert_eq!(select(&path, true).unwrap().1.variant.id, FULL);
-    let profile = Profile {
+    let profile = ImageProfile::Legacy(Profile {
         tools: false,
         uiir: false,
-    };
+    });
     let plan = json!({"capabilities":["desktop","parser"],"packInputs":{"features":[]}});
     assert!(small.verify(b"min", profile, &plan).is_ok());
     assert!(
         small
             .verify(
                 b"min",
-                Profile {
+                ImageProfile::Legacy(Profile {
                     tools: true,
                     uiir: false
-                },
+                }),
                 &plan
             )
             .is_err()
@@ -133,18 +133,38 @@ fn receiver_selection_preserves_the_application_profile_and_requires_hooks() {
     let (_, wide) = select(&path, true).unwrap();
     assert_eq!(wide.variant.id, RECEIVER);
     assert_ne!(wide.variant.cache_key(), plain.variant.cache_key());
-    let profile = Profile {
-        tools: true,
-        uiir: true,
+    let profile = ImageProfile::V1 {
+        profile: Profile {
+            tools: true,
+            uiir: true,
+        },
+        app_runtime: false,
     };
     let plan = json!({"capabilities":["web-platform","frames","workers","developer-tools",UIIR_RECEIVER],"packInputs":{"features":[UIIR_RECEIVER]}});
     wide.verify(b"receiver", profile, &plan).unwrap();
+    for untrusted in [
+        ImageProfile::Legacy(profile.profile()),
+        ImageProfile::V1 {
+            profile: profile.profile(),
+            app_runtime: true,
+        },
+    ] {
+        assert!(
+            wide.verify(b"receiver", untrusted, &plan)
+                .unwrap_err()
+                .to_string()
+                .contains("record v1")
+        );
+    }
     assert!(
         wide.verify(
             b"receiver",
-            Profile {
-                tools: true,
-                uiir: false
+            ImageProfile::V1 {
+                profile: Profile {
+                    tools: true,
+                    uiir: false
+                },
+                app_runtime: false
             },
             &plan
         )
@@ -163,9 +183,12 @@ fn receiver_selection_preserves_the_application_profile_and_requires_hooks() {
         plain
             .verify(
                 b"wide",
-                Profile {
-                    tools: true,
-                    uiir: false
+                ImageProfile::V1 {
+                    profile: Profile {
+                        tools: true,
+                        uiir: false
+                    },
+                    app_runtime: false
                 },
                 &plan
             )
@@ -207,7 +230,7 @@ fn actual_catalog_images_match_the_final_plan() {
         let bytes = fs::read(path).unwrap();
         let profile = crate::aot::verify_image(&bytes).unwrap();
         assert_eq!(
-            profile,
+            profile.profile(),
             Profile {
                 tools,
                 uiir: receiver
@@ -252,4 +275,35 @@ fn actual_catalog_images_match_the_final_plan() {
             .verify(&planned.1, planned.2, &ordinary.3)
             .is_err()
     );
+}
+
+#[test]
+fn capability_record_is_exact_versioned_and_unique_across_sections() {
+    let mut found = None;
+    ImageProfile::scan(b"OXREACT_UIIR_PLAN OXREACT_UIIR_STATS", &mut found).unwrap();
+    assert!(found.is_none());
+    ImageProfile::scan(b"before\0OXREACT_COMPACT_CAPS_V1:110\0next", &mut found).unwrap();
+    let record = found.unwrap();
+    assert_eq!(record.profile().id(), RECEIVER);
+    assert_eq!(
+        record.descriptor().unwrap(),
+        json!({
+            "schema":1,"developerTools":true,"uiirReceiver":true,"appRuntime":false
+        })
+    );
+    assert!(ImageProfile::scan(b"OXREACT_COMPACT_CAPS_V1:110\0", &mut found).is_err());
+    for bad in [
+        "V2:110\0",
+        "V1:110",
+        "V1:010\0",
+        "V1:210\0",
+        "V1:11",
+        "V1:1100\0",
+    ] {
+        assert!(
+            ImageProfile::scan(format!("OXREACT_COMPACT_CAPS_{bad}").as_bytes(), &mut None)
+                .is_err(),
+            "{bad}"
+        );
+    }
 }

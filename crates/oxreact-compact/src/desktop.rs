@@ -4,6 +4,8 @@
 mod accessibility;
 #[cfg(feature = "developer-tools")]
 mod control;
+#[path = "descriptor.rs"]
+mod descriptor;
 mod input;
 mod scene;
 mod services;
@@ -222,6 +224,8 @@ impl Size {
 }
 
 pub(super) fn run(policy: RuntimeHooks, args: impl Iterator<Item = OsString>) -> Result<()> {
+    // Retain the record under LTO and linker section GC in both entry points.
+    std::hint::black_box(&descriptor::CAPABILITIES);
     let mut options = match parse(policy, args)? {
         Command::Notices => {
             print!("{}", include_str!("../../../THIRD_PARTY_NOTICES.txt"));
@@ -229,7 +233,7 @@ pub(super) fn run(policy: RuntimeHooks, args: impl Iterator<Item = OsString>) ->
         }
         #[cfg(feature = "developer-tools")]
         Command::Descriptor => {
-            println!("{}", oxreact_compact::bytecode::descriptor());
+            println!("{}", descriptor::report());
             return Ok(());
         }
         #[cfg(feature = "developer-tools")]
