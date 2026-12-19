@@ -5,7 +5,7 @@ import { test } from "node:test";
 import v8 from "node:v8";
 import vm from "node:vm";
 
-import { bootstrapDocument, createDocument, dispatchCanvasLost, flushDocument, hasPendingRecords, installCanvas, installDOM } from "../dist/index.js";
+import { bootstrapDocument, createDocument, dispatchCanvasLost, dispatchImageResult, flushDocument, hasPendingRecords, installCanvas, installDOM, retireFrameDocument } from "../dist/index.js";
 import { Journal, Opcode } from "../dist/journal.js";
 
 function commands(view, offset = 12) {
@@ -474,15 +474,85 @@ test("a lost bitmap notifies only its owning canvas", () => {
   assert.deepEqual(events, [[canvas, true, true]]);
 });
 
-test("a detached drawImage source survives submission then releases exactly once", async () => {
+function collector() {
   v8.setFlagsFromString("--expose-gc");
   const gc = vm.runInNewContext("gc");
-  const collect = async () => {
+  return async () => {
     await new Promise(resolve => setImmediate(resolve));
     gc();
     await new Promise(resolve => setImmediate(resolve));
   };
+}
 
+test("a detached image lives through its current load event without an explicit decode", async () => {
+  const collect = collector();
+  const { global, document, journalRecords } = setup(true);
+  const events = [];
+  const weak = (() => {
+    const image = new global.Image();
+    image.onload = () => {
+      events.push(["load", image.naturalWidth]);
+      image.src = "/third.png";
+    };
+    image.addEventListener("error", () => events.push(["error", image.naturalWidth]));
+    image.src = "/first.png";
+    image.src = "/second.png";
+    return new WeakRef(image);
+  })();
+  flushDocument(document);
+  const id = journalRecords.findLast(([op]) => op === Opcode.CreateElement)[1];
+  await collect();
+  assert.ok(weak.deref(), "the pending request owns its event target");
+  assert.equal(dispatchImageResult(document, id, 1, null), false);
+  await collect();
+  assert.equal(dispatchImageResult(document, id, 2, [16, 16]), true);
+  flushDocument(document);
+  await collect();
+  assert.equal(dispatchImageResult(document, id, 3, null), true);
+  assert.deepEqual(events, [["load", 16], ["error", 0]]);
+  await collect();
+  await collect();
+  assert.equal(weak.deref(), undefined);
+  flushDocument(document);
+  assert.equal(journalRecords.filter(([op, target]) => op === Opcode.Release && target === id).length, 1);
+});
+
+test("adoption transfers a pending image to the new mirror and retirement drops outstanding loads", async () => {
+  const collect = collector();
+  const { global, document, journalRecords } = setup(true);
+  const events = [];
+  const inert = document.implementation.createHTMLDocument();
+  const weak = (() => {
+    const image = new global.Image();
+    image.onload = () => events.push(image.naturalWidth);
+    image.src = "/old.png";
+    image.src = "/current.png";
+    inert.adoptNode(image);
+    flushDocument(document);
+    document.adoptNode(image);
+    return new WeakRef(image);
+  })();
+  flushDocument(document);
+  const old = journalRecords.findLast(([op]) => op === Opcode.Release)[1];
+  const id = journalRecords.findLast(([op]) => op === Opcode.CreateElement)[1];
+  await collect();
+  assert.equal(dispatchImageResult(document, old, 2, [8, 8]), false);
+  assert.equal(dispatchImageResult(document, id, 1, [16, 16]), true);
+  assert.deepEqual(events, [16]);
+  await collect();
+  assert.equal(weak.deref(), undefined);
+  const retired = (() => {
+    const image = new global.Image();
+    image.src = "/waiting.png";
+    return new WeakRef(image);
+  })();
+  retireFrameDocument(document);
+  await collect();
+  assert.equal(retired.deref(), undefined);
+});
+
+test("a detached drawImage source survives submission then releases exactly once", async () => {
+  const collect = collector();
   const { document, context, submissions, journalRecords } = setup(true);
   const source = (() => {
     const c = document.createElement("canvas");

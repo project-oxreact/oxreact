@@ -562,6 +562,63 @@ fn uiir_without_developer_tools_keeps_all_decoders_plain() {
 }
 
 #[test]
+fn bitmap_pressure_preserves_detached_image_events_without_decode() {
+    let d = document(None);
+    d.eval(
+        r#"
+        globalThis.events = [];
+        (() => {
+            const image = new Image();
+            image.onload = () => events.push(image.naturalWidth);
+            image.onerror = () => events.push("error");
+            image.src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/wHwAEAQH/cetH5QAAAABJRU5ErkJggg==";
+            const scratch = document.createElement("canvas");
+            scratch.width = scratch.height = 2048;
+            scratch.getContext("2d").fillRect(0, 0, 1, 1);
+            globalThis.surface = new WeakRef(scratch);
+        })();
+    "#,
+    )
+    .unwrap();
+    d.frame().unwrap();
+    d.pump().unwrap();
+    assert_eq!(read(&d, "surface.deref() === undefined"), json!(true));
+    assert_eq!(read(&d, "events"), json!([1]));
+    d.shutdown().unwrap();
+}
+
+#[test]
+fn invalid_and_removed_image_sources_release_their_event_targets() {
+    let d = document(None);
+    d.eval(
+        r#"
+        globalThis.events = [];
+        globalThis.refs = ["", "/test.txt", "data:image/png;base64,AA==", null].map((src, index) => {
+            const image = new Image();
+            image.onerror = () => events.push([index, image.complete]);
+            image.src = src ?? "/test.txt";
+            if (src === null) image.removeAttribute("src");
+            return new WeakRef(image);
+        });
+    "#,
+    )
+    .unwrap();
+    d.context.runtime().run_gc();
+    d.frame().unwrap();
+    d.pump().unwrap();
+    assert_eq!(
+        read(&d, "events.sort()"),
+        json!([[0, true], [1, true], [2, true]])
+    );
+    d.context.runtime().run_gc();
+    assert_eq!(
+        read(&d, "refs.every(ref => ref.deref() === undefined)"),
+        json!(true)
+    );
+    d.shutdown().unwrap();
+}
+
+#[test]
 fn bitmap_pressure_retires_only_unreachable_canvases_after_submission() {
     use oxreact_types::render::{ResourceKey, ResourceUpdate};
     use std::collections::BTreeSet;
