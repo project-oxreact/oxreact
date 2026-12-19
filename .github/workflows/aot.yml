@@ -188,13 +188,20 @@ jobs:
         shell: bash
         run: node scripts/with-timeout.mjs 100 node --test --test-name-pattern "Windows supervisor" tests/aot/audit/collectors.test.mjs
 
-      - name: Verify offline AppImage replacement with a disposable key
-        if: ${{ !cancelled() && runner.os == 'Linux' && steps.build_cli.outcome == 'success' }}
+      - name: Install pinned NSIS for the Windows rehearsal
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build_cli.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/install-nsis.ps1
+
+      - name: Verify offline desktop installation and replacement with a disposable key
+        if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
         shell: bash
         run: |
-          node scripts/with-timeout.mjs 600 node tests/aot/linux-install.mjs \
-            target/dist/oxreact target/dist/oxreact-compact apps/counter/dist \
-            target/aot-release/${{ matrix.id }}/appimage.json
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=.exe; fi
+          node scripts/with-timeout.mjs 600 node tests/aot/desktop-install.mjs \
+            "target/dist/oxreact$exe" "target/dist/oxreact-compact$exe" apps/counter/dist \
+            target/aot-release/${{ matrix.id }}/installation.json
 
       - name: Compare six packaged apps across V8, compact source and bytecode
         if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
@@ -210,7 +217,7 @@ jobs:
         shell: bash
         run: |
           node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-roots --no-default-features --features native --bin oxreact-roots-app
-          node scripts/with-timeout.mjs 200 node --test tests/aot/compiled-app.test.mjs
+          node scripts/with-timeout.mjs 200 node --test tests/aot/compiled-app.test.mjs tests/aot/symbolicate.test.mjs
 
       - name: Verify native module linking, permissions and error delivery
         if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
