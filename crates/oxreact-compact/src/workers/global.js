@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { codec, scriptBlobs } from "./workers/codec.js";
 import { installWorkerGlobal } from "./worker-global.js";
 
 export function boot(host, url, name, module) {
@@ -8,8 +9,7 @@ export function boot(host, url, name, module) {
   let deadline = null;
   let rejection;
   const { send, notify, load } = host;
-  host.workerPost = (message, transfer) => send(encode(message, transfer));
-  host.cloneMessage = (message, transfer) => decode(encode(message, transfer));
+  host.workerPost = (message, transfer) => encode(message, transfer, send);
   host.postTask = callback => { tasks.push(callback); };
   host.armTimer = time => { deadline = time; };
   host.queueMicrotask = globalThis.queueMicrotask;
@@ -43,6 +43,7 @@ export function boot(host, url, name, module) {
   let callbacks;
   try {
     callbacks = installWorkerGlobal(globalThis, host, {url, name, module});
+    codec(host).prepare(globalThis);
   } finally {
     if (noWasm) delete globalThis.WebAssembly;
   }

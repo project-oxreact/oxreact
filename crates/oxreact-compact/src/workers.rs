@@ -352,10 +352,7 @@ pub(crate) fn install<'js>(
     let (module, promise) = Module::declare(
         ctx.clone(),
         "oxreact-runtime:///worker-host.js",
-        concat!(
-            include_str!("workers/codec.js"),
-            include_str!("workers/page.js")
-        ),
+        include_str!("workers/page.js"),
     )?
     .eval()?;
     promise.finish::<()>()?;

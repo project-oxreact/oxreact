@@ -733,6 +733,58 @@ itself exceeded the canonical 5,120-pixel limit on the text-only scene
 with 7,455 differing pixels. The release check still uses all ten
 canonical references with the original tolerance.
 
+### Structured clone and dedicated workers
+
+The experimental runtime shares one data format across windows, workers and
+IndexedDB. In-process clones copy buffers directly. Worker and storage records
+use JSON with numbered references and base64 bytes. Only the receiving realm
+constructs objects. A sender validates the transfer list before visiting
+properties and snapshots transferred bytes after getters have run. A clone
+failure or a refused worker queue entry leaves attached buffers with the
+sender. The worker queue still has a 64 MiB encoded byte budget.
+
+A Linux headless run with an empty pack gave these results on 29 checks.
+The probes cover same-origin frames, aliases and cycles, getters, transfer
+order, boxed primitives, errors, Blob and File, unsupported values, and a
+dedicated worker that echoes a graph and reports detachment.
+
+| Host | Checks passed |
+| --- | ---: |
+| Chromium 159.0.8154.6 | 29 |
+| Oxreact V8 reference | 27 |
+| Compact before this change | 12 |
+| Compact with the shared codec | 29 |
+
+V8 accepted the worker send but neither reply check passed within the
+observation interval. The default probe revokes the Blob URL immediately
+after worker construction. V8 passed all 29 with `--retain-url`, which isolates that timing from
+the clone checks. Both modes require both replies. The runner uses synthetic
+data and prints only check names and booleans.
+
+To repeat with the developer tools enabled, set `CLI`, `REFERENCE` and
+`COMPACT` to the three executables and use the repository's pinned Chromium.
+The V8 reference uses a local test-control socket. Compact uses stdio.
+
+```sh
+mkdir -p target/clone-web
+printf '<!doctype html><body></body>\n' >target/clone-web/index.html
+timeout 15s "$CLI" pack target/clone-web --out target/clone.oxpak
+probe=crates/oxreact-compact/tests/clone-proof.mjs
+timeout 40s node "$probe" chromium
+timeout 40s node "$probe" reference "$REFERENCE" target/clone.oxpak
+timeout 40s node "$probe" compact "$COMPACT" target/clone.oxpak
+timeout 40s node "$probe" reference "$REFERENCE" target/clone.oxpak --retain-url
+```
+
+This is a focused comparison. MessagePort transfer, shared memory and
+resizable buffer semantics remain outside the measured support. Copies of
+resizable buffers have fixed lengths. Unusual prototype changes can defeat
+built-in recognition. Error stack strings and diagnostic messages vary with
+the VM. Encoding rejects a new object beyond 512 nested objects or earlier
+if the VM reaches its stack limit. Decoding links records iteratively and
+accepts the existing compact storage format. The wire format is private
+and offers no interchange with V8 snapshots.
+
 ## Support and rollout
 
 QuickJS-ng is the working experimental backend. The small semantic probe

@@ -120,13 +120,24 @@ pub(super) fn install<'js>(b: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) -> Js
     let (module, promise) = Module::declare(
         ctx.clone(),
         "oxreact-runtime:///idb-host.js",
-        concat!(include_str!("../workers/codec.js"), include_str!("idb.js")),
+        include_str!("idb.js"),
     )?
     .eval()?;
     promise.finish::<()>()?;
+    // A transparent Proxy cannot be distinguished by JS without running
+    // its traps. Keep this brand check private to the trusted clone module.
+    let inspect = Function::new(ctx.clone(), |value: rquickjs::Value<'js>| {
+        if value.is_proxy() || value.is_promise() {
+            "reject"
+        } else if value.is_error() {
+            "error"
+        } else {
+            "object"
+        }
+    })?;
     module
         .get::<_, Function>("connect")?
-        .call((host.clone(), load, save))
+        .call((host.clone(), load, save, inspect))
 }
 
 #[cfg(test)]

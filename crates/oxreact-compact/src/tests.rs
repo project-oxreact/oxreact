@@ -1621,3 +1621,147 @@ fn frame_burst_live_budget_includes_nested_and_opaque_children() {
     assert!(doc.frames.ids().is_empty());
     doc.shutdown().unwrap();
 }
+
+#[test]
+fn clone_graph_rejects_malformed_wire_and_preserves_legacy_records() {
+    let dir = fixture("<!doctype html><body>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(
+        r#"
+        const decode = data => __oxreact.deserializeValue(new TextEncoder().encode(data));
+        const legacy = decode(JSON.stringify([["ref",0],[
+          ["object", [["__proto__",["ref",0]], ["view",["ref",1]], ["cause",["ref",3]]]],
+          ["view",2,["ref",2],1,1], ["buffer","Bwg="], ["error",0,"old","trace",["ref",0],true]
+        ]]));
+        const bad = [
+          "!", "null", "[{},[]]", '[["ref",1],[]]', '[["ref",-1],[]]',
+          '[["number","0"],[]]', '[["bigint","0x10"],[]]',
+          ...[
+            ["function","unused"], ["buffer","?"], ["array",[],-1],
+            ["object", [["x", 1], ["x", 2]]], ["object", [[{}, 1]]],
+            ["array", [["length", 7]], 1], ["array", [["1", 1]], 1],
+            ["map", [[0, ["ref",9]]]], ["set", [["invalid"]]],
+            ["view", 2, ["ref",0],0,1], ["view",1,99,0,1],
+            ["error",99,"","",null,false], ["date",["ref",0]], ["box",null],
+            ["regexp",{}, ""], ["blob","AA==",{}], ["file","AA==","","name",null],
+          ].map(record => JSON.stringify([["ref",0],[record]])),
+          ...[[2,1,3], [1,0,-1], [99,0,1], [1,0,1.5]].map(([type,offset,length]) =>
+            JSON.stringify([["ref",0],[["view",type,["ref",1],offset,length],["buffer","AA=="]]]))
+        ];
+        for (const data of bad) {
+          let rejected = false;
+          try { decode(data); } catch (e) { rejected = e.name === "DataCloneError"; }
+          if (!rejected) throw Error("accepted invalid graph at index " + bad.indexOf(data));
+        }
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        read(
+            &doc,
+            r#"[Object.getPrototypeOf(legacy) === Object.prototype,
+          legacy.__proto__ === legacy, legacy.view[0], legacy.cause instanceof TypeError,
+          legacy.cause.cause === legacy, legacy.cause.stack]"#
+        ),
+        json!([true, true, 8, true, true, "trace"])
+    );
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn clone_graph_transfer_validation_and_snapshot_order() {
+    let dir = fixture("<!doctype html><body>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(
+        r#"
+        const other = new ArrayBuffer(1);
+        const last = new ArrayBuffer(2);
+        let failure;
+        try {
+          structuredClone({get x() {last.transfer();}}, {transfer:[other,last]});
+        } catch (e) { failure = e.name; }
+        const view = new Uint8Array([2,3]);
+        const c = structuredClone({view, get later(){view[0] = 9}, alias:view.buffer});
+        const error = new RangeError("loop");
+        Object.defineProperty(error,"cause",{value:error});
+        const roundTrip = x => __oxreact.deserializeValue(__oxreact.serializeValue(x));
+        const obj = { error, badDate:new Date(NaN), text:"\ud800", pattern:/a/gi, big:Object(8n) };
+        obj.pattern.lastIndex = 2;
+        obj.self = obj;
+        const copy = roundTrip(obj);
+        const deep = {};
+        let p = deep;
+        for (let i=0; i<2000; i++) p = p.next = {};
+        let rejected = false;
+        try { structuredClone(deep, {transfer:[other]}); } catch { rejected = true; }
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        read(
+            &doc,
+            r#"[failure,other.byteLength,last.detached,c.view[0],c.alias===c.view.buffer,
+          copy.error.cause===copy.error, copy.error instanceof RangeError,copy.self===copy,
+          Number.isNaN(+copy.badDate),copy.text.charCodeAt(0),copy.pattern.flags,
+          copy.pattern.lastIndex,copy.big.valueOf()===8n,rejected]"#
+        ),
+        json!([
+            "DataCloneError",
+            1,
+            true,
+            2,
+            true,
+            true,
+            true,
+            true,
+            true,
+            55296,
+            "gi",
+            0,
+            true,
+            true
+        ])
+    );
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn clone_graph_private_records_and_receiver_intrinsics() {
+    let dir = fixture("<!doctype html><body>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(r#"
+        const original = {map:Map, date:Date, set:Set, error:TypeError, bigint:BigInt};
+        const input = new Map([[5n, new Set([new Date(13), new TypeError("x")])]]);
+        let touched = false;
+        function unexpected() { touched = true; throw Error("unexpected hook"); }
+        let result;
+        try {
+          Array.prototype.toJSON = unexpected;
+          globalThis.Map = globalThis.Set = globalThis.Date = globalThis.TypeError = globalThis.BigInt = unexpected;
+          result = __oxreact.deserializeValue(__oxreact.serializeValue(input));
+        } finally {
+          delete Array.prototype.toJSON;
+          Object.assign(globalThis, {Map:original.map, Date:original.date, Set:original.set,
+            TypeError:original.error, BigInt:original.bigint});
+        }
+        const [date, error] = result.get(5n);
+        const revocable = Proxy.revocable({}, {});
+        const callable = Proxy.revocable(() => 1, {});
+        revocable.revoke();
+        callable.revoke();
+        for (const item of [revocable.proxy, callable.proxy, new Map().entries(), (function*(){})(),
+            (async function*(){})(), new MessageChannel().port1, Object(Symbol())]) {
+          let name;
+          try { structuredClone(item); } catch (e) { name = e.name; }
+          if (name !== "DataCloneError") throw Error("clone unexpectedly accepted an unsupported object");
+        }
+    "#).unwrap();
+    assert_eq!(
+        read(
+            &doc,
+            "[touched, result instanceof Map, result.get(5n) instanceof Set, date instanceof Date, +date, error instanceof TypeError]"
+        ),
+        json!([false, true, true, true, 13, true])
+    );
+    doc.shutdown().unwrap();
+}

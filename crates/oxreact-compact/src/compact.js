@@ -4,74 +4,7 @@ import { installDecimal } from "./decimal.js";
 import * as dom from "./index.js";
 import { reflectedEvent } from "./handlers.js";
 import { Journal } from "./journal.js";
-
-// A realm-local structured clone for MessageChannel, history and performance.
-// Keep the object graph, including shared backing stores and cyclic collections.
-const tagOf = Function.call.bind(Object.prototype.toString);
-const arrayBufferLength = Function.call.bind(Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get);
-function isBuffer(value) {
-  try { arrayBufferLength(value); return true; } catch { return false; }
-}
-const views = new Map([Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
-  Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array]
-  .map(type => ["[object " + type.name + "]", type]));
-
-function cloneMessage(value, transfers = []) {
-  const seen = new Map();
-  const detach = new Set();
-  const fail = () => { throw new dom.DOMException("Cannot clone this value", "DataCloneError"); };
-  for (const buffer of transfers) {
-    if (!isBuffer(buffer) || buffer.detached || detach.has(buffer)) fail();
-    detach.add(buffer);
-  }
-  function copy(input) {
-    if (typeof input === "symbol" || typeof input === "function") fail();
-    if (input === null || typeof input !== "object") return input;
-    if (seen.has(input)) return seen.get(input);
-    let result;
-    if (isBuffer(input)) {
-      if (input.detached) fail();
-      result = new ArrayBuffer(arrayBufferLength(input));
-      new Uint8Array(result).set(new Uint8Array(input));
-    } else if (ArrayBuffer.isView(input)) {
-      const buffer = copy(input.buffer);
-      result = tagOf(input) === "[object DataView]"
-        ? new DataView(buffer, input.byteOffset, input.byteLength)
-        : new (views.get(tagOf(input)))(buffer, input.byteOffset, input.length);
-    } else if (tagOf(input) === "[object Date]") result = new Date(input.getTime());
-    else if (tagOf(input) === "[object RegExp]") result = new RegExp(input.source, input.flags);
-    else if (tagOf(input) === "[object Map]") {
-      result = new Map();
-      seen.set(input, result);
-      for (const [key, item] of input) result.set(copy(key), copy(item));
-    } else if (tagOf(input) === "[object Set]") {
-      result = new Set();
-      seen.set(input, result);
-      for (const item of input) result.add(copy(item));
-    } else if (tagOf(input) === "[object Error]") {
-      result = new Error(input.message);
-      result.name = input.name;
-      result.stack = input.stack;
-      seen.set(input, result);
-      if ("cause" in input) result.cause = copy(input.cause);
-    } else {
-      if (input instanceof dom.Node || input instanceof MessagePort ||
-          (!Array.isArray(input) && Object.prototype.toString.call(input) !== "[object Object]")) fail();
-      result = Array.isArray(input) ? new Array(input.length) : {};
-      seen.set(input, result);
-      for (const key of Object.keys(input)) {
-        Object.defineProperty(result, key, {
-          value: copy(input[key]), enumerable: true, writable: true, configurable: true,
-        });
-      }
-    }
-    seen.set(input, result);
-    return result;
-  }
-  const result = copy(value);
-  for (const buffer of detach) ArrayBuffer.prototype.transfer.call(buffer);
-  return result;
-}
+import { codec } from "./workers/codec.js";
 
 // QuickJS-ng supplies the frames separately from the error heading. Keep
 // user-written stack strings intact and avoid re-entering a message getter.
@@ -229,7 +162,7 @@ export function start(id, quirks, batches, url, links, frame, raw = globalThis) 
     timer = deadline;
     if (timer !== null) timerOrder = order++;
   };
-  host.cloneMessage = cloneMessage;
+  const { cloneMessage, prepare } = codec(host);
   const document = dom.bootstrapDocument(new Journal(host.flush), id, quirks, batches);
   dom.installDOM(view, document, frame ? {
     url, fallbackBase: frame.base, parent: frame.parent, top: frame.parent.top, frameElement: frame.element,
@@ -278,6 +211,7 @@ export function start(id, quirks, batches, url, links, frame, raw = globalThis) 
   dom.installConsole(globalThis, host);
   if (network) dom.installFiles(globalThis, host);
   if (host.cryptoDigest) dom.installCrypto(globalThis, host);
+  prepare(raw);
   if (network) dom.installFormData(globalThis, host);
   dom.installCSSNamespace(globalThis, host);
   const drainIndexedDB = host.idbRead ? dom.installIndexedDB(globalThis, host) : undefined;

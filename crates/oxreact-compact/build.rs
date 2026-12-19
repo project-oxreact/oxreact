@@ -66,13 +66,15 @@ fn main() {
         let js = path.strip_prefix(&src).unwrap().with_extension("js");
         (js.to_str().unwrap().replace('\\', "/"), compiled.join(js))
     });
-    let bootstrap = ["compact.js", "decimal.js"].into_iter().map(|name| {
-        println!("cargo:rerun-if-changed=src/{name}");
-        (
-            name.to_owned(),
-            fs::canonicalize(Path::new("src").join(name)).unwrap(),
-        )
-    });
+    let bootstrap = ["compact.js", "decimal.js", "workers/codec.js"]
+        .into_iter()
+        .map(|name| {
+            println!("cargo:rerun-if-changed=src/{name}");
+            (
+                name.to_owned(),
+                fs::canonicalize(Path::new("src").join(name)).unwrap(),
+            )
+        });
     let mut inputs = modules.chain(bootstrap).collect::<Vec<_>>();
     inputs.sort_by(|a, b| a.0.cmp(&b.0));
     assert!(

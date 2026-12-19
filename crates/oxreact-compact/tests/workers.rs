@@ -150,6 +150,87 @@ fn classic(compiled: bool) {
     doc.shutdown().unwrap();
 }
 
+fn clone_across_realms(compiled: bool) {
+    let doc = document(
+        &[(
+            "/clone.js",
+            r#"
+        onmessage = ({data:x}) => {
+          try { postMessage(() => 1); }
+          catch (e) { postMessage([e.message, e instanceof DOMException]); }
+          const c = structuredClone(x);
+          let rejected;
+          try { postMessage(new Proxy({},{}), [x.bytes.buffer]); }
+          catch (e) { rejected = e.name; }
+          postMessage([x, c.map.get(c) === c.file, x.file instanceof File,
+            x.error instanceof SyntaxError, rejected], [x.bytes.buffer]);
+          postMessage([x.bytes.byteLength, c.bytes[1]]);
+        };
+    "#,
+        )],
+        compiled,
+    );
+    doc.eval(r#"
+        const frame = document.body.appendChild(document.createElement("iframe"));
+        const w = frame.contentWindow;
+        const worker = new Worker("/clone.js");
+        worker.onmessage = ({data}) => {
+          if (data.length === 2) { log.push(data); return; }
+          const x = data.shift();
+          log.push([x.map instanceof Map, x.map.get(x) === x.file, x.file instanceof File,
+            x.file.name, x.file.lastModified, x.error instanceof SyntaxError, x.error.cause === x.file,
+            x.bytes instanceof Uint8Array, x.bytes.buffer === x.view.buffer, x.view.byteOffset,
+            x.bytes[1], ...data]);
+        };
+        const file = new w.File(["hi"], "a", {lastModified:3});
+        const bytes = new w.Uint8Array(4);
+        const x = {map:new w.Map(), file, bytes, view:new w.DataView(bytes.buffer,1),
+          error:new w.SyntaxError("bad",{cause:file}), get end(){bytes[1]=88}};
+        x.map.set(x,file);
+        try { worker.postMessage(() => 1); }
+        catch (e) { log.push([e.message, e instanceof DOMException]); }
+        try { worker.postMessage({bad:new w.Event("x")}, [bytes.buffer]); }
+        catch (e) { log.push([e.name, bytes.byteLength]); }
+        worker.postMessage(x, [bytes.buffer]);
+        frame.remove();
+        log.push(bytes.byteLength);
+    "#).unwrap();
+    assert_eq!(
+        events(&doc, 6),
+        json!([
+            [
+                "Failed to execute 'postMessage' on 'Worker': () => 1 could not be cloned.",
+                true
+            ],
+            ["DataCloneError", 4],
+            0,
+            [
+                "Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': () => 1 could not be cloned.",
+                true
+            ],
+            [
+                true,
+                true,
+                true,
+                "a",
+                3,
+                true,
+                true,
+                true,
+                true,
+                1,
+                88,
+                true,
+                true,
+                true,
+                "DataCloneError"
+            ],
+            [0, 88]
+        ])
+    );
+    doc.shutdown().unwrap();
+}
+
 fn modules(compiled: bool) {
     let doc = document(
         &[
@@ -453,6 +534,7 @@ fn dedicated_workers() {
         for (name, test) in [
             ("classic", classic as fn(bool)),
             ("modules", modules),
+            ("clone_across_realms", clone_across_realms),
             ("concurrent", concurrent),
             ("tasks", tasks),
             ("errors", errors),

@@ -338,7 +338,7 @@ pub(super) fn run(
             let (module, ready) = Module::declare(
                 ctx.clone(),
                 "oxreact-runtime:///worker-boot.js",
-                concat!(include_str!("codec.js"), include_str!("global.js")),
+                include_str!("global.js"),
             )?
             .eval()?;
             ready.finish::<()>()?;

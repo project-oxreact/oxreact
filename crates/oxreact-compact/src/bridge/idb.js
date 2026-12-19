@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // The DOM treats serialized snapshots as opaque. Keep the same byte-array
 // interface for both the persistent and in-memory paths.
-export function connect(host, load, save) {
-  const { encode, decode } = codec(host);
+import { installCodec } from "./workers/codec.js";
+
+export function connect(host, load, save, inspect) {
+  const { encode, decode } = installCodec(host, inspect);
   const { utf8Encode, utf8Decode } = host;
   const key = JSON.stringify; // Preserve unpaired UTF-16 surrogates in DB names.
   host.serializeValue = value => utf8Encode(encode(value));
