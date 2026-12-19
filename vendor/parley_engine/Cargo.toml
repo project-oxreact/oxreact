@@ -45,6 +45,7 @@ bytemuck = [
 ]
 complex-scripts = []
 macos-legacy-ascent = ["std"]
+windows-line-metrics = ["std"]
 default = ["std"]
 libm = [
     "fontique/libm",

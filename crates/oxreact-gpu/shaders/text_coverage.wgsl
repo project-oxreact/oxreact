@@ -1,5 +1,21 @@
 // SPDX-License-Identifier: MIT
 
+// On Windows convert both DirectWrite masks and linear fallback masks
+// through the sRGB transfer curve. Preblend once, using the paint color.
+fn text_linear(channel: f32) -> f32 {
+    if text_srgb {
+        return select(pow((channel + 0.055) / 1.055, 2.4), channel / 12.92, channel <= 0.04045);
+    }
+    return pow(channel, text_gamma);
+}
+
+fn text_encoded(channel: f32) -> f32 {
+    if text_srgb {
+        return select(1.055 * pow(channel, 1.0 / 2.4) - 0.055, 12.92 * channel, channel <= 0.0031308);
+    }
+    return pow(channel, 1.0 / text_gamma);
+}
+
 fn text_coverage(coverage: f32, srgb: vec3f) -> f32 {
     if coverage <= 0.0 || coverage >= 1.0 {
         return coverage;
@@ -16,10 +32,10 @@ fn text_coverage(coverage: f32, srgb: vec3f) -> f32 {
 
     // Skia stores gamma as a truncated 2.6 fixed-point value. This gives
     // 140/64 for the Mac's 2.2 and 76/64 for the light-hinted path's 1.2.
-    let background_light = pow(background, text_gamma);
-    let foreground_light = pow(foreground, text_gamma);
+    let background_light = text_linear(background);
+    let foreground_light = text_linear(foreground);
     let contrasted = coverage + text_contrast * background_light * coverage * (1.0 - coverage);
-    let blended = pow(mix(background_light, foreground_light, contrasted), 1.0 / text_gamma);
+    let blended = text_encoded(mix(background_light, foreground_light, contrasted));
     let corrected = clamp((blended - background) / (foreground - background), 0.0, 1.0);
     return round(corrected * 255.0) / 255.0;
 }

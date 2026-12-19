@@ -152,10 +152,15 @@ impl Slices {
                     top: border_width(border.border_top_style, &border.border_top_width),
                     bottom: border_width(border.border_bottom_style, &border.border_bottom_width),
                 };
+                let width = (slice.x[1] - slice.x[0]).max(0.0);
+                // Chromium on Windows rounds an inline box out to a 1/64 px
+                // layout unit. Keep glyph advances and line breaking fractional.
+                #[cfg(target_os = "windows")]
+                let width = (width * 64.0).ceil() / 64.0;
                 let rect = Rect::new(
                     slice.x[0],
                     slice.y[0] - padding.top - border.top,
-                    (slice.x[1] - slice.x[0]).max(0.0),
+                    width,
                     (slice.y[1] - slice.y[0]
                         + padding.top
                         + padding.bottom

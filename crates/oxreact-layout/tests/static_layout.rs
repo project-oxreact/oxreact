@@ -820,6 +820,28 @@ fn publishes_snapshot_and_exact_resource_keys_before_paint() {
     assert_eq!(resized[0].seq, ResourceSeq(upload_count as u64 + 1));
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn matches_chromium_windows_inline_metrics() {
+    // Chromium 159.0.8154.6 on Windows x64 at 1x with Segoe UI and Consolas.
+    let mut fixture = Fixture::new(
+        "body { margin: 0; font: 14px/20px system-ui, sans-serif }
+         code { font: 12px/20px monospace; padding: 1px 4px }",
+    );
+    let row = fixture.element(BODY, "div", &[]);
+    fixture.text(row, "Some ");
+    let code = fixture.element(row, "code", &[]);
+    fixture.text(code, "code");
+    let link = fixture.element(row, "a", &[]);
+    fixture.text(link, "this link");
+    let tree = layout(&fixture.pack());
+    let rect = find(&tree, code).border_box;
+    assert_eq!(find(&tree, row).border_box.size.height, 21.0);
+    assert_eq!((rect.origin.y, rect.size.height), (3.0, 16.0));
+    assert_eq!(rect.size.width, 34.390625);
+    assert_eq!(find(&tree, link).border_box.size.width, 47.5);
+}
+
 #[test]
 fn paints_both_slices_of_a_wrapped_inline_box() {
     let mut fixture = Fixture::new(

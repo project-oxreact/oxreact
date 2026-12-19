@@ -114,7 +114,59 @@ impl FontMetrics {
                 + macos_ascent_increase(_font, result.ascent.round(), result.descent.round()),
             ..result
         };
+        #[cfg(all(target_os = "windows", feature = "windows-line-metrics"))]
+        if result.leading > 0.0
+            && _font.table_data(skrifa::Tag::new(b"fvar")).is_none()
+            && let Some(os2) = _font.table_data(skrifa::Tag::new(b"OS/2"))
+            && let Some((ascent, descent)) = Self::windows_line_metrics(
+                os2.as_bytes(),
+                metrics.units_per_em,
+                font_size,
+                result.ascent + result.descent + result.leading,
+            )
+        {
+            return Self {
+                ascent,
+                descent,
+                leading: 0.0,
+                ..result
+            };
+        }
         result
+    }
+
+    /// DirectWrite includes the line gap in the Windows ascender and descender
+    /// of some static faces. Only redistribute a positive gap when the total
+    /// height agrees. Accept table bytes so callers using another version of
+    /// skrifa can share the same decision.
+    #[cfg(feature = "windows-line-metrics")]
+    pub fn windows_line_metrics(
+        os2: &[u8],
+        units_per_em: u16,
+        size: f32,
+        height: f32,
+    ) -> Option<(f32, f32)> {
+        use skrifa::raw::{
+            FontData, FontRead,
+            tables::os2::{Os2, SelectionFlags},
+        };
+
+        let table = Os2::read(FontData::new(os2)).ok()?;
+        if table
+            .fs_selection()
+            .contains(SelectionFlags::USE_TYPO_METRICS)
+            || units_per_em == 0
+            || table.us_win_ascent() == 0
+            || table.us_win_descent() == 0
+        {
+            return None;
+        }
+        let scale = size / f32::from(units_per_em);
+        let ascent = f32::from(table.us_win_ascent()) * scale;
+        let descent = f32::from(table.us_win_descent()) * scale;
+        // Allow only the rounding error from adding scaled font metrics.
+        (height > 0.0 && (ascent + descent - height).abs() <= 2.0 * f32::EPSILON * height)
+            .then_some((ascent, descent))
     }
 
     /// Returns Blink's extra macOS ascent for a resolved font family.
