@@ -12,7 +12,7 @@ back to V8. Linux is the primary validation platform. The release criteria are u
 | M1 | Shared document host contract and engine probes | Several realm, loader, clone and worker operations are still engine-specific. |
 | M2 | Linux counter in a separate V8-free executable, with source and bytecode paths | Isolated Linux packaging and headless launch passed. The parser and original sources remain. |
 | M3 | Unmodified React apps, Excalidraw traces and artifact rejection checks | Linux passed all 12 comparison lanes under the existing exceptions. Multi-window services and OS integration remain incomplete. |
-| M4 | Capability analysis and audited selection of two templates | Only developer tooling is pruned. |
+| M4 | Capability analysis and audited selection of three templates | Developer tools and the optional UIIR receiver can be omitted. Web APIs remain available. |
 | M5 | Control-flow analysis, partial tables, opt-in rewrite tests and bytecode comparisons | Rewrites require explicit opt-in. Dynamic expressions remain generic. |
 | M6 | Validated journal templates, typed pools and equivalence checks across six recordings | Transport shrank by 44–68%. Planned validation sped up virtual list and slowed down Excalidraw. Matching stays off by default. |
 | M7 | Standalone VM-free counter and keyed list with CLI selection | Only two declared fixtures qualify. Other apps stay on React. |
@@ -149,15 +149,20 @@ source positions. Use the V8 development build for interactive debugging.
 
 ## Packaging and exclusion checks
 
-The optional catalog is a trusted, local JSON file. It has schema 1,
-nonempty `revision` and `toolchain` strings and a `variants` array of
-image names. Supported names are `oxreact-compact` and
-`oxreact-compact-window`. Place each image and its
-`<name>.audit.json` beside the catalog. The window build uses
-`--no-default-features`. Both images retain the same application-facing
-implementation. Only the larger one includes developer tooling.
+The optional catalog is a trusted, local JSON file with nonempty
+`revision` and `toolchain` strings and a `variants` array of image names.
+Schema 1 supports `oxreact-compact` and `oxreact-compact-window`. Schema 2
+also supports `oxreact-compact-uiir` and requires a boolean
+`requireUiirReceiver`. Setting it to true requires developer hooks and a
+receiver build. A trusted journal plan is still required to enable reuse.
+See the [catalog example](../crates/oxreact-compiler/README.md).
 
-Use the same Rust toolchain, target and lockfile for both images.
+Place each image and its `<name>.audit.json` beside the catalog. Use the
+same Rust toolchain, target and lockfile for all images. Match Cargo
+metadata to each build. For the window image use
+`--manifest-path crates/oxreact-compact/Cargo.toml --no-default-features`.
+For the receiver use `--features oxreact-compact/uiir`.
+
 For each variant, link with a distinct map, copy the resulting binary
 before building the next variant and capture a Linux load trace with
 `strace`. The following commands audit the developer template after the counter

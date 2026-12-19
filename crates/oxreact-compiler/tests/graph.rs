@@ -462,3 +462,152 @@ fn explicit_module_urls_preserve_import_and_frame_bases_and_reject_shadowed_url(
             .contains("dynamic import")
     );
 }
+
+#[test]
+fn host_receiver_is_independent_of_web_reachability_and_reflection() {
+    use oxreact_compiler::runtime::UIIR_RECEIVER;
+    let dir = web(&[
+        ("index.html", "<iframe src='nested/child.html'></iframe>"),
+        (
+            "nested/child.html",
+            "<script type=module src='/loader.js'></script>",
+        ),
+        ("loader.js", "if (flag) import('./lazy.js')"),
+        (
+            "lazy.js",
+            r#"
+            const W=globalThis.Worker, S=Reflect.get(window,'SharedWorker'), sw=navigator.serviceWorker;
+            new W('worker.js');
+            new S('shared.js');
+            sw.register('service.js');
+            Reflect.ownKeys(window);
+            Reflect.has(navigator, key);
+            Object.hasOwn(window, 'localStorage');
+            Reflect.get(globalThis, 'Web' + 'Assembly');
+            const {clipboard: c, [key]: maybe}=navigator;
+        "#,
+        ),
+        ("nested/worker.js", "importScripts('dependency.js')"),
+        ("nested/dependency.js", "import(path)"),
+        ("nested/shared.js", ""),
+        ("nested/service.js", ""),
+    ]);
+    let a = analyze(dir.path(), "index.html", false).unwrap();
+    assert_eq!(a["unlinkedChunks"]["files"], json!([]));
+    assert_eq!(
+        a["diagnostics"][0]["chain"],
+        json!([
+            "/index.html",
+            "/nested/child.html",
+            "/loader.js",
+            "/lazy.js",
+            "/nested/worker.js",
+            "/nested/dependency.js"
+        ])
+    );
+    assert!(
+        analyze(dir.path(), "index.html", true)
+            .unwrap_err()
+            .contains("unresolved dynamic import")
+    );
+    for feature in [
+        "frames",
+        "storage",
+        "clipboard",
+        "wasm",
+        "workers",
+        "shared-workers",
+        "service-workers",
+    ] {
+        assert!(
+            a["reasons"][feature]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["location"].is_object()),
+            "{feature}"
+        );
+    }
+    for reason in [
+        "reflective enumeration",
+        "reflective property lookup",
+        "computed destructuring",
+        "unresolved executable input",
+    ] {
+        assert!(
+            a["reasons"]["web-platform"].to_string().contains(reason),
+            "{reason}"
+        );
+    }
+    assert!(a["reasons"][UIIR_RECEIVER].is_null());
+    let mut policy = PlanInputs {
+        features: [UIIR_RECEIVER.to_string()].into(),
+        ..Default::default()
+    };
+    let plan = |policy: &PlanInputs<'_>| {
+        analyze_with_inputs(dir.path(), "index.html", false, policy, None)
+    };
+    assert!(plan(&policy).unwrap_err().contains("developer hooks"));
+    policy.developer_hooks = true;
+    let with = plan(&policy).unwrap();
+    policy.features.clear();
+    let without = plan(&policy).unwrap();
+    let mut caps = with["capabilities"].as_array().unwrap().clone();
+    caps.retain(|cap| cap != UIIR_RECEIVER);
+    assert_eq!(without["capabilities"], json!(caps));
+    assert_eq!(without["edges"], with["edges"]);
+    assert_ne!(without["cacheKey"], with["cacheKey"]);
+    assert!(
+        with["reasons"][UIIR_RECEIVER]
+            .to_string()
+            .contains("trusted host")
+    );
+}
+
+#[test]
+fn developer_controls_retain_the_web_platform_even_for_an_empty_shell() {
+    let dir = web(&[("index.html", "<p>Static</p>")]);
+    let inputs = PlanInputs {
+        developer_hooks: true,
+        ..Default::default()
+    };
+    let plan = analyze_with_inputs(dir.path(), "index.html", false, &inputs, None).unwrap();
+    assert!(
+        plan["reasons"]["web-platform"]
+            .to_string()
+            .contains("alternate packs")
+    );
+    for name in [
+        "workers", "loader", "frames", "parser", "network", "storage", "crypto",
+    ] {
+        assert!(plan["reasons"][name].is_array(), "{name}");
+    }
+}
+
+#[test]
+fn indirect_code_generation_and_aliased_worker_unknowns_fail_strict_analysis() {
+    let dir = web(&[("index.html", "<script type=module src='app.js'></script>")]);
+    for (source, reason) in [
+        ("const f=Reflect.get(window,'ev'+'al'); f(data)", "eval"),
+        (
+            "const key='Function'; const C=globalThis[key]; new C(body)",
+            "Function",
+        ),
+        ("const W=self.Worker; new W(remote)", "worker URL"),
+        (
+            "const S=Reflect.get(self,'SharedWorker'); new S(remote)",
+            "worker URL",
+        ),
+        (
+            "const sw=navigator.serviceWorker; sw.register(remote)",
+            "worker URL",
+        ),
+    ] {
+        fs::write(dir.path().join("app.js"), source).unwrap();
+        let err = analyze(dir.path(), "index.html", true).unwrap_err();
+        assert!(
+            err.contains(reason) && err.contains("/index.html -> /app.js"),
+            "{err}"
+        );
+    }
+}

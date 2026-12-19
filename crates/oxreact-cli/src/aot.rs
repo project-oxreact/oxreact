@@ -10,11 +10,12 @@ use std::{
 };
 
 use object::{Architecture, BinaryFormat, Object, ObjectSection, SectionKind};
-use oxreact_compiler::runtime::Variant;
+use oxreact_compiler::runtime::UIIR_RECEIVER;
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 
 use crate::{
+    aot_catalog::{Profile, Selection},
     config::RawOxreactConfig,
     error::CliError,
     pack::{MimeSpec, PackBuilder, PackOptions, resolved_output},
@@ -134,14 +135,14 @@ impl BuildMode {
         html: &str,
         project: &Path,
         developer_hooks: bool,
-        selection: Option<Variant>,
+        selection: Option<Selection>,
     ) -> Result<Option<BuildPlan>, CliError> {
         if !self.compact && !self.explain && !self.compiled_roots {
             return Ok(None);
         }
         let web = &options.web_dir;
         let start = Instant::now();
-        let inputs = oxreact_compiler::PlanInputs {
+        let mut inputs = oxreact_compiler::PlanInputs {
             prelude: options
                 .prelude
                 .as_ref()
@@ -150,6 +151,17 @@ impl BuildMode {
             developer_hooks,
             ..Default::default()
         };
+        if selection
+            .as_ref()
+            .is_some_and(|s| s.required.contains(UIIR_RECEIVER))
+        {
+            if self.no_precalculation {
+                return Err(CliError::Usage(
+                    "UIIR receiver conflicts with --no-precalculation".into(),
+                ));
+            }
+            inputs.features.insert(UIIR_RECEIVER.into());
+        }
         let mut report =
             oxreact_compiler::analyze_with_inputs(web, html, self.strict, &inputs, None)
                 .map_err(CliError::Usage)?;
@@ -221,12 +233,26 @@ pub fn analyze(web_dir: &Path, html: &str, strict: bool) -> Result<Value, CliErr
 
 /// Never consult the V8 override or the normal native build path here.
 pub fn compact_runtime(developer_hooks: bool) -> Result<PathBuf, CliError> {
-    resolve_runtime(developer_hooks).map(|(path, _)| path)
+    let (path, selection) = resolve_runtime(developer_hooks)?;
+    let bytes = fs::read(&path).map_err(|source| CliError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let profile = verify_image(&bytes)?;
+    if developer_hooks && !profile.tools {
+        return Err(CliError::Usage(
+            "compact runtime is missing required developer-tools".into(),
+        ));
+    }
+    if let Some(selection) = selection {
+        selection.verify_image(&bytes, profile)?;
+    }
+    Ok(path)
 }
 
 pub(crate) fn resolve_runtime(
     developer_hooks: bool,
-) -> Result<(PathBuf, Option<Variant>), CliError> {
+) -> Result<(PathBuf, Option<Selection>), CliError> {
     if let Some(path) = env::var_os("OXREACT_COMPACT_CATALOG") {
         if env::var_os("OXREACT_COMPACT_BIN").is_some() {
             return Err(CliError::Usage(
@@ -273,7 +299,7 @@ fn target_image(bytes: &[u8]) -> Result<object::File<'_>, CliError> {
     Ok(file)
 }
 
-fn verify_image(bytes: &[u8]) -> Result<bool, CliError> {
+pub(crate) fn verify_image(bytes: &[u8]) -> Result<Profile, CliError> {
     let file = target_image(bytes)?;
     let invalid =
         |detail: &str| CliError::Usage(format!("incompatible compact runtime ({detail})"));
@@ -284,6 +310,8 @@ fn verify_image(bytes: &[u8]) -> Result<bool, CliError> {
     let mut engine = false;
     let mut desktop = false;
     let mut window = false;
+    let mut plan = false;
+    let mut stats = false;
     for section in file.sections().filter(|s| {
         matches!(
             s.kind(),
@@ -294,9 +322,19 @@ fn verify_image(bytes: &[u8]) -> Result<bool, CliError> {
         engine |= memchr::memmem::find(data, marker).is_some();
         desktop |= memchr::memmem::find(data, b"OXREACT-COMPACT-QUICKJS-NG-0001!").is_some();
         window |= memchr::memmem::find(data, b"OXREACT-COMPACT-QUICKJS-NG-0001-").is_some();
+        // Both strings belong to bridge/planned.rs. This consistency check
+        // supplements the audited Cargo graph and exact executable digest.
+        plan |= memchr::memmem::find(data, b"OXREACT_UIIR_PLAN").is_some();
+        stats |= memchr::memmem::find(data, b"OXREACT_UIIR_STATS").is_some();
     }
     if engine && (desktop ^ window) {
-        return Ok(desktop);
+        if plan != stats || (plan && !desktop) {
+            return Err(invalid("inconsistent UIIR receiver markers"));
+        }
+        return Ok(Profile {
+            tools: desktop,
+            uiir: plan,
+        });
     }
     Err(invalid("missing or mismatched QuickJS-ng ABI"))
 }
@@ -305,7 +343,7 @@ pub(crate) struct BuildPlan {
     roots: bool,
     compact: bool,
     developer_hooks: bool,
-    selection: Option<Variant>,
+    selection: Option<Selection>,
     report: Value,
     artifacts: Vec<(String, Vec<u8>)>,
     destination: Option<PathBuf>,
@@ -327,21 +365,29 @@ impl BuildPlan {
             self.report["runtimeSelection"] =
                 json!({"variant":"oxreact-roots-app","catalogVerified":false});
         } else if self.compact {
-            let tools = verify_image(image)?;
-            if !tools && self.developer_hooks {
+            let profile = verify_image(image)?;
+            if !profile.tools && self.developer_hooks {
                 return Err(CliError::Usage(
                     "compact runtime is missing required developer-tools".into(),
                 ));
             }
             if let Some(selected) = &self.selection {
-                crate::aot_catalog::verify(selected, image, tools)?;
+                selected.verify(image, profile, &self.report)?;
             }
+            let receiver = self
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.required.contains(UIIR_RECEIVER));
             self.report["runtimeSelection"] = json!({
-                "variant": if tools {"oxreact-compact"} else {"oxreact-compact-window"},
-                "developerTools": tools,
-                "reason": if self.developer_hooks {"developer hooks requested"} else if self.selection.is_some() {"smallest audited superset"} else {"explicit template"},
-                "cacheKey":self.selection.as_ref().map(Variant::cache_key),
+                "variant": profile.id(),
+                "developerTools": profile.tools,
+                "uiirReceiver": profile.uiir,
+                "uiirReceiverRequired":receiver,
+                "requiredProfileFeatures": self.selection.as_ref().map(|s| &s.required),
+                "reason": if receiver {"trusted host journal plan requested"} else if self.selection.is_some() {"smallest audited superset"} else if self.developer_hooks {"developer hooks requested"} else {"explicit template"},
+                "cacheKey":self.selection.as_ref().map(|s| s.variant.cache_key()),
                 "catalogVerified":self.selection.is_some(),
+                "verificationScope":"template profile only",
                 "applicationProfile":"full-compact",
             });
             // Analysis runs before the template is read. Replace the planner's
@@ -386,6 +432,18 @@ impl BuildPlan {
         };
         self.report["selectedRuntime"] = json!({"descriptor":descriptor,"templateSha256":sha,"bytes":image.len(),
             "execution":if self.roots {"compiled-root"} else if sections.is_empty() {"source"} else {"bytecode-with-source-validation"}});
+        if self.compact {
+            // The analysis key predates template verification. Include the
+            // exact selected image and the host policy in the final build key.
+            self.report["analysisCacheKey"] = self.report["cacheKey"].take();
+            self.report["cacheKey"] = json!(sha256(&serde_json::to_vec(&(
+                "compact-packaging-v1",
+                &self.report["analysisCacheKey"],
+                &self.report["selectedRuntime"],
+                &self.report["runtimeSelection"],
+                &self.report["passes"],
+            ))?));
+        }
         self.report["artifactBytes"] = Value::Object(sections);
         Ok(())
     }
