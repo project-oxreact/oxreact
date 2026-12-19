@@ -4131,6 +4131,7 @@ dependencies = [
  "oxreact-bytecode",
  "oxreact-compiler",
  "oxreact-journal",
+ "oxreact-roots",
  "oxreact-types",
  "oxreact-updater",
  "reqwest",

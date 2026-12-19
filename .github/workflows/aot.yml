@@ -187,6 +187,13 @@ jobs:
           node scripts/with-timeout.mjs 1100 node tests/aot/desktop-matrix.mjs "target/aot-release/${{ matrix.id }}/apps"
           git -C vendor/excalidraw diff --exit-code
 
+      - name: Compare an eligible compiled root and a compatible React fallback
+        if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-roots --no-default-features --features native --bin oxreact-roots-app
+          node scripts/with-timeout.mjs 200 node --test tests/aot/compiled-app.test.mjs
+
       - name: Verify native module linking, permissions and error delivery
         if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
         shell: bash
