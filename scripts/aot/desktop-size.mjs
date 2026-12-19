@@ -5,6 +5,11 @@
 // installer rehearsal reports, verifies provenance/identity/accounting and
 // emits a sanitized measured report. Launch/compatibility outcomes are kept
 // separate from size accounting.
+//
+// Lockfile provenance is always proved against the checkout at repoRoot
+// (the current repository by default). Historical CI evidence may only be
+// reproduced by explicitly pointing --repo-root at an exact historical lock
+// snapshot; evidence hashes alone never override current checkout drift.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -17,7 +22,7 @@ export const SCHEMA = "oxreact-aot-desktop-size/1";
 export const FIXTURES = Object.freeze(["shell", "counter", "virtual-list", "shadcn", "workbench", "excalidraw"]);
 export const VARIANTS = Object.freeze(["A", "B", "C"]);
 export const PLATFORMS = Object.freeze(["linux-x64", "darwin-arm64", "win32-x64"]);
-const REQUIRED_LOCKFILES = Object.freeze(["Cargo.lock", "package-lock.json", "rust-toolchain.toml"]);
+export const REQUIRED_LOCKFILES = Object.freeze(["Cargo.lock", "package-lock.json", "rust-toolchain.toml"]);
 const REQUIRED_CHECKS = Object.freeze(["compact-descriptor", "reference-version", "source-provenance", "pack-structure"]);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -267,7 +272,9 @@ function normalizeLockfiles(platformEvidence, platformErrors, repoRoot, globalEr
     for (const platformId of Object.keys(platformEvidence)) {
       const raw = platformEvidence[platformId]?.source?.lockfiles?.[lockName];
       if (!isObject(raw)) {
-        platformErrors[platformId]?.push(`evidence.lockfiles.${lockName}: entry is missing`);
+        const message = `evidence.lockfiles.${lockName}: entry is missing`;
+        platformErrors[platformId]?.push(message);
+        globalErrors.push(`provenance: ${platformId} ${lockName}: entry is missing`);
         continue;
       }
       const entryErrors = [];
@@ -1204,7 +1211,9 @@ Options:
   --evidence-dir PATH   Directory containing per-platform evidence.json,
                         apps/fixtures.json and installation.json
                         (default: target/aot/gates)
-  --repo-root PATH      Checkout supplying canonical lockfiles (default: repo root)
+  --repo-root PATH      Checkout supplying canonical lockfiles (default: current
+                        checkout; historical reports need an exact historical lock
+                        snapshot, while drifted current locks are always rejected)
   --platforms A,B       Platforms to validate (default: linux-x64,darwin-arm64,win32-x64)
   --fixtures A,B        Fixture names to report (default: all six)
   --explain-missing     Keep the historical report compatible and explain

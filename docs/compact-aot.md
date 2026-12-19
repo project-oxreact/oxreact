@@ -16,7 +16,7 @@ back to V8. Linux is the primary validation platform. The release criteria are u
 | M5 | Control-flow analysis, partial tables, opt-in rewrite tests and bytecode comparisons | Rewrites require explicit opt-in. Dynamic expressions remain generic. |
 | M6 | Validated journal templates, typed pools and equivalence checks across six recordings | Transport shrank by 44–68%. Selected plans cut validation time by 32–33% on virtual-list and 3% on Workbench. Excalidraw was flat. Matching stays off by default. |
 | M7 | Standalone VM-free counter, keyed list and reducer with CLI selection | Three declared fixtures qualify. Other apps stay on React. |
-| M8 | Manual CI workflow, Linux smoke tests, rollback rehearsal and a release gate | Offline Linux AppImage replacement passed. Production signing and the network updater remain unverified. |
+| M8 | Manual CI workflow, three desktop installer rehearsals and a release gate | Offline replacement and rollback passed with disposable keys. Production signing and the network updater remain unverified. |
 
 ## Try a local preview
 
@@ -629,6 +629,36 @@ See the [font diagnostics](aot-fonts.md) for face and rasterization checks.
 Linux comparisons select Liberation Sans and slight hinting for consistent
 metrics. The local frame-preview check then matched all nine checkpoints
 and its screenshot differed on 1,045 of 480,000 pixels (0.218%).
+
+### Complete desktop distributions
+
+The [second three-platform run](https://github.com/project-oxreact/oxreact/actions/runs/50512456292)
+at `87fe3c6` completed all 18 packaged launches per platform and the
+Windows WARP replay. All three V8 exclusion audits passed. The Linux
+AppImage, macOS disk image and Windows per-user NSIS tests installed,
+upgraded, rolled back and reinstalled Counter using disposable keys.
+The [distribution report](../tests/aot/ledger/desktop-size-87fe3c6.report.json)
+covers 54 packages across six fixtures. Each fixture was smaller in C
+than in A on every platform, both installed and in the compression proxy.
+
+| Excalidraw | Installed A, bytes | Installed C, bytes | DEFLATE proxy A, bytes | DEFLATE proxy C, bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Linux x64 | 112,401,968 | 82,288,992 | 55,607,454 | 42,261,920 |
+| macOS arm64 | 100,387,071 | 72,850,895 | 50,073,531 | 38,476,559 |
+| Windows x64 | 109,575,728 | 79,364,448 | 53,618,571 | 40,294,212 |
+
+The macOS compact total includes 732,799 bytes of ancillary files. The
+runtime alone shrank by 52.55% on Linux, 57.86% on macOS and 54.35% on
+Windows. These measurements describe the tested binaries. To reproduce
+the historical report, pass `--repo-root` with a checkout of `87fe3c6`
+to the command above. The release gate always uses current lockfiles.
+
+All three compatibility matrices completed. They reported stale expected
+failures, a collected image and visual differences with Chromium. A
+[subsequent macOS check](https://github.com/project-oxreact/oxreact/actions/runs/50519174243)
+passed both native font tests, the Canvas coverage test and 225 assertions
+per engine in both modes. This check covers the four trace fixtures.
+The full application matrix is a separate requirement.
 
 ## Support and rollout
 

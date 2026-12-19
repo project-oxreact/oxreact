@@ -7,17 +7,51 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { buildDesktopSizeReport } from "../../../scripts/aot/desktop-size.mjs";
+import {
+  FIXTURES,
+  PLATFORMS,
+  REQUIRED_LOCKFILES,
+  VARIANTS,
+  buildDesktopSizeReport,
+} from "../../../scripts/aot/desktop-size.mjs";
+import { evaluateReleaseGate } from "../../../scripts/aot/release-gate.mjs";
 import {
   measureDistributionSize,
   validateDistributionMeasurement,
 } from "../../../scripts/aot/distribution-size.mjs";
+import {
+  currentCheckoutLockDrift,
+  evidenceRevision,
+  finalCiEvidenceDir,
+  hasDesktopEvidence,
+  materializeHistoricalLockRepo,
+  matchingHistoricalLocks,
+  readEvidence,
+  realEvidenceDir,
+} from "./desktop-locks.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const historicalReportPath = path.join(repoRoot, "tests/aot/ledger/desktop-size.report.json");
-const realGates = path.join(repoRoot, "target/aot/gates");
+const finalCiReportPath = path.join(repoRoot, "tests/aot/ledger/desktop-size-87fe3c6.report.json");
+const realGates = realEvidenceDir;
 
 const sha = (value) => crypto.createHash("sha256").update(value).digest("hex");
+test("both published size reports match the archived lockfiles without Git or downloads", t => {
+  for (const file of [historicalReportPath, finalCiReportPath]) {
+    const { gitRevision, lockfiles } = JSON.parse(fs.readFileSync(file, "utf8")).provenance;
+    const original = materializeHistoricalLockRepo(t, gitRevision, {
+      useGit: false,
+      files: Object.keys(lockfiles),
+    });
+    assert.ok(original, gitRevision);
+    for (const [name, evidence] of Object.entries(lockfiles)) {
+      const bytes = fs.readFileSync(path.join(original.repoRoot, name));
+      assert.equal(bytes.length, evidence.canonicalSize);
+      assert.equal(sha(bytes), evidence.canonicalSha256);
+    }
+  }
+});
+
 const tempRoot = () => {
   return fs.mkdtempSync(path.join(os.tmpdir(), "distribution-gate-"));
 };
@@ -40,11 +74,12 @@ function incompressibleBytes(size, seed) {
 }
 
 function createRepoLockfiles(root) {
-  const files = {
-    "Cargo.lock": "version = 4\nlock\n",
-    "package-lock.json": "{\"lockfileVersion\":3}\n",
-    "rust-toolchain.toml": "[toolchain]\nchannel = \"1.98.1\"\n",
-  };
+  const files = Object.fromEntries(REQUIRED_LOCKFILES.map((name) => {
+    if (name === "Cargo.lock") return [name, "version = 4\nlock\n"];
+    if (name === "package-lock.json") return [name, "{\"lockfileVersion\":3}\n"];
+    if (name === "rust-toolchain.toml") return [name, "[toolchain]\nchannel = \"1.98.1\"\n"];
+    return [name, `${name} synthetic lockfile\n`];
+  }));
   for (const [name, text] of Object.entries(files)) writeText(path.join(root, name), text);
   return Object.fromEntries(Object.entries(files).map(([name, text]) => [name, {
     path: name, present: true, size: Buffer.byteLength(text), sha256: sha(Buffer.from(text)),
@@ -373,18 +408,47 @@ test("macOS complete distribution gate includes ancillary bundle files even when
   }
 });
 
-test("historical report compatibility is preserved and missing measurements can be explained", (t) => {
-  const available = ["linux-x64", "win32-x64", "darwin-arm64"].every((platform) =>
-    ["apps/fixtures.json", "evidence.json", "installation.json"].every((file) =>
-      fs.existsSync(path.join(realGates, platform, file))));
-  if (!available) return t.skip("requires the three downloaded desktop CI reports");
+test("historical report compatibility requires exact original locks and cannot pass drifted defaults", (t) => {
+  if (!hasDesktopEvidence(realGates, PLATFORMS)) {
+    return t.skip("requires the three downloaded desktop CI reports");
+  }
   const golden = JSON.parse(fs.readFileSync(historicalReportPath, "utf8"));
-  const report = buildDesktopSizeReport({
+  const drift = currentCheckoutLockDrift(realGates, PLATFORMS);
+  const defaultReport = buildDesktopSizeReport({
     evidenceDir: realGates,
-    repoRoot,
     explainMissing: true,
   });
-  assert.equal(report.gate.status, golden.gate.status);
+  if (!drift.matches) {
+    assert.equal(defaultReport.gate.status, "fail");
+    assert.equal(defaultReport.gate.validation, "fail");
+    assert.equal(defaultReport.gate.provenance, "fail");
+    for (const lockName of drift.driftedLockfiles) {
+      assert.ok(defaultReport.gate.reasons.some((reason) => reason.includes(lockName) && (
+        reason.includes("do not match the repository lockfile") ||
+        reason.includes("entry is missing") ||
+        reason.includes("cannot read repository lockfile"))),
+      `default historical validation must reject drifted ${lockName}`);
+    }
+    assert.notDeepEqual(defaultReport.gate, golden.gate);
+  } else {
+    assert.deepEqual(defaultReport.gate, golden.gate);
+  }
+  assert.equal(defaultReport.completeDistribution.measured, false);
+  assert.equal(defaultReport.completeDistribution.gate.status, "fail");
+  assert.equal(defaultReport.completeDistribution.missingMeasurements.length, 54);
+  assert.match(defaultReport.completeDistribution.explanation, /distributionSize|fixtures\.mjs/);
+  assert.match(defaultReport.residualLimits.join("\n"), /Historical report compatibility/);
+
+  const matched = matchingHistoricalLocks(t, realGates, PLATFORMS);
+  if (!matched.available) {
+    return t.skip(matched.reason);
+  }
+  const report = buildDesktopSizeReport({
+    evidenceDir: realGates,
+    repoRoot: matched.repoRoot,
+    explainMissing: true,
+  });
+  assert.equal(report.gate.status, "pass", JSON.stringify(report.gate.reasons));
   assert.deepEqual(report.gate, golden.gate);
   assert.deepEqual(report.platforms, golden.platforms);
   assert.deepEqual(report.provenance, golden.provenance);
@@ -395,4 +459,116 @@ test("historical report compatibility is preserved and missing measurements can 
   assert.ok(report.completeDistribution.missingMeasurements.every((entry) => entry.platform && entry.fixture && entry.variant));
   assert.match(report.completeDistribution.explanation, /distributionSize|fixtures\.mjs/);
   assert.match(report.residualLimits.join("\n"), /Historical report compatibility/);
+  assert.equal(JSON.stringify(report).includes(matched.repoRoot), false);
+});
+
+test("final-ci 50512456292 at 87fe3c6 validates 54 complete distributions with exact original locks and rejects drift", {
+  timeout: 60_000,
+}, async (t) => {
+  if (!hasDesktopEvidence(finalCiEvidenceDir, PLATFORMS)) {
+    return t.skip("requires downloaded final-ci reports for run 50512456292");
+  }
+  const evidence = readEvidence(finalCiEvidenceDir);
+  assert.equal(evidence.source.workflowRun?.id, "50512456292");
+  assert.equal(evidenceRevision(finalCiEvidenceDir), "87fe3c603506c9627cff287710a0dbe77624fac4");
+  for (const platformId of PLATFORMS) {
+    const platformEvidence = readEvidence(finalCiEvidenceDir, platformId);
+    assert.equal(platformEvidence.source.workflowRun?.id, "50512456292");
+    assert.equal(platformEvidence.source.gitRevision, "87fe3c603506c9627cff287710a0dbe77624fac4");
+  }
+  const drift = currentCheckoutLockDrift(finalCiEvidenceDir, PLATFORMS);
+  const defaultReport = buildDesktopSizeReport({ evidenceDir: finalCiEvidenceDir });
+  if (!drift.matches) {
+    assert.equal(defaultReport.gate.status, "fail");
+    assert.equal(defaultReport.gate.validation, "fail");
+    assert.equal(defaultReport.gate.provenance, "fail");
+    assert.equal(defaultReport.completeDistribution.gate.status, "fail");
+    for (const lockName of drift.driftedLockfiles) {
+      assert.ok(defaultReport.gate.reasons.some((reason) => reason.includes(lockName) && (
+        reason.includes("do not match the repository lockfile") ||
+        reason.includes("entry is missing") ||
+        reason.includes("cannot read repository lockfile"))),
+      `final-ci default validation must reject drifted ${lockName}`);
+    }
+    // The release gate uses the default validator and must reject drifted
+    // current locks even though every platform supplied the same old digest.
+    const releaseGate = await evaluateReleaseGate({ evidenceDir: finalCiEvidenceDir });
+    const size = releaseGate.criteria.find((criterion) => criterion.id === "size");
+    assert.notEqual(size.status, "pass");
+    assert.match(size.failures.join(" "), /desktop size check failed|Cargo\.lock/);
+    assert.equal(releaseGate.promotionAllowed, false);
+  } else {
+    assert.equal(defaultReport.gate.status, "pass");
+  }
+
+  const matched = matchingHistoricalLocks(t, finalCiEvidenceDir, PLATFORMS);
+  if (!matched.available) {
+    return t.skip(matched.reason);
+  }
+  const report = buildDesktopSizeReport({
+    evidenceDir: finalCiEvidenceDir,
+    repoRoot: matched.repoRoot,
+  });
+  assert.equal(report.gate.status, "pass", JSON.stringify(report.gate.reasons));
+  assert.equal(report.gate.validation, "pass");
+  assert.equal(report.gate.provenance, "pass");
+  assert.equal(report.gate.size, "pass");
+  assert.equal(report.gate.installerProvenance, "pass");
+  assert.equal(report.gate.completeDistribution, "pass");
+  assert.equal(report.summary.fixtureRuns, 54);
+  assert.equal(report.completeDistribution.measured, true);
+  assert.equal(report.completeDistribution.gate.status, "pass");
+  assert.equal(report.completeDistribution.gate.measured, true);
+  assert.deepEqual(report.completeDistribution.missingMeasurements, []);
+  assert.equal(report.provenance.ok, true);
+  assert.equal(report.provenance.gitRevision, "87fe3c603506c9627cff287710a0dbe77624fac4");
+
+  let records = 0;
+  const smaller = [];
+  for (const platformId of PLATFORMS) {
+    const platform = report.completeDistribution.platforms[platformId];
+    assert.equal(platform.gate.status, "pass", `${platformId}: ${platform.gate.reasons.join("; ")}`);
+    assert.equal(platform.gate.measured, true);
+    for (const fixtureName of FIXTURES) {
+      const fixture = platform.fixtures[fixtureName];
+      for (const variant of VARIANTS) {
+        const measured = fixture.variants[variant];
+        assert.ok(measured && Number.isSafeInteger(measured.totalInstalledBytes) &&
+          measured.totalInstalledBytes > 0, `${platformId}/${fixtureName}/${variant} measurement missing`);
+        assert.equal(typeof measured.compressedDownloadProxyBytes, "number");
+        records += 1;
+      }
+      const comparison = fixture.comparisons["A->C"];
+      assert.equal(comparison.installedSmaller, true, `${platformId}/${fixtureName} installed not smaller`);
+      assert.equal(comparison.compressedProxySmaller, true, `${platformId}/${fixtureName} proxy not smaller`);
+      assert.equal(comparison.bothSmaller, true);
+      assert.ok(comparison.installedDeltaBytes < 0);
+      assert.ok(comparison.compressedProxyDeltaBytes < 0);
+      smaller.push({ platformId, fixtureName, comparison });
+    }
+  }
+  assert.equal(records, 54);
+  assert.equal(smaller.length, 18);
+  // A few concrete measured values from the real 87fe3c6 run.
+  const linuxExcal = report.completeDistribution.platforms["linux-x64"].fixtures.excalidraw.comparisons["A->C"];
+  assert.equal(linuxExcal.baseline.totalInstalledBytes, 112401968);
+  assert.equal(linuxExcal.candidate.totalInstalledBytes, 82288992);
+  assert.equal(linuxExcal.compressedProxyDeltaBytes, -13345534);
+  const darwinExcal = report.completeDistribution.platforms["darwin-arm64"].fixtures.excalidraw.comparisons["A->C"];
+  assert.equal(darwinExcal.baseline.totalInstalledBytes, 100387071);
+  assert.equal(darwinExcal.candidate.totalInstalledBytes, 72850895);
+  assert.equal(darwinExcal.compressedProxyDeltaBytes, -11596972);
+  assert.equal(report.completeDistribution.platforms["darwin-arm64"].fixtures.excalidraw.variants.A.ancillaryBytes, 732799);
+  const winExcal = report.completeDistribution.platforms["win32-x64"].fixtures.excalidraw.comparisons["A->C"];
+  assert.equal(winExcal.baseline.totalInstalledBytes, 109575728);
+  assert.equal(winExcal.candidate.totalInstalledBytes, 79364448);
+  assert.equal(winExcal.compressedProxyDeltaBytes, -13324359);
+
+  const serialized = JSON.stringify(report);
+  for (const forbidden of [matched.repoRoot, repoRoot, "/home/runner", "C:\\\\runner", "/Users/runner", "/tmp/"]) {
+    assert.equal(serialized.includes(forbidden), false, `report leaked ${forbidden}`);
+  }
+  assert.equal(serialized.includes("runner"), false);
+  assert.ok(fs.existsSync(finalCiReportPath), "the committed 87fe3c6 measured comparison must be present");
+  assert.deepEqual(report, JSON.parse(fs.readFileSync(finalCiReportPath, "utf8")));
 });
