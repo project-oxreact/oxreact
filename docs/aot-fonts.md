@@ -318,3 +318,29 @@ the Windows layout and Canvas paths use the latter pair. Variable fonts
 and fonts selecting typographic metrics retain their own metrics. Numeric
 replay matched 17 row heights. The native layout test covers the combined
 line and link geometry.
+
+### Installed Windows font weights
+
+The [controlled comparison](https://github.com/project-oxreact/oxreact/actions/runs/50533889736)
+reproduced a 16-pixel shift in the settings form. At weight 500,
+Chromium reported Segoe UI Semibold through `CSS.getPlatformFontsForNode`.
+A 12-pixel sample measured 151.625 CSS pixels wide in Chromium and 147
+in compact, which used Segoe UI Regular. Narrower buttons left enough
+room for the header description to fit on one line instead of two.
+
+For installed static faces between regular and bold, the Windows text
+path picks the closest available weight at the requested width and
+slant. A tie favors the heavier face. The transition is at 500 for
+Segoe UI Regular and Semibold and at 550 for Arial Regular and Bold.
+This applies to shaping and font-relative units. Web faces, variable
+weights and runs needing fallback glyphs keep the existing matcher.
+
+The [Windows x64 verification](https://github.com/project-oxreact/oxreact/actions/runs/50535254747)
+compared compact and pinned Chromium across eight family lists and
+sixteen weights. Inline widths and Canvas advances matched exactly on
+all 128 rows. The three shadcn comparisons went from 24,550, 18,401
+and 43,256 differing pixels to 1,297, 374 and 1,399. The two virtual
+list comparisons stayed at 144 and 182. All five images passed the
+existing 2,400-pixel limit and all eleven DOM checkpoints matched.
+Workbench passed 20 of 20 DOM checkpoints. Its seven report-only images
+each improved by 297 pixels, with four still over their comparison limit.
