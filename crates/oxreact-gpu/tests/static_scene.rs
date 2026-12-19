@@ -2936,3 +2936,50 @@ fn canvas_frame_batches_keep_state_and_stop_at_an_intervening_sample() {
         [blue; 3].concat()
     );
 }
+
+#[test]
+fn offscreen_effect_reuse_requires_identical_paint_viewport_and_resource_prefix() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([128, 96], 1., PaintValues::default());
+    let mut style = solid(color(1., 0., 0.));
+    style.properties.opacity = 0.5;
+    scene.add(ROOT, Rect::new(7., 12., 10., 8.), style);
+    let frame = scene.commit(ResourceSeq(0));
+    assert!(frame.frame.property_trees.effects.len() > 1);
+    let texture = gpu.render_cached(&frame).unwrap();
+    gpu.wait_for_frame().unwrap();
+    let mut same = scene.commit(ResourceSeq(0));
+    same.id = FrameId(2);
+    assert_eq!(gpu.render_cached(&same).unwrap(), texture);
+    assert_eq!(
+        gpu.render_cached_rgba(&same).unwrap(),
+        gpu.render_rgba(&same).unwrap()
+    );
+    let mut resized = same.clone();
+    resized.viewport.epoch += 1;
+    let resized_target = gpu.render_cached(&resized).unwrap();
+    assert_ne!(resized_target, texture);
+    let (sender, receiver) = resource_channel();
+    let seq = sender
+        .send(ResourceUpdate::ResizeCanvas {
+            id: NodeId::new(9, 0).unwrap(),
+            size: [4, 4],
+        })
+        .unwrap();
+    gpu.drain_resources(&receiver).unwrap();
+    gpu.checkpoint_resources().unwrap();
+    resized.frame.resource_updates = seq;
+    let uploaded = gpu.render_cached(&resized).unwrap();
+    assert_ne!(uploaded, resized_target);
+    gpu.trim(Trim::Tiles);
+    let after_trim = gpu.render_cached(&resized).unwrap();
+    assert_ne!(after_trim, uploaded);
+    scene.add(ROOT, Rect::new(7., 12., 10., 8.), solid(color(0., 0., 1.)));
+    let mut changed = scene.commit(seq);
+    changed.viewport = resized.viewport;
+    assert_ne!(gpu.render_cached(&changed).unwrap(), after_trim);
+    assert_eq!(
+        gpu.render_cached_rgba(&changed).unwrap(),
+        gpu.render_rgba(&changed).unwrap()
+    );
+}

@@ -49,6 +49,8 @@ pub struct StaticRenderer {
     canvas: oxreact_canvas::Renderer,
     warned_3d: HashSet<FragmentId>,
     tiles: Option<TileCache>,
+    headless: bool,
+    full_scene: Option<Box<FullScene>>,
     tile_stats: TileStats,
     drag_cache: Option<CachedDragImage>,
     /// The tiles the last cached render re-rastered or shifted.
@@ -57,6 +59,27 @@ pub struct StaticRenderer {
     overdraw: Option<overdraw::Overdraw>,
     atlas_view: Option<atlas::AtlasView>,
     in_flight: Option<wgpu::SubmissionIndex>,
+}
+
+// Headless controllers often request a screenshot immediately after a
+// presentation. An isolated effect prevents tile reuse, but an identical
+// full scene is still reusable. Keep no hit tree or other document state.
+struct FullScene {
+    viewport: Viewport,
+    prefix: ResourceSeq,
+    items: std::sync::Arc<Vec<oxreact_paint::DisplayItem>>,
+    properties: oxreact_paint::PropertyTrees,
+    texture: wgpu::Texture,
+}
+
+impl FullScene {
+    fn matches(&self, frame: &CommittedFrame) -> bool {
+        self.viewport == frame.viewport
+            && self.prefix == frame.frame.resource_updates
+            && self.properties == frame.frame.property_trees
+            && (std::sync::Arc::ptr_eq(&self.items, &frame.frame.display_list)
+                || self.items == frame.frame.display_list)
+    }
 }
 
 struct CachedDragImage {
@@ -106,7 +129,9 @@ impl StaticRenderer {
     }
 
     pub async fn headless_with(config: GpuSelectionConfig) -> Result<Self, GraphicsError> {
-        select_headless_renderer(config).await
+        let mut renderer = select_headless_renderer(config).await?;
+        renderer.headless = true;
+        Ok(renderer)
     }
 
     /// Use an adapter selected for the eventual surface, or the headless adapter.
@@ -182,6 +207,8 @@ impl StaticRenderer {
             canvas,
             warned_3d: HashSet::new(),
             tiles: None,
+            headless: false,
+            full_scene: None,
             tile_stats: TileStats::default(),
             drag_cache: None,
             debug_tiles: Vec::new(),
@@ -196,6 +223,7 @@ impl StaticRenderer {
     /// textures stay, and the next frame redraws what was dropped.
     pub fn trim(&mut self, level: Trim) {
         let before = crate::startup::enabled().then(|| self.allocated_bytes());
+        self.full_scene = None;
         self.tiles = None;
         self.tile_stats = TileStats::default();
         self.drag_cache = None;
@@ -258,7 +286,7 @@ impl StaticRenderer {
 
     /// Maximum wait for a GPU submission on the selected adapter.
     pub fn submission_timeout(&self) -> Duration {
-        crate::submission_timeout(self.adapter_info.device_type)
+        crate::submission_timeout(self.adapter_info.device_type, self.adapter_info.backend)
     }
 
     /// Live RGBA canvas backing textures, excluding host copies and temporary render targets.
@@ -658,13 +686,32 @@ impl StaticRenderer {
     /// device runs out of memory. If the wait fails, the previous frame stays
     /// in flight, so the next frame waits for it again.
     fn submit_frame(&mut self, encoder: wgpu::CommandEncoder) -> Result<(), Error> {
-        if let Some(previous) = &self.in_flight {
-            self.device.poll(wgpu::PollType::Wait {
-                submission_index: Some(previous.clone()),
-                timeout: Some(self.submission_timeout()),
-            })?;
-        }
+        self.wait_for_frame()?;
         self.in_flight = Some(self.queue.submit([encoder.finish()]));
+        Ok(())
+    }
+
+    /// Confirm completion of the last frame without allocating a readback
+    /// buffer or copying pixels to the CPU. A failed fence stays in flight.
+    pub fn wait_for_frame(&mut self) -> Result<(), Error> {
+        if let Some(previous) = &self.in_flight {
+            crate::wait_for_submission(
+                &self.device,
+                previous,
+                self.submission_timeout(),
+                "frame completion",
+            )?;
+            self.in_flight = None;
+        }
+        Ok(())
+    }
+
+    /// Keep the one-frame backpressure bound when an offscreen tick applied
+    /// canvas or atlas updates but nobody requested its pixels. Queue writes
+    /// need a submit to flush. The empty submit also fences earlier Vello work.
+    pub fn checkpoint_resources(&mut self) -> Result<(), Error> {
+        self.wait_for_frame()?;
+        self.in_flight = Some(self.queue.submit([]));
         Ok(())
     }
 
@@ -689,13 +736,41 @@ impl StaticRenderer {
         self.validate_frame(frame)?;
         let [width, height] = viewport.device.map(u64::from);
         let cache_bytes = width * height * 8;
-        if frame.frame.property_trees.effects.len() != 1
-            || cache_bytes > TEXTURE_BUDGET.saturating_sub(self.resources.texture_bytes())
-        {
+        let isolated = frame.frame.property_trees.effects.len() != 1;
+        // Keep the windowed effects path free of a walk over the atlas.
+        let budget = if isolated && !self.headless {
+            0
+        } else {
+            TEXTURE_BUDGET.saturating_sub(self.resources.texture_bytes())
+        };
+        if isolated || cache_bytes > budget {
             self.tiles = None;
             self.tile_stats = TileStats::default();
-            return self.render(frame);
+            let reusable = self.headless
+                && width * height * 4 <= budget
+                && frame.drag_overlay.is_none()
+                && frame.debug.is_none()
+                && frame.frame.overlay_items.is_none();
+            if reusable
+                && let Some(scene) = &self.full_scene
+                && scene.matches(frame)
+            {
+                return Ok(scene.texture.clone());
+            }
+            self.full_scene = None;
+            let texture = self.render(frame)?;
+            if reusable {
+                self.full_scene = Some(Box::new(FullScene {
+                    viewport,
+                    prefix: frame.frame.resource_updates,
+                    items: frame.frame.display_list.clone(),
+                    properties: frame.frame.property_trees.clone(),
+                    texture: texture.clone(),
+                }));
+            }
+            return Ok(texture);
         }
+        self.full_scene = None;
         let mut cache = self
             .tiles
             .take()
@@ -830,7 +905,7 @@ impl StaticRenderer {
             scale,
             &matrices,
         )?;
-        Prepared::new(
+        let mut data = Prepared::new(
             &self.device,
             &self.queue,
             &self.resources,
@@ -838,7 +913,13 @@ impl StaticRenderer {
             (&paths, matrices),
             &self.placeholder,
             &mut self.warned_3d,
-        )
+        )?;
+        if self.adapter_info.device_type == wgpu::DeviceType::Cpu
+            && frame.frame.property_trees.effects.len() > 1
+        {
+            data.bound_effect_batches(scale as f32);
+        }
+        Ok(data)
     }
 
     /// Return top-down RGBA8 with straight alpha and no row padding.
@@ -1304,6 +1385,9 @@ impl Passes<'_> {
                 node = nested.parent;
             }
             let [x, y, w, h] = batch.scissor;
+            if w == 0 || h == 0 {
+                continue;
+            }
             let [right, bottom] = [x + w, y + h];
             area = Some(area.map_or([x, y, right, bottom], |[left, top, r, b]| {
                 [left.min(x), top.min(y), r.max(right), b.max(bottom)]
@@ -1339,6 +1423,14 @@ impl Passes<'_> {
                 false,
             );
         }
+        let area = if effect.blend == BlendMode::Normal {
+            self.painted_area(id, batches)
+        } else {
+            [0, 0, self.size[0], self.size[1]]
+        };
+        if area[2] == 0 || area[3] == 0 {
+            return;
+        }
         let group = Target::new(self.device, self.size);
         drop(group.pass(self.encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
         self.group(id, &group, batches);
@@ -1353,14 +1445,6 @@ impl Passes<'_> {
                 false,
             )
             .apply(&effect.filters);
-        let area = if effect.blend == BlendMode::Normal {
-            self.painted_area(id, batches)
-        } else {
-            [0, 0, self.size[0], self.size[1]]
-        };
-        if area[2] == 0 || area[3] == 0 {
-            return;
-        }
         let mask = masks.composite.map(|index| self.mask(index, area));
         let mask_view = mask.as_ref().map_or(&filtered.view, |mask| &mask.view);
         if effect.blend == BlendMode::Normal {

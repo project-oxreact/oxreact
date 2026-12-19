@@ -852,10 +852,13 @@ impl Resources {
         if needs_wait(keys.iter().map(|key| self.entries[key].owns_slot()))
             && let Some(submission) = last_submission
         {
-            device.poll(wgpu::PollType::Wait {
-                submission_index: Some(submission.clone()),
-                timeout: Some(crate::submission_timeout(device.adapter_info().device_type)),
-            })?;
+            let info = device.adapter_info();
+            crate::wait_for_submission(
+                device,
+                submission,
+                crate::submission_timeout(info.device_type, info.backend),
+                "atlas retirement",
+            )?;
         }
         for key in keys {
             let resource = self.entries.remove(&key).expect("retired key is present");

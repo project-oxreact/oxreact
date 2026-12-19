@@ -591,6 +591,20 @@ impl Prepared {
             })
     }
 
+    // An effect owns its clip, so a small icon under opacity can have a
+    // viewport-sized batch scissor. On software adapters avoid running the
+    // mask and composite shaders for every pixel of every such group.
+    pub(super) fn bound_effect_batches(&mut self, scale: f32) {
+        for batch in &mut self.batches {
+            if batch.effect == EffectId(0) {
+                continue;
+            }
+            let range = batch.indices.start as usize..batch.indices.end as usize;
+            batch.scissor =
+                quad_scissor(batch.scissor, &self.instances[range], &self.matrices, scale);
+        }
+    }
+
     fn push(&mut self, instance: Instance, effect: EffectId, texture: usize, scissor: [u32; 4]) {
         let index = self.instances.len() as u32;
         self.instances.push(instance);
@@ -671,6 +685,47 @@ fn snap_box(rect: Rect, world: Matrix, scale: f32) -> Rect {
 fn snap_shape(shape: RoundedRect, world: Matrix, scale: f32) -> RoundedRect {
     let rect = snap_box(shape.rect, world, scale);
     RoundedRect::new(rect, shape.radii)
+}
+
+// Use the exact vertex quads (including stroke, shadow and AA inflation),
+// never just CSS bounds. Only tighten a batch when every instance is in
+// a device-aligned translation. Limit coordinates and leave two device
+// pixels on each edge for f32 vertex arithmetic and raster rounding.
+fn quad_scissor(clip: [u32; 4], items: &[Instance], matrices: &[Matrix], scale: f32) -> [u32; 4] {
+    let [x, y, w, h] = clip;
+    let (mut left, mut top, mut right, mut bottom) = (x + w, y + h, x, y);
+    for item in items {
+        let world = matrices[item.flags[0] as usize];
+        let [a, b, width, height] = item.bounds;
+        let [tx, ty, _, _] = world[3];
+        if !pixel_aligned(world, scale)
+            || ![a, b, width, height, tx, ty]
+                .iter()
+                .all(|n| (n * scale).abs() <= 1_048_576.)
+        {
+            return clip;
+        }
+        let edges = |start: f32, length: f32, shift: f32| {
+            let a = (start + shift) * scale;
+            let b = (start + length + shift) * scale;
+            [
+                (a.min(b).floor() - 2.) as u32,
+                (a.max(b).ceil() + 2.) as u32,
+            ]
+        };
+        let [x0, x1] = edges(a, width, tx);
+        let [y0, y1] = edges(b, height, ty);
+        left = left.min(x0.max(x));
+        top = top.min(y0.max(y));
+        right = right.max(x1.min(x + w));
+        bottom = bottom.max(y1.min(y + h));
+    }
+    [
+        left,
+        top,
+        right.saturating_sub(left),
+        bottom.saturating_sub(top),
+    ]
 }
 
 fn scissor_rect(current: [u32; 4], rect: Rect, world: Matrix, scale: f32) -> [u32; 4] {
@@ -858,5 +913,31 @@ impl Ramps {
             rows,
             view: texture.create_view(&Default::default()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolated_batch_scissor_includes_all_quads_or_falls_back() {
+        let mut matrix = [
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [5., -2., 0., 1.],
+        ];
+        let item = |bounds| Instance {
+            bounds,
+            ..Instance::zeroed()
+        };
+        let clip = [10, 10, 790, 590];
+        let icons = [item([1., 2., 24., 24.]), item([26., 40., 8., 5.])];
+        assert_eq!(quad_scissor(clip, &icons, &[matrix], 2.), [10, 10, 70, 78]);
+        let outside = quad_scissor(clip, &[item([500., 300., 10., 10.])], &[matrix], 2.);
+        assert_eq!(outside[2], 0);
+        matrix[0][3] = 0.125;
+        assert_eq!(quad_scissor(clip, &icons, &[matrix], 2.), clip);
     }
 }

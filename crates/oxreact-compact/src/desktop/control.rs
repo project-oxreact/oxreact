@@ -2,9 +2,7 @@
 //! Controller-only services and RPCs for headless tests and Linux window automation.
 pub(super) mod menu;
 mod socket;
-#[cfg(target_os = "linux")]
-pub(super) use socket::Call;
-pub(super) use socket::Server;
+pub(super) use socket::{Call, Server};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use oxreact_compact::bridge::{Bridge, Platform};
