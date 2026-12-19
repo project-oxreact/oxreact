@@ -295,12 +295,19 @@ impl PropertyBuilder {
         if matches!(style.position, Position::Absolute | Position::Fixed) {
             let containing = fragment
                 .containing_block
-                .filter(|&id| style.position != Position::Fixed || id != root)
                 .and_then(|id| self.descendants.get(&(self.document, id)))
                 .copied()
                 .unwrap_or(self.viewport);
-            decoration.transform = containing.transform;
-            decoration.scroll = containing.scroll;
+            // Viewport-fixed content stays stationary but is still clipped to
+            // the root scrollport, including any reserved scrollbar gutters.
+            let space =
+                if style.position == Position::Fixed && fragment.containing_block == Some(root) {
+                    self.viewport
+                } else {
+                    containing
+                };
+            decoration.transform = space.transform;
+            decoration.scroll = space.scroll;
             decoration.clip = self.out_of_flow_clip(inherited.clip, containing.clip);
         }
         if style.top_layer.is_some() {
