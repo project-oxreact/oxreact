@@ -44,9 +44,10 @@ output. Pass `stdioControl: true` to `OxreactDriver.launch`. The compact
 matrix requests this transport on macOS and Windows. On Linux, set
 `OXREACT_CONTROL_STDIO=1` when running the compact matrix to exercise it.
 The Linux socket transport requires an explicit path and verifies the
-connecting user's credentials. Both support a subset of the reference
-driver's requests. Windowed automation uses the Linux socket. V8
-inspection and Fast Refresh remain on the reference host.
+connecting user's credentials. For windowed control, enable developer
+hooks and pass `--test-control -` without `--headless`. Both transports
+support a subset of the reference driver's requests. V8 inspection and
+Fast Refresh remain on the reference host.
 
 | Command or flag | Behavior |
 | --- | --- |
@@ -228,6 +229,24 @@ separately from app bytecode comparisons. Use `scripts/aot/ledger.mjs`
 for size attribution and `scripts/aot/benchmark.mjs` for timed pairs.
 Each supports `--help`. Keep skipped, timed-out and unmeasured cases
 visible in the results. A smoke pass cannot authorize promotion.
+
+### Windowed benchmark displays
+
+Windowed Linux workloads use a private nested Hyprland display for
+interaction, memory, pan and typing. On macOS and Windows the same drivers
+use the existing desktop. They select inherited control pipes for compact
+and a local socket or named pipe for V8. Run these workloads on an idle
+desktop with a hardware adapter. Keep the window on the same monitor
+throughout a comparison. The benchmark never changes the desktop mode.
+
+For a native 60 Hz display pass `--pan-hz 60 --typing-hz 60` to
+`scripts/aot/benchmark.mjs run`. The default pan mode requests 180 Hz.
+Interaction and memory require a nominal 60 Hz. Each native window logs
+its monitor's launch refresh rate in millihertz. A missing or mismatched
+mode invalidates the measurement. A 59.94 Hz mode counts as nominal
+60 Hz. Startup samples record the observed rate and flag changes within
+a series. The measurement describes the monitor at window creation.
+It cannot detect a later monitor move or a change in variable refresh rate.
 
 ## Linux comparison
 
@@ -795,15 +814,18 @@ dedicated worker that echoes a graph and reports detachment.
 | Host | Checks passed |
 | --- | ---: |
 | Chromium 159.0.8154.6 | 29 |
-| Oxreact V8 reference | 27 |
+| V8 before the worker entry fix | 27 |
+| V8 after the worker entry fix | 29 |
 | Compact before this change | 12 |
 | Compact with the shared codec | 29 |
 
-V8 accepted the worker send but neither reply check passed within the
-observation interval. The default probe revokes the Blob URL immediately
-after worker construction. V8 passed all 29 with `--retain-url`, which isolates that timing from
-the clone checks. Both modes require both replies. The runner uses synthetic
-data and prints only check names and booleans.
+The default probe revokes the Blob URL immediately after worker
+construction. Earlier V8 builds attempted to fetch it on the worker
+thread and missed both replies. Retaining the URL restored all 29 checks.
+V8 now captures just the authorized entry bytes during construction.
+Later imports and new workers consult the live registry. All 29 checks
+passed in three immediate-revocation trials and with `--retain-url`.
+The probe uses synthetic data and prints only check names and booleans.
 
 To repeat with the developer tools enabled, set `CLI`, `REFERENCE` and
 `COMPACT` to the three executables and use the repository's pinned Chromium.
