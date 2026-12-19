@@ -16,6 +16,8 @@ assert.ok(["B", "C"].includes(variant));
 const work = fs.mkdtempSync(path.resolve(out, `headless-${variant}-`));
 console.log(work);
 const env = { ...process.env, XDG_DATA_HOME: path.join(work, "data"), OXREACT_COMPACT_WORKERS: "1" };
+const warp = process.platform === "win32" && env.OXREACT_GPU_BACKEND === "dx12";
+if (warp) env.OXREACT_GPU_LOG = "1";
 const pack = name => path.resolve(fixtures, name, variant, name + ".oxpak");
 const adapter = process.platform === "darwin" ? [] : ["--gpu-adapter", "software"];
 const timeout = process.platform === "win32" ? 300_000 : 45_000;
@@ -25,10 +27,16 @@ function trace(name, id, steps) {
   const image = path.join(work, id + ".png");
   const tracePath = path.join(work, id + ".json");
   fs.writeFileSync(tracePath, JSON.stringify([...steps, { screenshot: image }]));
+  if (warp) console.log(`WARP ${variant} ${name}/${id} starting (limit ${timeout} ms)`);
   const start = performance.now();
   const result = spawnSync(binaryPath, [...adapter, "--pack", pack(name), "--width", "800", "--height", "600", "--trace", tracePath],
     { timeout, env, encoding: "utf8" });
   fs.writeFileSync(path.join(work, id + ".log"), result.stderr);
+  if (warp) {
+    for (const line of result.stderr.split(/\r?\n/)) {
+      if (line.startsWith("oxreact-gpu:")) console.log(`WARP ${variant} ${id} ${line}`);
+    }
+  }
   assert.equal(result.status, 0, String(result.error ?? result.stderr));
   const output = JSON.parse(result.stdout.trim().split("\n").at(-1));
   assert.equal(output.bytecodeManifest, variant === "C");
@@ -79,7 +87,13 @@ try {
   // nextPresented should advance the document during this interval.
   await delay(500);
   assert.equal((await driver.nextPresented()).frameId, after.frameId + 1);
-  assert.ok((await driver.request("memory.sample")).gpu.adapter);
+  const gpu = (await driver.request("memory.sample")).gpu;
+  assert.ok(gpu.adapter);
+  if (warp) {
+    console.log(`WARP ${variant} controller: ${gpu.backend} ${gpu.deviceType} ${gpu.adapter}`);
+    assert.equal(gpu.backend, "Dx12");
+    assert.equal(gpu.deviceType, "Cpu");
+  }
   assert.equal(PNG.sync.read(await driver.screenshot()).width, 800);
 } finally {
   await driver.close();
