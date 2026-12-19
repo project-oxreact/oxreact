@@ -502,6 +502,21 @@ the release criteria. Windows software rendering timed out on Workbench
 and Excalidraw. Chromium image comparisons diverged on each platform.
 The macOS and Windows matrix jobs timed out before saving a report.
 
+All six fixtures were smaller in C than in A on all three platforms.
+The [size report](../tests/aot/ledger/desktop-size.report.json) covers 54
+builds, including apps that failed to launch. These Excalidraw totals
+include the executable and pack. The macOS pack ships separately, and
+the totals exclude unmeasured bundle metadata.
+
+| Platform | V8 source (A), bytes | Compact bytecode (C), bytes | Reduction |
+| --- | ---: | ---: | ---: |
+| Linux x64 | 112,373,296 | 82,231,648 | 26.82% |
+| macOS arm64 | 99,637,600 | 72,084,464 | 27.65% |
+| Windows x64 | 109,551,152 | 79,294,816 | 27.62% |
+
+The report recognizes the earlier Windows CRLF lockfile for comparison.
+Release verification requires byte equality. Checkouts now pin LF.
+
 The headless Windows comparisons now use the Vulkan software renderer in
 the workspace's pinned Playwright Chromium build. A [Windows probe](https://github.com/project-oxreact/oxreact/actions/runs/50509106090)
 checked the temporary driver registration, launched the earlier Counter
