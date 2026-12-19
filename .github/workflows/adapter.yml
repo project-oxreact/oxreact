@@ -40,6 +40,15 @@ jobs:
           Get-Content $env:VK_DRIVER_FILES
           $exe = 'target/adapter/fixtures/counter-compact-bin.exe'
           if ((Get-FileHash $exe).Hash -ne 'cb9b0bd96caaf99df581bba6706df2e03b2b76342bec6eb35a277e1c8fb6b728') { throw "fixture digest mismatch" }
-          node scripts/with-timeout.mjs 70 $exe --headless --screenshot target/check.png
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Get-Item target/check.png
+          $env:VK_LOADER_DEBUG = "all"
+          $registry = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          if (!(Test-Path $registry)) { New-Item $registry -Force | Out-Null }
+          $icd = $env:VK_DRIVER_FILES
+          New-ItemProperty -Path $registry -Name $icd -PropertyType DWord -Value 0 | Out-Null
+          try {
+            node scripts/with-timeout.mjs 70 $exe --headless --screenshot target/check.png
+            if ($LASTEXITCODE -ne 0) { throw "Software rendering failed" }
+            Get-Item target/check.png
+          } finally {
+            Remove-ItemProperty -Path $registry -Name $icd
+          }
