@@ -510,3 +510,28 @@ fn packaged_menu_routes_to_root_after_child_handles_its_own_save() {
     ));
     d.shutdown().unwrap();
 }
+
+#[test]
+fn observer_records_and_performance_now_share_the_frame_clock() {
+    let d = document(None);
+    assert_eq!(d.frames.timestamp(d.bridge().time_origin()), 0.0);
+    d.eval(
+        r#"
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const child = frame.contentWindow;
+        const box = child.document.body.appendChild(child.document.createElement('div'));
+        box.style.cssText = 'width:50px;height:50px';
+        const times = [];
+        for (const win of [window, child]) {
+            const before = win.performance.now();
+            new win.IntersectionObserver(([entry]) => {
+                times.push(entry.time >= before && entry.time <= win.performance.now());
+            }).observe(box);
+        }
+    "#,
+    )
+    .unwrap();
+    d.frame().unwrap();
+    d.pump().unwrap();
+    assert_eq!(read(&d, "times"), json!([true, true]));
+}

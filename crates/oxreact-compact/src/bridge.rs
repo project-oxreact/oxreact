@@ -198,6 +198,12 @@ impl Bridge {
         }))))
     }
 
+    // The main realm and every observer use one monotonic origin.
+    // Frame ticks can advance independently while a document loads.
+    pub(crate) fn time_origin(&self) -> Instant {
+        self.0.borrow().frame.time_origin
+    }
+
     pub fn tick(&self) -> FrameTick {
         self.0.borrow().input.tick
     }

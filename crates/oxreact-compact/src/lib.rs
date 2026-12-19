@@ -115,9 +115,9 @@ impl CompactDocument {
         dispatcher: Option<Arc<dyn NativeDispatcher>>,
         configure: impl FnOnce(&Bridge) -> Result<(), String>,
     ) -> Result<Self, String> {
-        let origin = Instant::now();
         let bytecode = Bytecode::from_pack(&pack)?;
         let bridge = Bridge::new(pack.clone(), width, height, scale)?;
+        let origin = bridge.time_origin();
         if let Some(dispatcher) = dispatcher {
             bridge.set_native(dispatcher);
         }
