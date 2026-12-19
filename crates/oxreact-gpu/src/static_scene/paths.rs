@@ -152,6 +152,85 @@ struct Job<'a> {
     aligned: bool,
 }
 
+impl<'a> Job<'a> {
+    fn rasterize(
+        source: Source<'a>,
+        index: usize,
+        bounds: vello::kurbo::Rect,
+        pixel_grid: Affine,
+        aligned: bool,
+    ) -> Self {
+        let raster = pixel_grid.transform_rect_bbox(bounds);
+        let origin = Vec2::new(raster.x0.floor() - 1.0, raster.y0.floor() - 1.0);
+        let size = [
+            (raster.x1.ceil() + 1.0 - origin.x) as u32,
+            (raster.y1.ceil() + 1.0 - origin.y) as u32,
+        ];
+        let bounds = pixel_grid
+            .inverse()
+            .transform_rect_bbox(vello::kurbo::Rect::new(
+                origin.x,
+                origin.y,
+                origin.x + f64::from(size[0]),
+                origin.y + f64::from(size[1]),
+            ));
+        Self {
+            source,
+            index,
+            bounds,
+            size,
+            pixel_grid,
+            origin,
+            aligned,
+        }
+    }
+}
+
+fn pack_paths(jobs: &mut [Job<'_>], limit: u32) -> Result<Vec<guillotiere::Rectangle>, Error> {
+    jobs.sort_by_key(|job| std::cmp::Reverse(job.size[0].max(job.size[1])));
+
+    let mut side = jobs[0].size[0]
+        .max(jobs[0].size[1])
+        .max(32)
+        .next_power_of_two()
+        .min(limit);
+    loop {
+        let mut allocator = SimpleAtlasAllocator::new(size2(side as i32, side as i32));
+        let placements: Option<Vec<_>> = jobs
+            .iter()
+            .map(|job| allocator.allocate(size2(job.size[0] as i32, job.size[1] as i32)))
+            .collect();
+        if let Some(placements) = placements {
+            return Ok(placements);
+        }
+        if side < limit {
+            side = (side * 2).min(limit);
+            continue;
+        }
+        // A single oversized path can consume the entire device extent.
+        // Only after a full-size allocation fails, reduce the largest
+        // raster tier and recompute its padded bounds. Reducing all paths
+        // would also blur small text outlines and icons.
+        let largest = jobs[0].size.into_iter().max().unwrap();
+        if largest <= 16 {
+            return Err("frame paths exceed the Vello atlas extent".into());
+        }
+        for job in jobs
+            .iter_mut()
+            .take_while(|job| job.size[0].max(job.size[1]) > largest / 2)
+        {
+            *job = Job::rasterize(
+                job.source,
+                job.index,
+                job.source.bounds(),
+                Affine::scale(0.5) * job.pixel_grid,
+                false,
+            );
+        }
+        jobs.sort_by_key(|job| std::cmp::Reverse(job.size[0].max(job.size[1])));
+    }
+}
+
 impl Paths {
     pub fn prepare(
         device: &wgpu::Device,
@@ -208,55 +287,19 @@ impl Paths {
                     let scale = scale.min(allowed / bounds.width().max(bounds.height()));
                     Affine::scale(scale)
                 });
-                let raster = pixel_grid.transform_rect_bbox(bounds);
-                let origin = Vec2::new(raster.x0.floor() - 1.0, raster.y0.floor() - 1.0);
-                let size = [
-                    (raster.x1.ceil() + 1.0 - origin.x) as u32,
-                    (raster.y1.ceil() + 1.0 - origin.y) as u32,
-                ];
-                let bounds = pixel_grid
-                    .inverse()
-                    .transform_rect_bbox(vello::kurbo::Rect::new(
-                        origin.x,
-                        origin.y,
-                        origin.x + f64::from(size[0]),
-                        origin.y + f64::from(size[1]),
-                    ));
-                Some(Job {
+                Some(Job::rasterize(
                     source,
                     index,
                     bounds,
-                    size,
                     pixel_grid,
-                    origin,
-                    aligned: grid.is_some(),
-                })
+                    grid.is_some(),
+                ))
             })
             .collect();
         if jobs.is_empty() {
             return Ok(paths);
         }
-        jobs.sort_by_key(|job| std::cmp::Reverse(job.size[0].max(job.size[1])));
-
-        let mut side = jobs[0].size[0]
-            .max(jobs[0].size[1])
-            .max(32)
-            .next_power_of_two()
-            .min(limit);
-        let placements = loop {
-            let mut allocator = SimpleAtlasAllocator::new(size2(side as i32, side as i32));
-            let placements: Option<Vec<_>> = jobs
-                .iter()
-                .map(|job| allocator.allocate(size2(job.size[0] as i32, job.size[1] as i32)))
-                .collect();
-            if let Some(placements) = placements {
-                break placements;
-            }
-            if side == limit {
-                return Err("frame paths exceed the Vello atlas extent".into());
-            }
-            side = (side * 2).min(limit);
-        };
+        let placements = pack_paths(&mut jobs, limit)?;
         let width = placements
             .iter()
             .map(|rect| rect.max.x as u32)
@@ -347,4 +390,35 @@ fn path_pixel_grid(world: Matrix, scale: f64) -> Option<Affine> {
             f64::from(world[1][1]) * scale,
         );
     grid.is_finite().then_some(grid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_paths_share_the_atlas_without_rescaling_small_neighbors() {
+        let large = vello::kurbo::Rect::new(-62., -62., 62., 62.).to_path(0.1);
+        let small = vello::kurbo::Rect::new(0., 0., 6., 6.).to_path(0.1);
+        let job = |path, index| {
+            Job::rasterize(
+                Source::Clip(path, FillRule::NonZero),
+                index,
+                path.bounding_box(),
+                Affine::IDENTITY,
+                true,
+            )
+        };
+        let mut jobs = [job(&large, 0), job(&large, 1), job(&small, 2)];
+        let placements = pack_paths(&mut jobs, 128).unwrap();
+        assert_eq!(placements.len(), 3);
+        for (i, placement) in placements.iter().enumerate() {
+            assert!(placement.max.x <= 128 && placement.max.y <= 128);
+            assert!(!placements[..i].iter().any(|p| p.intersects(placement)));
+        }
+        assert!(jobs[0].bounds.contains_rect(large.bounding_box()));
+        assert!(!jobs[0].aligned);
+        assert_eq!(jobs[2].pixel_grid, Affine::IDENTITY);
+        assert!(jobs[2].aligned);
+    }
 }
