@@ -891,6 +891,21 @@ impl State {
     }
 }
 
+/// Vello hints at positive uniform scale and rounds the baseline, but
+/// retains the full horizontal position. Chromium rounds hinted glyphs to
+/// the nearest quarter device pixel, with ties towards positive x. Adjust
+/// only the draw position so advances and text measurements stay precise.
+fn hinted_x(x: f32, matrix: Affine) -> f32 {
+    let [sx, ky, kx, sy, tx, _] = matrix.as_coeffs();
+    if sx <= 0.0 || sx != sy || kx != 0.0 || ky != 0.0 {
+        return x;
+    }
+    let device = f64::from(x) * sx + tx;
+    let phase = (device * 4.0 + 0.5).floor() * 0.25;
+    let adjusted = (f64::from(x) + (phase - device) / sx) as f32;
+    if adjusted.is_finite() { adjusted } else { x }
+}
+
 fn draw_glyphs(
     scene: &mut Scene,
     state: &State,
@@ -908,10 +923,16 @@ fn draw_glyphs(
             .hint(true)
             .brush(brush)
             .brush_alpha(alpha);
+        let positions = glyphs.iter().copied().map(|mut glyph| {
+            if !font.color {
+                glyph.x = hinted_x(glyph.x, state.matrix);
+            }
+            glyph
+        });
         if stroke {
-            glyphs_builder.draw(&state.outline, glyphs.iter().copied());
+            glyphs_builder.draw(&state.outline, positions);
         } else {
-            glyphs_builder.draw(Fill::NonZero, glyphs.iter().copied());
+            glyphs_builder.draw(Fill::NonZero, positions);
         }
     }
 }
@@ -942,6 +963,28 @@ fn image_brush(image: &ImageData, quality: ImageQuality, alpha: f32) -> ImageBru
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glyph_phases_use_the_transformed_origin_only_on_hinted_runs() {
+        // With 1/64-pixel increments, Chromium changes a glyph at
+        // offsets 8, 24, 40 and 56 within each device pixel.
+        for i in -64..=64 {
+            let x = i as f32 / 64.0;
+            let expected = (i + 8_i32).div_euclid(16) as f32 / 4.0;
+            assert_eq!(hinted_x(x, Affine::IDENTITY), expected);
+        }
+        let scaled = Affine::translate((0.125, 0.0)) * Affine::scale(2.0);
+        assert_eq!(hinted_x(0.0, scaled), 0.0625);
+        assert_eq!(hinted_x(-0.0625, scaled), -0.0625);
+        for matrix in [
+            Affine::rotate(0.2),
+            Affine::scale_non_uniform(1.0, 2.0),
+            Affine::scale(-1.0),
+            Affine::scale(0.0),
+        ] {
+            assert_eq!(hinted_x(0.1, matrix), 0.1);
+        }
+    }
 
     #[test]
     fn full_clear_requires_every_bitmap_corner_and_no_clip() {
