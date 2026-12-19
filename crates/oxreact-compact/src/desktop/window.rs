@@ -443,6 +443,9 @@ impl Native {
             let _span = oxreact_gpu::StartupSpan::new("create-window");
             Arc::new(events.create_window(attributes).map_err(message)?)
         };
+        oxreact_gpu::StartupSpan::report_refresh_rate(|| {
+            window.current_monitor()?.refresh_rate_millihertz()
+        });
         let adapter = Adapter::with_event_loop_proxy(events, &window, proxy.clone());
         let (worker, gpu) = Worker::start(pack, proxy.clone(), || {
             let surface = WindowSurface::new(window.clone()).map_err(message)?;

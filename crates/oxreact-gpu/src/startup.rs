@@ -9,6 +9,13 @@ use std::time::Instant;
 pub struct StartupSpan(Option<(&'static str, Instant)>);
 
 impl StartupSpan {
+    /// Only the native desktop benchmark needs to query the window monitor.
+    pub fn report_refresh_rate(read: impl FnOnce() -> Option<u32>) {
+        if std::env::var_os("OXREACT_REPORT_REFRESH").is_some() {
+            eprintln!("oxreact-display {} mHz", read().unwrap_or(0));
+        }
+    }
+
     pub fn new(phase: &'static str) -> Self {
         let start = enabled().then(|| (phase, Instant::now()));
         Self(start)

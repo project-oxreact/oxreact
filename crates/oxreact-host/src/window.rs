@@ -928,6 +928,9 @@ impl App {
                 .create_window(attrs)
                 .map_err(|error| failure("WindowError", error))?,
         );
+        oxreact_gpu::StartupSpan::report_refresh_rate(|| {
+            window.current_monitor()?.refresh_rate_millihertz()
+        });
         drop(window_start);
         let lease = reserved.unwrap_or_else(|| {
             let events = self.proxy.clone();
