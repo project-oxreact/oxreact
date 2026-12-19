@@ -46,8 +46,9 @@ The `paired-builds` matrix runs on `linux-x64` (Ubuntu 24.04), `darwin-arm64`
 7. Checks local compiled-root selection and React fallback, then links a
    native Rust module and exercises permissions, preloads and error delivery.
    Windows also checks PowerShell argument boundaries on a live subprocess.
-8. On Linux, builds two real AppImages and tests offline replacement in a
-   temporary directory. See [AppImage rehearsal](#appimage-rehearsal).
+8. Checks developer control over inherited pipes and sealed rejection.
+   Rehearses [offline desktop installation](#offline-desktop-installation-rehearsal)
+   using AppImage, DMG or NSIS on the host platform.
 9. Uploads the platform directory as the `aot-release-<platform>` artifact even
    if an earlier step failed (`if: always()`).
 
@@ -90,6 +91,35 @@ The test removes its temporary keys and installation. It uses developer
 hooks. Production keys, notarization, Authenticode, the network updater
 and FUSE mounts remain outside this check. CI stores the installation
 results separately from the portable rollback fixture.
+
+## Isolated Linux packaging and launch
+
+On x86-64 Linux with Bubblewrap, user namespaces, glibc and Fontconfig,
+use the same local builds as the installer test. Run only with trusted
+binaries. The controller runs Node and `ldd` on the host.
+
+```sh
+timeout 180s node tests/aot/isolated-linux.mjs target/dist/oxreact \
+  target/dist/oxreact-compact apps/counter/dist target/preview/isolated.json
+timeout 600s unshare --user --map-root-user --net node tests/aot/desktop-install.mjs \
+  target/dist/oxreact target/dist/oxreact-compact apps/counter/dist target/preview/offline.json
+```
+
+The first command creates a fresh filesystem and network namespace per
+build and per launch. Packaging sees the prebuilt Counter files, CLI,
+compact template, explicitly allowed system libraries and an empty output
+directory. Launch sees only the packed executable, test trace, a font and
+its configuration, the allowed runtime libraries and private system mounts.
+No Node, V8 runtime, Rust toolchain, source checkout or host home directory
+is mounted. Two rapid clicks must produce two history entries, preserve
+focus on the accessible increment button and allow a synchronous layout
+read after a write. The [recorded run](../tests/aot/audit/results/isolated-linux-x64.json)
+includes content digests for both variants and every mounted library.
+This headless check complements the separate graph, link and load audit.
+
+The second command isolates networking for the AppImage rehearsal including
+all five launches. Both checks passed locally. Neither exercises a window
+server or remote update service.
 
 ## Scripts
 

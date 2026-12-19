@@ -10,7 +10,7 @@ back to V8. Linux is the primary validation platform. The release criteria are u
 | --- | --- | --- |
 | M0 | Six-fixture ledgers and paired startup, interaction, memory, pan and typing runs | Linux measurements miss performance budgets. The other platforms need paired workloads. |
 | M1 | Shared document host contract and engine probes | Several realm, loader, clone and worker operations are still engine-specific. |
-| M2 | Linux counter in a separate V8-free executable, with source and bytecode paths | The parser and original sources remain. Clean-machine verification is outstanding. |
+| M2 | Linux counter in a separate V8-free executable, with source and bytecode paths | Isolated Linux packaging and headless launch passed. The parser and original sources remain. |
 | M3 | Unmodified React apps, Excalidraw traces and artifact rejection checks | Linux passed all 12 comparison lanes under the existing exceptions. Multi-window services and OS integration remain incomplete. |
 | M4 | Capability analysis and audited selection of two templates | Only developer tooling is pruned. |
 | M5 | Control-flow analysis, partial tables, opt-in rewrite tests and bytecode comparisons | Rewrites require explicit opt-in. Dynamic expressions remain generic. |
@@ -296,7 +296,12 @@ result includes existing exceptions and does not authorize a release.
   A separate offline installation test launched Counter five times
   through the AppImage launcher. A damaged update was rejected, a valid
   upgrade, rollback and reinstall succeeded, and storage survived.
-  Neither test establishes production signing or network update behavior.
+  [Isolated packaging and execution](aot-release.md#isolated-linux-packaging-and-launch)
+  also passed twice on Linux with identical reports. The pipe-enabled
+  developer template measured 43,048,752 bytes, an increase of 25,344
+  bytes from the comparison build. The V8 audit found 13 loaded modules
+  including the application, with no helpers. Neither rehearsal establishes
+  production signing or network update behavior.
 
 ### Opt-in precalculation
 
