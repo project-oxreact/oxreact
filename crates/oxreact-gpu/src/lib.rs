@@ -52,11 +52,13 @@ const CANVAS_TEXT_COVERAGE_WGSL: &str = if cfg!(target_os = "windows") {
         include_str!("../shaders/text_coverage.wgsl")
     )
 } else {
-    concat!(
-        "const text_srgb = false; const text_luma_scale = 1.0; const text_gamma = 76.0 / 64.0; const text_contrast = 0.2;\n",
-        include_str!("../shaders/text_coverage.wgsl")
-    )
+    PORTABLE_COVERAGE_WGSL
 };
+
+const PORTABLE_COVERAGE_WGSL: &str = concat!(
+    "const text_srgb = false; const text_luma_scale = 1.0; const text_gamma = 76.0 / 64.0; const text_contrast = 0.2;\n",
+    include_str!("../shaders/text_coverage.wgsl")
+);
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 

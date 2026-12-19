@@ -112,7 +112,11 @@ impl Effects {
             source: wgpu::ShaderSource::Wgsl(
                 format!(
                     "{}\n{}",
-                    crate::CANVAS_TEXT_COVERAGE_WGSL,
+                    if std::env::var("OXREACT_CANVAS_PROBE").as_deref() == Ok("portable") {
+                        crate::PORTABLE_COVERAGE_WGSL
+                    } else {
+                        crate::CANVAS_TEXT_COVERAGE_WGSL
+                    },
                     include_str!("../../shaders/effects.wgsl")
                 )
                 .into(),
