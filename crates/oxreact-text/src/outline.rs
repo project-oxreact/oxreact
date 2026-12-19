@@ -34,16 +34,21 @@ fn light_hint(
     } else {
         Engine::AutoFallback
     };
-    HintingInstance::new(
-        outlines,
-        size,
-        coords,
-        HintingOptions {
-            engine,
-            target: Target::from(SmoothMode::Light),
-        },
-    )
-    .ok()
+    let mut options = HintingOptions {
+        engine,
+        target: Target::from(SmoothMode::Light),
+    };
+    if std::env::var("OXREACT_WIN_TEXT").is_ok_and(|mode| mode.starts_with("interpreter")) {
+        options = HintingOptions {
+            engine: Engine::Interpreter,
+            target: Target::Smooth {
+                mode: SmoothMode::Normal,
+                symmetric_rendering: false,
+                preserve_linear_metrics: true,
+            },
+        };
+    }
+    HintingInstance::new(outlines, size, coords, options).ok()
 }
 
 #[derive(Default)]
@@ -86,6 +91,13 @@ impl GrayOutlines {
         instance: &FontInstance,
         offset: Vector,
     ) -> Option<Image> {
+        #[cfg(target_os = "windows")]
+        if let Ok(mode) = std::env::var("OXREACT_WIN_TEXT")
+            && mode.starts_with("dwrite")
+            && let Some(mask) = crate::win_probe::render(key, instance, offset, &mode)
+        {
+            return Some(mask);
+        }
         let font = FontRef::from_index(instance.font.data.as_ref(), instance.font.index).ok()?;
         let outlines = font.outline_glyphs();
         let glyph = outlines.get(GlyphId::new(key.glyph_id))?;
@@ -97,7 +109,7 @@ impl GrayOutlines {
         // grid, so a synthesized outline snaps to it afterwards.
         self.path.flatten = glyf || synthesis.bold;
         self.path.snap_coverage = glyf && !synthesized;
-        if synthesis.italic {
+        if synthesis.italic || std::env::var("OXREACT_WIN_TEXT").as_deref() == Ok("unhinted") {
             // Chromium draws slanted glyphs unhinted.
             let coords: Vec<_> = instance
                 .coords
@@ -112,7 +124,9 @@ impl GrayOutlines {
                     &mut self.path,
                 )
                 .ok()?;
-            skew(&mut self.path.commands);
+            if synthesis.italic {
+                skew(&mut self.path.commands);
+            }
         } else {
             let hint = Self::hint(&mut self.hint, key, instance, &outlines)?;
             glyph
