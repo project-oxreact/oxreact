@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Decode and execute document-thread Canvas 2D commands on the render device.
 
+mod compound;
 mod hairline;
 mod wire;
 
@@ -659,6 +660,19 @@ impl<I: Inputs> Playback<'_, I> {
         {
             return self.draw(state, |scene| {
                 scene.draw_image(image_brush(&image, ImageQuality::Low, 1.0), transform);
+            });
+        }
+        if draw == Draw::Stroke
+            && let Some(outline) = compound::outline(shape, &state.outline, state.matrix)
+        {
+            return self.draw(state, |scene| {
+                scene.fill(
+                    Fill::NonZero,
+                    state.matrix,
+                    &state.stroke.clone().multiply_alpha(state.alpha),
+                    None,
+                    &outline,
+                );
             });
         }
         self.draw(state, |scene| {
