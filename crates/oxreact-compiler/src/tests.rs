@@ -317,6 +317,7 @@ fn selects_only_verified_supersets_and_keys_the_runtime() {
     full.capabilities.insert("extras".to_string());
     let mut missing = Variant {
         id: "missing".into(),
+        sha256: digest(b"other"),
         bytes: 5,
         ..compact.clone()
     };
@@ -339,6 +340,7 @@ fn selects_only_verified_supersets_and_keys_the_runtime() {
     catalog.extend([full, compact.clone()]);
     let selected = select(&catalog).unwrap();
     assert_eq!(selected["runtime"]["selected"], "compact");
+    assert_eq!(selected["runtime"]["verified"], false);
     assert_eq!(selected["runtime"]["cacheKey"], compact.cache_key());
     assert_ne!(selected["cacheKey"], plan["cacheKey"]);
     catalog.last_mut().unwrap().bytes = 70;

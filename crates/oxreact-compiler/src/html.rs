@@ -195,7 +195,17 @@ fn script(node: &Node) -> Option<Action> {
         | "text/x-javascript" => Kind::Classic,
         _ => return None,
     };
-    match node.attr("src").or_else(|| node.attr("href")) {
+    // HTML ignores href on a script. Following it could conceal inline code.
+    let url = if node
+        .name
+        .as_ref()
+        .is_some_and(|n| n.ns == html5ever::ns!(svg))
+    {
+        node.attr("href")
+    } else {
+        node.attr("src")
+    };
+    match url {
         Some("") => None,
         Some(src) => Some(Action::Link(kind, src.to_owned())),
         None if node.text.trim().is_empty() => None,
@@ -254,25 +264,26 @@ pub(super) fn scan(source: &str) -> Vec<(usize, Action)> {
                 Action::Base(href.to_owned())
             }),
             "script" => script(node),
-            "iframe" if node.attr("srcdoc").is_some() => {
-                Some(Action::Issue("unresolved frame srcdoc"))
-            }
-            "iframe" | "frame" => node
-                .attr("src")
-                .filter(|s| !s.is_empty() && *s != "about:blank")
-                .map(|s| Action::Link(Kind::Frame, s.to_owned())),
-            "link"
-                if node.attr("rel").is_some_and(|rel| {
-                    rel.split_ascii_whitespace().any(|s| {
-                        s.eq_ignore_ascii_case("modulepreload")
-                            || (s.eq_ignore_ascii_case("preload")
-                                && node.attr("as") == Some("script"))
-                    })
-                }) =>
-            {
-                node.attr("href")
-                    .map(|s| Action::Link(Kind::Preload, s.to_owned()))
-            }
+            "iframe" if let Some(doc) = node.attr("srcdoc") => Some(Action::Srcdoc(doc.to_owned())),
+            "iframe" | "frame" => Some(Action::Link(
+                Kind::Frame,
+                node.attr("src").unwrap_or_default().to_owned(),
+            )),
+            "link" => node.attr("href").and_then(|href| {
+                let rel = node.attr("rel")?;
+                let has = |name| {
+                    rel.split_ascii_whitespace()
+                        .any(|token| token.eq_ignore_ascii_case(name))
+                };
+                let kind = if has("modulepreload") {
+                    Kind::Preload
+                } else if has("preload") && node.attr("as")?.eq_ignore_ascii_case("script") {
+                    Kind::ScriptPreload
+                } else {
+                    return None;
+                };
+                Some(Action::Link(kind, href.to_owned()))
+            }),
             "canvas" => Some(Action::Use("canvas", "HTML canvas")),
             _ => None,
         };
@@ -295,6 +306,9 @@ pub(super) fn scan(source: &str) -> Vec<(usize, Action)> {
                     .is_some_and(|n| n.eq_ignore_ascii_case(tag))
             })
             .map_or(at, |(i, _)| at + i);
+        if tag == "iframe" && node.attr("sandbox").is_some() {
+            facts.push((offset, Action::Use("frames", "sandboxed browsing context")));
+        }
         if handler {
             facts.push((offset, Action::Issue("inline HTML event or script URL")));
         }

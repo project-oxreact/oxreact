@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Experimental selection over a caller's audited catalog. No binary is
-//! trusted on the strength of a self-reported descriptor alone.
+//! Select from an independently audited catalog. Metadata alone is only a
+//! proposal. Verify the image, build identity and feature surface before use.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -9,17 +9,50 @@ use serde_json::{Value, json};
 
 use crate::{Location, digest};
 
-/// All inputs that can change a cached runtime. Use exact build IDs, including
-/// engine options, and content digests for native modules.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeIdentity {
     pub target: String,
     pub toolchain: String,
     pub revision: String,
+    /// Exact engine build including representation and compile flags.
     pub engine: String,
     pub abi: String,
+    /// Content digests of linked native modules, including their build inputs.
     pub native_modules: BTreeMap<String, String>,
+}
+
+pub(crate) fn valid_name(s: &str) -> bool {
+    !s.is_empty() && s.trim() == s && !s.chars().any(char::is_control)
+}
+
+fn valid_digest(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+impl RuntimeIdentity {
+    fn validate(&self) -> Result<(), String> {
+        if [
+            &self.target,
+            &self.toolchain,
+            &self.revision,
+            &self.engine,
+            &self.abi,
+        ]
+        .into_iter()
+        .any(|s| !valid_name(s))
+            || self
+                .native_modules
+                .iter()
+                .any(|(name, sha)| !valid_name(name) || !valid_digest(sha))
+        {
+            return Err("incomplete runtime build identity".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -29,29 +62,71 @@ pub struct Variant {
     pub capabilities: BTreeSet<String>,
     pub bytes: u64,
     pub sha256: String,
-    /// Must be supplied from independent binary evidence by the catalog owner.
+    /// Must come from independent binary evidence, never an app or descriptor.
     pub verified_v8_free: bool,
 }
 
+/// The actual bytes and independently established descriptor for a catalog row.
+/// Verification does not execute the image or authenticate the catalog publisher.
+#[derive(Debug)]
+pub struct RuntimeImage<'a> {
+    pub variant: &'a Variant,
+    pub bytes: &'a [u8],
+    pub identity: &'a RuntimeIdentity,
+    pub advertised: &'a BTreeSet<String>,
+}
+
 impl Variant {
-    /// Recheck the selected image immediately before packaging. Pass the
-    /// build identity and exact capabilities advertised by that image.
-    /// This does not authenticate an untrusted catalog or run the image.
+    fn validate(&self) -> Result<(), String> {
+        self.identity.validate()?;
+        if !valid_name(&self.id)
+            || self.id.contains(['/', '\\'])
+            || matches!(&*self.id, "." | "..")
+            || !self.verified_v8_free
+            || self.bytes == 0
+            || !valid_digest(&self.sha256)
+            || self.capabilities.is_empty()
+            || self.capabilities.iter().any(|cap| !valid_name(cap))
+        {
+            return Err("invalid or unaudited runtime record".into());
+        }
+        Ok(())
+    }
+
+    fn validate_features(&self) -> Result<(), String> {
+        // Check every claim, including optional families used to prefer a
+        // wider image on a size tie. A family requires its dependencies.
+        for name in &self.capabilities {
+            if let Some(module) = name.strip_prefix("native:")
+                && !self.identity.native_modules.contains_key(module)
+            {
+                return Err(format!("missing native module digest for {module}"));
+            }
+            for &dep in dependencies(name) {
+                if !self.capabilities.contains(dep) {
+                    return Err(format!(
+                        "incomplete runtime descriptor: {name} requires {dep}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Recheck the exact image bytes the caller will package.
     pub fn verify_image(
         &self,
         image: &[u8],
         identity: &RuntimeIdentity,
         advertised: &BTreeSet<String>,
     ) -> Result<(), String> {
-        if !self.verified_v8_free
-            || image.is_empty()
-            || self.bytes != image.len() as u64
-            || self.sha256 != digest(image)
-        {
-            return Err("runtime image differs from the audited catalog".into());
-        }
+        self.validate()?;
+        self.validate_features()?;
         if identity != &self.identity || advertised != &self.capabilities {
             return Err("runtime descriptor differs from the audited catalog".into());
+        }
+        if self.bytes != image.len() as u64 || self.sha256 != digest(image) {
+            return Err("runtime image differs from the audited catalog".into());
         }
         Ok(())
     }
@@ -59,10 +134,11 @@ impl Variant {
     pub fn cache_key(&self) -> String {
         digest(
             &serde_json::to_vec(&(
-                "oxreact-runtime-v1",
+                "oxreact-runtime-v2",
                 &self.identity,
                 &self.capabilities,
                 &self.id,
+                self.bytes,
                 &self.sha256,
             ))
             .expect("string-keyed runtime descriptor"),
@@ -70,72 +146,93 @@ impl Variant {
     }
 }
 
-/// Choose only among attested binaries for exactly this configuration.
-/// A tie favors the wider variant, then stable catalog identifiers.
+/// Select a provisional catalog entry. Call [`Variant::verify_image`] before
+/// use, or use [`select_verified`] to perform both checks in one operation.
 pub fn select_runtime<'a>(
     identity: &RuntimeIdentity,
     required: &BTreeSet<String>,
     catalog: &'a [Variant],
 ) -> Result<&'a Variant, String> {
-    let valid_digest = |hash: &str| {
-        hash.len() == 64
-            && hash
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    };
-    if [
-        &identity.target,
-        &identity.toolchain,
-        &identity.revision,
-        &identity.engine,
-        &identity.abi,
-    ]
-    .iter()
-    .any(|field| field.trim().is_empty())
-        || identity
-            .native_modules
-            .iter()
-            .any(|(module, hash)| module.is_empty() || !valid_digest(hash))
-    {
-        return Err("incomplete runtime build identity".into());
+    choose(identity, required, catalog.iter())
+}
+
+/// Return a sufficient image only when the selected record, image bytes and
+/// descriptor agree. A corrupt selection fails the build instead of silently
+/// falling back to another profile.
+pub fn select_verified<'a>(
+    identity: &RuntimeIdentity,
+    required: &BTreeSet<String>,
+    images: &[RuntimeImage<'a>],
+) -> Result<&'a Variant, String> {
+    let selected = choose(identity, required, images.iter().map(|i| i.variant))?;
+    let image = images
+        .iter()
+        .find(|i| std::ptr::eq(selected, i.variant))
+        .ok_or("selected runtime has no image")?;
+    selected.verify_image(image.bytes, image.identity, image.advertised)?;
+    Ok(selected)
+}
+
+fn choose<'a>(
+    identity: &RuntimeIdentity,
+    required: &BTreeSet<String>,
+    catalog: impl Iterator<Item = &'a Variant>,
+) -> Result<&'a Variant, String> {
+    identity.validate()?;
+    let mut requirements = Requirements::default();
+    for name in required {
+        if !valid_name(name) {
+            return Err("invalid required capability".into());
+        }
+        if let Some(module) = name.strip_prefix("native:")
+            && !identity.native_modules.contains_key(module)
+        {
+            return Err(format!("missing native module digest for {module}"));
+        }
+        requirements.root(name, "requested feature", None);
     }
-    let eligible = |candidate: &&Variant| {
-        candidate.verified_v8_free
-            && &candidate.identity == identity
-            && candidate.bytes > 0
-            && !candidate.id.trim().is_empty()
-            && valid_digest(&candidate.sha256)
-    };
-    let eligible = catalog.iter().filter(eligible);
-    let selected = eligible
-        .clone()
-        .filter(|v| v.capabilities.is_superset(required))
-        .min_by_key(|v| {
-            (
-                v.bytes,
-                std::cmp::Reverse(v.capabilities.len()),
-                &v.id,
-                &v.sha256,
-                &v.capabilities,
-            )
-        });
-    selected.ok_or_else(|| {
-        let missing = eligible
-            .map(|v| {
-                required
-                    .difference(&v.capabilities)
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .min_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-        match missing {
+    let closure = requirements.close();
+    let mut ids = BTreeSet::new();
+    let mut digests = BTreeMap::new();
+    let mut sufficient = Vec::new();
+    let mut nearest = None::<Vec<&str>>;
+    for v in catalog.filter(|v| v.verified_v8_free && &v.identity == identity) {
+        v.validate()?;
+        if !ids.insert(&v.id) {
+            return Err(format!("duplicate runtime id {}", v.id));
+        }
+        let claims = (v.bytes, &v.capabilities);
+        if digests
+            .insert(&v.sha256, claims)
+            .is_some_and(|previous| previous != claims)
+        {
+            return Err("conflicting catalog claims for the same runtime digest".into());
+        }
+        let missing: Vec<_> = closure
+            .keys()
+            .map(String::as_str)
+            .filter(|key| !v.capabilities.contains(*key))
+            .collect();
+        if missing.is_empty() {
+            v.validate_features()?;
+            sufficient.push(v);
+        } else if nearest
+            .as_ref()
+            .is_none_or(|old| (missing.len(), &missing) < (old.len(), old))
+        {
+            nearest = Some(missing);
+        }
+    }
+    sufficient
+        .into_iter()
+        .min_by_key(|v| (v.bytes, std::cmp::Reverse(v.capabilities.len()), &v.id))
+        .ok_or_else(|| match nearest {
             Some(names) => format!(
                 "no verified V8-free runtime covers the required capabilities (missing: {})",
                 names.join(", ")
             ),
             None => "no verified V8-free runtime matches this build identity".to_owned(),
-        }
-    })
+        })
 }
 
 // A family is indivisible until the host can attest to finer-grained cuts.
@@ -151,15 +248,20 @@ fn dependencies(capability: &str) -> &'static [&'static str] {
         "canvas" => &["paint", "text", "codecs"],
         "assets" => &["codecs", "network"],
         "frames" => &["dom", "loader", "messaging"],
+        "service-workers" | "shared-workers" => &["workers"],
         "workers" => &["loader", "messaging", "timers"],
         "loader" => &["javascript", "assets"],
         "parser" => &["javascript"],
         "events" => &["javascript", "timers"],
+        "preloads" => &["loader", "parser", "dom"],
+        name if name.starts_with("native:") => &["native"],
         "native" => &["events", "javascript"],
         "clipboard" => &["files"],
         "web-platform" => &[
             "dom",
             "workers",
+            "shared-workers",
+            "service-workers",
             "frames",
             "canvas",
             "network",
@@ -183,30 +285,30 @@ fn dependencies(capability: &str) -> &'static [&'static str] {
 
 #[derive(Default)]
 pub(crate) struct Requirements {
-    reasons: BTreeMap<&'static str, Vec<Value>>,
-    examples: BTreeSet<(&'static str, &'static str)>,
+    reasons: BTreeMap<String, Vec<Value>>,
+    examples: BTreeSet<(String, &'static str)>,
 }
 
 impl Requirements {
-    pub fn root(&mut self, name: &'static str, why: &'static str, at: Option<&Location>) {
+    pub fn root(&mut self, name: &str, why: &'static str, at: Option<&Location>) {
         // One witness per reason keeps minified vendor bundles manageable.
-        if self.examples.insert((name, why)) {
+        if self.examples.insert((name.to_owned(), why)) {
             self.reasons
-                .entry(name)
+                .entry(name.to_owned())
                 .or_default()
                 .push(json!({"reason":why,"location":at}));
         }
     }
 
-    pub fn close(mut self) -> BTreeMap<&'static str, Vec<Value>> {
-        let mut queue: VecDeque<_> = self.reasons.keys().copied().collect();
+    pub fn close(mut self) -> BTreeMap<String, Vec<Value>> {
+        let mut queue: VecDeque<_> = self.reasons.keys().cloned().collect();
         while let Some(name) = queue.pop_front() {
-            for &dependency in dependencies(name) {
+            for &dependency in dependencies(&name) {
                 if !self.reasons.contains_key(dependency) {
-                    queue.push_back(dependency);
+                    queue.push_back(dependency.to_owned());
                 }
                 self.reasons
-                    .entry(dependency)
+                    .entry(dependency.to_owned())
                     .or_default()
                     .push(json!({"requiredBy":name}));
             }

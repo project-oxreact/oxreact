@@ -22,7 +22,11 @@ impl Precalculation {
         }
         let start = Instant::now();
         let source_type = match kind {
-            Kind::Classic | Kind::ImportScripts => precalculate::SourceKind::Script,
+            Kind::Classic
+            | Kind::DynamicScript
+            | Kind::ImportScripts
+            | Kind::Prelude
+            | Kind::ScriptPreload => precalculate::SourceKind::Script,
             Kind::Worker | Kind::ModuleWorker => precalculate::SourceKind::Unambiguous,
             _ => precalculate::SourceKind::Module,
         };
