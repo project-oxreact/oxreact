@@ -693,6 +693,36 @@ would leave a 449.18 ms median against a 324.51 ms limit. Warm compact
 verification and document startup took 148.16 and 152.15 ms respectively,
 each above the 131.84 ms limit. The comparison retains all these costs.
 
+### Application-specific native verification experiment
+
+An isolated build based on `b7e72d7` compiled the unchanged Excalidraw
+modules into a private native table. It checked the pack against that
+table and gave the VM only the immutable compiler output. Ordinary
+prebuilt runtimes continue recompiling and comparing external bytecode
+locally.
+
+The [software rendering samples](../tests/aot/benchmark/results/native-app-pinning-b7e72d7.json)
+use Linux x64, Vulkan llvmpipe and a 1280 × 800 viewport. Each cache
+condition has twelve matched sets of three launches. The variants are
+the earlier `1dd78c1` executable (`merged`), the isolated control
+(`base`) and its application-specific build (`pinned`). All six launch
+orders occurred twice. Pair zero contains three warmup runs, excluded
+from the medians. Times are milliseconds and peak RSS is in MiB.
+All 75 first screenshots had the same SHA-256.
+
+| Median | Control cold | Pinned cold | Control warm | Pinned warm |
+| --- | ---: | ---: | ---: | ---: |
+| Application verification | 148.01 | 27.65 | 155.59 | 29.25 |
+| Document open through first commit | 285.83 | 168.23 | 295.63 | 173.39 |
+| Whole software-rendered process | 2,649.59 | 2,565.59 | 607.48 | 477.19 |
+
+The specialized executable grew from 82,497,888 to 107,991,392 bytes
+because it kept the 39,326,016-byte pack and added native copies of its
+compiled modules. It would also require a native build per application.
+The design remains outside the runtime catalog. This headless experiment
+measures the cost of verification. A windowed hardware run would be
+needed to establish any effect on first presentation.
+
 ### Desktop CI rehearsal
 
 The [first full three-platform run](https://github.com/project-oxreact/oxreact/actions/runs/50489802904)
