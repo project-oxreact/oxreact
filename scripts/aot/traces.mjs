@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Cross-engine AOT interaction trace harness CLI (M0-M3, M6).
+// Cross-engine AOT interaction trace harness CLI (M0-M3, M6, M8).
 // Runs repeatable interaction traces for unchanged apps/counter,
-// tests/aot/traces/fixtures/conditional-counter, and unchanged apps/virtual-list
-// on pinned Chromium, V8 oxreact-runtime, and configurable oxreact-compact.
+// tests/aot/traces/fixtures/conditional-counter, unchanged apps/virtual-list,
+// and tests/aot/traces/fixtures/interaction-a11y on pinned Chromium, V8
+// oxreact-runtime, and configurable oxreact-compact, emitting both `report.json`
+// and release-gate-ready `accessibility.json`.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -16,6 +18,7 @@ import {
   evaluateFixtureRun,
 } from "../../tests/aot/traces/src/assertions.mjs";
 import { FIXTURE_IDS, FIXTURE_SPECS } from "../../tests/aot/traces/src/fixtures.mjs";
+import { buildAccessibilityEvidence } from "../../tests/aot/traces/src/release-evidence.mjs";
 import {
   REPO_ROOT,
   buildAndPackFixture,
@@ -28,11 +31,13 @@ import {
   inspectPackFile,
   probeCompactDescriptor,
   runChromiumTrace,
+  runCompactControlTrace,
   runCompactTrace,
   runV8Trace,
 } from "../../tests/aot/traces/src/runners.mjs";
 import {
   validateAcceptanceReport,
+  validateAccessibilityEvidence,
   validateTraceSteps,
 } from "../../tests/aot/traces/src/schema.mjs";
 
@@ -43,9 +48,10 @@ function printUsage() {
   node scripts/aot/traces.mjs [run] [options]
   node scripts/aot/traces.mjs emit-trace --fixture <id> --out <file.json> [--screenshot-dir <dir>]
   node scripts/aot/traces.mjs validate-report --report <report.json>
+  node scripts/aot/traces.mjs validate-accessibility --report <accessibility.json>
 
 Options (run):
-  --fixtures <csv>            counter,conditional-counter,virtual-list,all (default: all)
+  --fixtures <csv>            counter,conditional-counter,virtual-list,interaction-a11y,all (default: all)
   --engines <csv>             chromium,v8,compact,all (default: chromium,v8; adds compact if --compact-bin/OXREACT_COMPACT_BIN set)
   --oxreact-bin <path>        Path to oxreact CLI binary
   --runtime-bin <path>        Path to V8 reference oxreact-runtime binary
@@ -64,7 +70,7 @@ Options (run):
   --max-diff-ratio <F>        Pixel diff ratio tolerance (default: 0.005)
   --geometry-tolerance <px>   Geometry bounding rect tolerance in px (default: 2)
   --timeout-ms <ms>           Per-engine run timeout in ms (default: 90000)
-  --no-strict                 Exit 0 even when checks fail (still writes report.json)`);
+  --no-strict                 Exit 0 even when checks fail or are blocked (still writes reports)`);
 }
 
 export function parseCliArgs(argv) {
@@ -161,8 +167,8 @@ export function parseCliArgs(argv) {
 }
 
 /**
- * Companion 560x420 viewport-resize verification for V8 on apps/virtual-list
- * (since oxreact-runtime --headless --test-control has no live window.resize RPC).
+ * Companion 640x580 viewport-resize verification for V8 on apps/virtual-list
+ * (when oxreact-runtime --headless --test-control lacks window.resize RPC).
  */
 async function runV8CompanionResizedVirtualList({
   distDir,
@@ -290,7 +296,119 @@ async function runV8CompanionResizedVirtualList({
 }
 
 /**
- * Runs the full cross-engine trace suite and writes `report.json` and `summary.md`.
+ * Companion 640x580 viewport-resize verification for V8 on interaction-a11y
+ * (when oxreact-runtime --headless --test-control lacks live window.resize RPC).
+ */
+async function runV8CompanionResizedInteractionA11y({
+  distDir,
+  packPath,
+  runtimeBin,
+  gpuAdapter,
+  outDir,
+  skipPixels,
+  pixelTolerance,
+  geometryTolerancePx,
+  timeoutMs,
+  runChromiumRef,
+}) {
+  const resizedViewport = FIXTURE_SPECS["interaction-a11y"].resizedViewport;
+  const shotDirV8 = path.join(outDir, "screenshots", "interaction-a11y", "v8-companion-resized");
+  const shotDirChrom = path.join(outDir, "screenshots", "interaction-a11y", "chromium-companion-resized");
+  const buildCompanionSteps = (shotDir) => {
+    const steps = [
+      {
+        id: "companion-resized-state",
+        checkpoint: "companion-viewport-resized",
+        kind: "state",
+        step: {
+          eval: `(() => {
+            const card = document.querySelector('.card')?.getBoundingClientRect();
+            const banner = document.querySelector('[data-testid="present-banner"]')?.getBoundingClientRect();
+            return {
+              viewport: { width: Math.round(window.innerWidth), height: Math.round(window.innerHeight) },
+              rects: {
+                card: card ? { x: Math.round(card.x), y: Math.round(card.y), width: Math.round(card.width), height: Math.round(card.height) } : null,
+                banner: banner ? { x: Math.round(banner.x), y: Math.round(banner.y), width: Math.round(banner.width), height: Math.round(banner.height) } : null,
+              },
+              bannerText: document.querySelector('[data-testid="present-banner"]')?.textContent?.trim() ?? null,
+            };
+          })()`,
+        },
+      },
+    ];
+    if (!skipPixels) {
+      steps.push({
+        id: "companion-resized-shot",
+        kind: "screenshot",
+        screenshotName: `interaction-a11y-companion-${resizedViewport.width}x${resizedViewport.height}`,
+        step: {
+          screenshot: path.join(
+            shotDir,
+            `interaction-a11y-companion-${resizedViewport.width}x${resizedViewport.height}.png`,
+          ),
+        },
+      });
+    }
+    return steps;
+  };
+
+  const v8Steps = buildCompanionSteps(shotDirV8);
+  const v8Run = await runV8Trace({
+    runtimeBin,
+    packPath,
+    annotatedSteps: v8Steps,
+    viewport: resizedViewport,
+    gpuAdapter,
+    timeoutMs,
+  });
+
+  const v8State = v8Run.results[0];
+  const invariantsPass = Boolean(
+    v8Run.shutdown &&
+      !v8Run.error &&
+      v8State &&
+      v8State.viewport?.width === resizedViewport.width &&
+      v8State.viewport?.height === resizedViewport.height &&
+      v8State.rects?.card?.width <= resizedViewport.width - 30 &&
+      v8State.rects?.banner?.width > 0 &&
+      v8State.bannerText === "Standby",
+  );
+
+  let comparison = null;
+  if (runChromiumRef) {
+    const chromSteps = buildCompanionSteps(shotDirChrom);
+    const chromRun = await runChromiumTrace({
+      distDir,
+      annotatedSteps: chromSteps,
+      viewport: resizedViewport,
+      timeoutMs,
+    });
+    comparison = compareEngineRuns(
+      "interaction-a11y",
+      chromSteps,
+      chromRun,
+      v8Run,
+      {
+        pixelTolerance,
+        geometryTolerancePx,
+        diffDir: path.join(outDir, "diffs", "interaction-a11y", "v8_companion_vs_chromium"),
+        skipPixels,
+      },
+    );
+  }
+
+  return {
+    viewport: resizedViewport,
+    pass: invariantsPass && (comparison ? comparison.pass : true),
+    v8State,
+    v8Error: v8Run.error,
+    comparison,
+  };
+}
+
+/**
+ * Runs the full cross-engine trace suite and writes `report.json`,
+ * `accessibility.json` (release-gate-ready), and `summary.md`.
  */
 export async function runTraceSuite(opts) {
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -382,7 +500,6 @@ export async function runTraceSuite(opts) {
     }
 
     const runs = {};
-    const evaluated = {};
     const stepCatalogByEngine = {};
 
     // 1. Pinned Chromium reference
@@ -399,16 +516,18 @@ export async function runTraceSuite(opts) {
       const evalRes = evaluateFixtureRun(fixtureId, steps, run);
       runs.chromium = {
         pass: evalRes.pass,
+        supportedChecksPass: evalRes.supportedChecksPass,
+        unsupportedCount: evalRes.unsupportedCount,
+        hardFailureCount: evalRes.hardFailureCount,
         ...run,
         assertionsPassed: evalRes.passedCount,
         assertionsTotal: evalRes.totalCount,
         firstFailure: evalRes.firstFailure,
         assertions: evalRes.assertions,
       };
-      evaluated.chromium = evalRes;
     }
 
-    // 2. V8 reference (`oxreact-runtime`)
+    // 2. V8 reference (`oxreact-runtime --headless --test-control`)
     if (opts.engines.includes("v8")) {
       const shotDir = path.join(outDir, "screenshots", fixtureId, "v8");
       const steps = spec.buildSteps({ screenshotDir: shotDir, skipPixels: opts.skipPixels });
@@ -433,8 +552,21 @@ export async function runTraceSuite(opts) {
         });
         const evalRes = evaluateFixtureRun(fixtureId, steps, run);
         let companionResized = null;
-        if (fixtureId === "virtual-list") {
+        if (fixtureId === "virtual-list" && run.capabilities?.liveViewportResize === false) {
           companionResized = await runV8CompanionResizedVirtualList({
+            distDir: built.distDir,
+            packPath: built.pack.path,
+            runtimeBin: binaries.v8.path,
+            gpuAdapter: opts.gpuAdapter,
+            outDir,
+            skipPixels: opts.skipPixels,
+            pixelTolerance,
+            geometryTolerancePx: opts.geometryTolerancePx,
+            timeoutMs: opts.timeoutMs,
+            runChromiumRef: opts.engines.includes("chromium") && !opts.noReference,
+          });
+        } else if (fixtureId === "interaction-a11y" && run.capabilities?.liveViewportResize === false) {
+          companionResized = await runV8CompanionResizedInteractionA11y({
             distDir: built.distDir,
             packPath: built.pack.path,
             runtimeBin: binaries.v8.path,
@@ -449,6 +581,9 @@ export async function runTraceSuite(opts) {
         }
         runs.v8 = {
           pass: evalRes.pass && (companionResized ? companionResized.pass : true),
+          supportedChecksPass: evalRes.supportedChecksPass && (companionResized ? companionResized.pass : true),
+          unsupportedCount: evalRes.unsupportedCount,
+          hardFailureCount: evalRes.hardFailureCount,
           ...run,
           assertionsPassed: evalRes.passedCount,
           assertionsTotal: evalRes.totalCount,
@@ -456,11 +591,10 @@ export async function runTraceSuite(opts) {
           assertions: evalRes.assertions,
           ...(companionResized ? { companionViewportResize: companionResized } : {}),
         };
-        evaluated.v8 = evalRes;
       }
     }
 
-    // 3. Compact runtime (`oxreact-compact`)
+    // 3. Compact runtime (`oxreact-compact`: batch `--trace` for batch fixtures, `--test-control` for control fixtures)
     if (opts.engines.includes("compact")) {
       const shotDir = path.join(outDir, "screenshots", fixtureId, "compact");
       const steps = spec.buildSteps({ screenshotDir: shotDir, skipPixels: opts.skipPixels });
@@ -468,14 +602,15 @@ export async function runTraceSuite(opts) {
       const traceFilePath = path.join(outDir, "traces", `${fixtureId}.compact-trace.json`);
 
       if (!compactAvailable) {
-        // Still emit the exact valid trace file so desktop/CI can run it manually.
-        fs.mkdirSync(path.dirname(traceFilePath), { recursive: true });
-        fs.writeFileSync(traceFilePath, `${JSON.stringify(steps.map((s) => s.step), null, 2)}\n`);
+        if (spec.transport !== "control") {
+          fs.mkdirSync(path.dirname(traceFilePath), { recursive: true });
+          fs.writeFileSync(traceFilePath, `${JSON.stringify(steps.map((s) => s.step), null, 2)}\n`);
+        }
         runs.compact = {
           pass: false,
           engine: "quickjs-ng",
           blocked: true,
-          traceFilePath,
+          ...(spec.transport !== "control" ? { traceFilePath } : {}),
           error: blockers.find((b) => b.startsWith("compact")) ?? "compact binary unavailable",
           shutdown: false,
           results: [],
@@ -507,19 +642,34 @@ export async function runTraceSuite(opts) {
           bytecodeBuildMs = bc.bytecodeBuildMs;
         }
 
-        const run = await runCompactTrace({
-          compactBin: compactExe,
-          packPath: packForCompact,
-          annotatedSteps: steps,
-          traceFilePath,
-          viewport,
-          compactMode: opts.compactMode,
-          timeoutMs: opts.timeoutMs,
-        });
+        const run =
+          spec.transport === "control"
+            ? await runCompactControlTrace({
+                compactBin: compactExe,
+                packPath: packForCompact,
+                annotatedSteps: steps,
+                viewport,
+                gpuAdapter: opts.gpuAdapter,
+                timeoutMs: opts.timeoutMs,
+              })
+            : await runCompactTrace({
+                compactBin: compactExe,
+                packPath: packForCompact,
+                annotatedSteps: steps,
+                traceFilePath,
+                viewport,
+                compactMode: opts.compactMode,
+                gpuAdapter: opts.gpuAdapter,
+                timeoutMs: opts.timeoutMs,
+              });
+
         const evalRes = evaluateFixtureRun(fixtureId, steps, run);
         runs.compact = {
           pass: evalRes.pass,
-          traceFilePath,
+          supportedChecksPass: evalRes.supportedChecksPass,
+          unsupportedCount: evalRes.unsupportedCount,
+          hardFailureCount: evalRes.hardFailureCount,
+          ...(spec.transport !== "control" ? { traceFilePath } : {}),
           compactMode: opts.compactMode,
           ...(bytecodeBuildMs !== null ? { bytecodeBuildMs } : {}),
           pack: compactPackMeta,
@@ -529,11 +679,10 @@ export async function runTraceSuite(opts) {
           firstFailure: evalRes.firstFailure,
           assertions: evalRes.assertions,
         };
-        evaluated.compact = evalRes;
       }
     }
 
-    // Cross-engine comparisons (ordered results, geometry, focus/a11y, pixels).
+    // Cross-engine comparisons (ordered results, geometry, focus/a11y, first-present, pixels).
     const comparisons = {};
     if (!opts.noReference && runs.chromium) {
       if (runs.v8 && !runs.v8.error) {
@@ -588,6 +737,7 @@ export async function runTraceSuite(opts) {
       pass: packPass && runsPass && comparisonsPass,
       sourceDir: spec.sourceDir,
       unmodifiedUpstream: spec.unmodifiedUpstream,
+      transport: spec.transport ?? "batch-or-control",
       milestones: spec.milestones,
       pack: built.pack,
       packAssertions,
@@ -597,14 +747,41 @@ export async function runTraceSuite(opts) {
     };
   }
 
+  const generatedAt = new Date().toISOString();
+  const accessibilityAndInput = buildAccessibilityEvidence({
+    generatedAt,
+    variant: opts.variant,
+    environment,
+    binaries,
+    viewport,
+    pixelTolerance,
+    pixelChecks: opts.skipPixels ? "skipped" : "enabled",
+    noReference: opts.noReference,
+    fixtures: fixturesReport,
+    enginesRequested: opts.engines,
+    blockers,
+  });
+
   const fixtureEntries = Object.values(fixturesReport);
   const fixturesPassed = fixtureEntries.filter((f) => f.pass).length;
   const allPass = fixturesPassed === fixtureEntries.length && blockers.length === 0;
 
   const report = {
     schemaVersion: 1,
-    generatedAt: new Date().toISOString(),
+    generatedAt,
+    platform: environment.platformId,
     variant: opts.variant,
+    ok: allPass && accessibilityAndInput.ok,
+    status: allPass && accessibilityAndInput.ok
+      ? "passing"
+      : accessibilityAndInput.verdict === "blocked" && blockers.length === 0 && fixtureEntries.every((f) => Object.values(f.runs ?? {}).every((r) => r.supportedChecksPass !== false))
+        ? "blocked"
+        : "failing",
+    verdict: allPass && accessibilityAndInput.ok
+      ? "pass"
+      : accessibilityAndInput.verdict === "blocked" && blockers.length === 0 && fixtureEntries.every((f) => Object.values(f.runs ?? {}).every((r) => r.supportedChecksPass !== false))
+        ? "blocked"
+        : "fail",
     gitRevision: environment.gitRevision,
     environment,
     chromium: environment.chromium,
@@ -614,9 +791,13 @@ export async function runTraceSuite(opts) {
     geometryTolerancePx: opts.geometryTolerancePx,
     binaries,
     fixtures: fixturesReport,
+    accessibilityAndInput,
+    unsupportedCapabilities: accessibilityAndInput.unsupportedCapabilities,
+    stageTimings: accessibilityAndInput.stageTimings,
     summary: {
       pass: allPass,
-      acceptancePassed: allPass && !opts.skipPixels,
+      acceptancePassed: allPass && !opts.skipPixels && accessibilityAndInput.ok,
+      releaseGateVerdict: accessibilityAndInput.verdict,
       fixturesPassed,
       fixturesTotal: fixtureEntries.length,
       enginesRequested: opts.engines,
@@ -626,10 +807,12 @@ export async function runTraceSuite(opts) {
 
   const reportPath = path.join(outDir, "report.json");
   fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  const accessibilityPath = path.join(outDir, "accessibility.json");
+  fs.writeFileSync(accessibilityPath, `${JSON.stringify(accessibilityAndInput, null, 2)}\n`);
   const summaryPath = path.join(outDir, "summary.md");
   fs.writeFileSync(summaryPath, formatSummaryMarkdown(report, outDir));
 
-  return { report, outDir, reportPath, summaryPath };
+  return { report, outDir, reportPath, accessibilityPath, summaryPath };
 }
 
 function formatSummaryMarkdown(report, outDir) {
@@ -637,11 +820,13 @@ function formatSummaryMarkdown(report, outDir) {
     "# OxReact AOT Interaction Trace Acceptance Evidence",
     "",
     `- Generated: \`${report.generatedAt}\``,
+    `- Platform: \`${report.platform ?? "unknown"}\``,
     `- Git revision: \`${report.gitRevision ?? "unknown"}\``,
     `- Chromium: \`${report.chromium?.version ?? "unknown"}\` (rev \`${report.chromium?.revision ?? "?"}\`)`,
     `- Viewport: \`${report.viewport.width}x${report.viewport.height}@${report.viewport.dpr}x\``,
     `- Pixel tolerance: \`maxChannelDelta=${report.pixelTolerance.maxChannelDelta}, maxDiffRatio=${report.pixelTolerance.maxDiffRatio}\` (${report.pixelChecks})`,
-    `- Overall pass: **${report.summary.pass ? "PASS" : "FAIL"}** (${report.summary.fixturesPassed}/${report.summary.fixturesTotal} fixtures)`,
+    `- Overall suite pass: **${report.summary.pass ? "PASS" : "FAIL"}** (${report.summary.fixturesPassed}/${report.summary.fixturesTotal} fixtures)`,
+    `- Release-gate accessibility/input verdict: **${String(report.accessibilityAndInput?.verdict ?? "unknown").toUpperCase()}** (\`accessibility.json\`)`,
     `- Output directory: \`${outDir}\``,
     "",
   ];
@@ -650,24 +835,45 @@ function formatSummaryMarkdown(report, outDir) {
     for (const b of report.summary.blockers) lines.push(`- ${b}`);
     lines.push("");
   }
+  if (report.unsupportedCapabilities?.length > 0) {
+    lines.push("## Unsupported Host Capabilities (Honest Diagnostics)", "");
+    for (const u of report.unsupportedCapabilities) {
+      lines.push(`- \`${u.fixtureId}\` (${u.engine}): RPC \`${u.rpc}\` at step ${u.stepIndex} (\`${u.stepId}\`) — ${u.hostError}`);
+    }
+    lines.push("");
+  }
   lines.push("## Fixtures", "");
   lines.push("| Fixture | Milestones | Status | Runs | Comparisons |");
   lines.push("| --- | --- | --- | --- | --- |");
   for (const [id, fx] of Object.entries(report.fixtures)) {
     const runText = Object.entries(fx.runs ?? {})
-      .map(([e, r]) => `${e}:${r.pass ? "PASS" : r.blocked ? "BLOCKED" : "FAIL"}(${r.assertionsPassed ?? 0}/${r.assertionsTotal ?? 0})`)
-      .join(", ");
-    const cmpText = Object.entries(fx.comparisons ?? {})
-      .map(([k, c]) => {
-        const px = c.pixels?.length
-          ? ` px=${c.pixels.filter((p) => p.pass).length}/${c.pixels.length}`
-          : "";
-        return `${k}:${c.pass ? "PASS" : "FAIL"}${px}`;
+      .map(([e, r]) => {
+        const tag = r.pass ? "PASS" : r.blocked ? "BLOCKED" : r.supportedChecksPass ? "UNSUPPORTED" : "FAIL";
+        const extra = r.unsupportedCount ? `,unsup=${r.unsupportedCount}` : "";
+        return `${e}:${tag}(${r.assertionsPassed ?? 0}/${r.assertionsTotal ?? 0}${extra})`;
       })
-      .join(", ") || "—";
+      .join(", ");
+    const cmpText =
+      Object.entries(fx.comparisons ?? {})
+        .map(([k, c]) => {
+          const px = c.pixels?.length
+            ? ` px=${c.pixels.filter((p) => p.pass).length}/${c.pixels.length}`
+            : "";
+          return `${k}:${c.pass ? "PASS" : "FAIL"}${px}`;
+        })
+        .join(", ") || "—";
     lines.push(`| \`${id}\` | ${(fx.milestones ?? []).join(",")} | **${fx.pass ? "PASS" : "FAIL"}** | ${runText} | ${cmpText} |`);
   }
   lines.push("");
+  if (report.accessibilityAndInput?.categories) {
+    lines.push("## Release-Gate Accessibility & Input Categories", "");
+    lines.push("| Category | Status | Passed | Failed | Unsupported |");
+    lines.push("| --- | --- | ---: | ---: | ---: |");
+    for (const [catName, cat] of Object.entries(report.accessibilityAndInput.categories)) {
+      lines.push(`| \`${catName}\` | **${cat.status.toUpperCase()}** | ${cat.passed}/${cat.total} | ${cat.failed} | ${cat.unsupported} |`);
+    }
+    lines.push("");
+  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -684,13 +890,13 @@ function emitTraceCommand(opts) {
     skipPixels: !opts.screenshotDir,
   });
   const rawSteps = annotated.map((s) => s.step);
-  const check = validateTraceSteps(rawSteps);
+  const check = validateTraceSteps(rawSteps, { allowInteractive: spec.transport === "control" });
   if (!check.valid) {
     throw new Error(`Internal trace validation failed: ${check.errors.join("; ")}`);
   }
   fs.mkdirSync(path.dirname(opts.out), { recursive: true });
   fs.writeFileSync(opts.out, `${JSON.stringify(rawSteps, null, 2)}\n`);
-  console.log(JSON.stringify({ fixture: opts.fixture, stepCount: rawSteps.length, out: opts.out }));
+  console.log(JSON.stringify({ fixture: opts.fixture, transport: spec.transport, stepCount: rawSteps.length, out: opts.out }));
 }
 
 function validateReportCommand(opts) {
@@ -699,6 +905,16 @@ function validateReportCommand(opts) {
   }
   const data = JSON.parse(fs.readFileSync(opts.report, "utf8"));
   const res = validateAcceptanceReport(data);
+  console.log(JSON.stringify({ report: opts.report, ...res }, null, 2));
+  if (!res.valid) process.exit(1);
+}
+
+function validateAccessibilityCommand(opts) {
+  if (!opts.report) {
+    throw new Error("--report <accessibility.json> is required for validate-accessibility");
+  }
+  const data = JSON.parse(fs.readFileSync(opts.report, "utf8"));
+  const res = validateAccessibilityEvidence(data);
   console.log(JSON.stringify({ report: opts.report, ...res }, null, 2));
   if (!res.valid) process.exit(1);
 }
@@ -715,11 +931,17 @@ if (isMain) {
       emitTraceCommand(opts);
     } else if (opts.command === "validate-report") {
       validateReportCommand(opts);
+    } else if (opts.command === "validate-accessibility") {
+      validateAccessibilityCommand(opts);
     } else if (opts.command === "run") {
-      const { report, reportPath, summaryPath } = await runTraceSuite(opts);
+      const { report, reportPath, accessibilityPath, summaryPath } = await runTraceSuite(opts);
       for (const [id, fx] of Object.entries(report.fixtures)) {
         const runs = Object.entries(fx.runs ?? {})
-          .map(([k, r]) => `${k}:${r.pass ? "PASS" : r.blocked ? "BLOCKED" : "FAIL"}(${r.assertionsPassed ?? 0}/${r.assertionsTotal ?? 0}${r.firstFailure ? ` firstFail=${r.firstFailure.name}` : ""}${r.error ? ` err=${r.error}` : ""})`)
+          .map(([k, r]) => {
+            const status = r.pass ? "PASS" : r.blocked ? "BLOCKED" : r.supportedChecksPass ? "UNSUPPORTED" : "FAIL";
+            const extra = r.unsupportedCount ? `,unsup=${r.unsupportedCount}` : "";
+            return `${k}:${status}(${r.assertionsPassed ?? 0}/${r.assertionsTotal ?? 0}${extra}${r.firstFailure ? ` firstFail=${r.firstFailure.name}` : ""}${r.error ? ` err=${r.error}` : ""})`;
+          })
           .join(" | ");
         const cmps = Object.entries(fx.comparisons ?? {})
           .map(([k, c]) => {
@@ -731,10 +953,13 @@ if (isMain) {
           .join(" | ");
         console.log(`trace/${id}: ${fx.pass ? "PASS" : "FAIL"} | ${runs}${cmps ? ` || ${cmps}` : ""}`);
       }
+      console.log(
+        `release-gate accessibility.json: verdict=${report.accessibilityAndInput.verdict} (ok=${report.accessibilityAndInput.ok}, unsupported=${report.unsupportedCapabilities.length})`,
+      );
       if (report.summary.blockers.length > 0) {
         console.error(`Blockers:\n  - ${report.summary.blockers.join("\n  - ")}`);
       }
-      console.log(`Evidence written to: ${reportPath} (${summaryPath})`);
+      console.log(`Evidence written to: ${reportPath} | ${accessibilityPath} | ${summaryPath}`);
       if (opts.strict && !report.summary.pass) {
         process.exit(1);
       }

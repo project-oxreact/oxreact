@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 
 import {
+  detectA11yRichness,
   evaluateA11yExpectations,
   normalizeA11yTree,
 } from "./src/a11y.mjs";
@@ -24,12 +25,14 @@ import {
   FIXTURE_SPECS,
   expectedVirtualRow,
 } from "./src/fixtures.mjs";
+import { buildAccessibilityEvidence } from "./src/release-evidence.mjs";
 import {
   probeCompactDescriptor,
   runCompactTrace,
 } from "./src/runners.mjs";
 import {
   validateAcceptanceReport,
+  validateAccessibilityEvidence,
   validateCompactDescriptor,
   validateCompactTraceOutput,
   validateTraceStep,
@@ -39,6 +42,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const CLI_PATH = path.join(REPO_ROOT, "scripts/aot/traces.mjs");
+const RELEASE_GATE_PATH = path.join(REPO_ROOT, "scripts/aot/release-gate.mjs");
 
 function makeSolidPng(width, height, rgba) {
   const png = new PNG({ width, height });
@@ -164,7 +168,7 @@ function buildValidSyntheticRun(fixtureId, { screenshotDir = null, engine = "qui
       }
       return null;
     }
-    if (key !== "eval" && key !== "a11y") return null;
+    if (key !== "eval" && key !== "a11y" && key !== "firstPresent") return null;
 
     const result = (() => {
 
@@ -391,9 +395,212 @@ function buildValidSyntheticRun(fixtureId, { screenshotDir = null, engine = "qui
         return [{ role: "Window", name: "System Logs", focused: true, value: "" }];
       }
     }
+    if (fixtureId === "interaction-a11y") {
+      const base = {
+        rootChildCount: 1,
+        mountedAttr: "true",
+        unmountedAttr: null,
+        bannerText: "Standby",
+        pressPressed: "false",
+        disclosureExpanded: "false",
+        disclosureControls: "disclosure-region",
+        disclosureDetails: null,
+        disclosurePresent: false,
+        agreedChecked: false,
+        submitDisabled: true,
+        nameValue: "",
+        nameInvalid: "false",
+        nameSelectionStart: 0,
+        nameSelectionEnd: 0,
+        imeValue: "",
+        imeStatus: "committed:",
+        selectedText: "",
+        revisionText: "Revision 0",
+        activeTestId: null,
+        activeId: null,
+        eventLog: [],
+        viewport: { width: 800, height: 600 },
+        rects: {
+          card: { x: 40, y: 16, width: 720, height: 340 },
+          banner: { x: 590, y: 32, width: 148, height: 32 },
+          disclosure: null,
+        },
+      };
+      if (meta.id === "initial-state") return base;
+      if (meta.id === "initial-a11y") {
+        return {
+          focus: null,
+          nodes: [
+            { id: 1, role: "Heading", name: "Interaction and Accessibility Lab", level: 1 },
+            { id: 2, role: "Button", name: "Pin mode", checked: "False" },
+            { id: 3, role: "Button", name: "Show details", expanded: false },
+            { id: 4, role: "Button", name: "Apply changes", disabled: true },
+            { id: 5, role: "CheckBox", name: "Accept updates", checked: "False" },
+            { id: 6, role: "TextInput", name: "Display name", description: "Enter at least 2 characters", invalid: "False" },
+            { id: 7, role: "TextInput", name: "Composition field" },
+            { id: 8, role: "TextInput", name: "Editable text" },
+          ],
+        };
+      }
+      if (meta.id === "after-pin-state") {
+        return {
+          ...base,
+          pressPressed: "true",
+          activeTestId: "toggle-press",
+          activeId: "toggle-press",
+          revisionText: "Revision 1",
+          eventLog: [
+            "pointerdown:toggle-press",
+            "mousedown:toggle-press",
+            "focus:toggle-press",
+            "pointerup:toggle-press",
+            "mouseup:toggle-press",
+            "click:toggle-press",
+            "layout-effect:1",
+            "effect:1",
+          ],
+        };
+      }
+      if (meta.id === "after-pin-a11y") {
+        return { focus: 2, nodes: [{ id: 2, role: "Button", name: "Pin mode", checked: "True" }] };
+      }
+      if (meta.id === "after-disclosure-open-state") {
+        return {
+          ...base,
+          pressPressed: "true",
+          disclosureExpanded: "true",
+          disclosureDetails: "disclosure-region",
+          disclosurePresent: true,
+          activeTestId: "toggle-disclosure",
+          activeId: "toggle-disclosure",
+          rects: { ...base.rects, disclosure: { x: 56, y: 120, width: 688, height: 48 } },
+        };
+      }
+      if (meta.id === "after-disclosure-open-a11y") {
+        return {
+          focus: 3,
+          nodes: [
+            { id: 3, role: "Button", name: "Show details", expanded: true, controls: [10], details: [10] },
+            { id: 10, role: "Region", authorId: "disclosure-region", name: "Disclosure details" },
+            { id: 11, role: "Button", name: "Close details" },
+          ],
+        };
+      }
+      if (meta.id === "after-escape-state") {
+        return {
+          ...base,
+          pressPressed: "true",
+          disclosureExpanded: "false",
+          disclosurePresent: false,
+          activeTestId: "toggle-disclosure",
+          activeId: "toggle-disclosure",
+          eventLog: ["focus:flip-banner", "keydown:Escape", "close:disclosure"],
+        };
+      }
+      if (meta.id === "after-escape-a11y") {
+        return { focus: 3, nodes: [{ id: 3, role: "Button", name: "Show details", expanded: false }] };
+      }
+      if (meta.id === "first-present-banner") {
+        if (screenshotDir && meta.step.firstPresent?.screenshot) {
+          fs.mkdirSync(path.dirname(meta.step.firstPresent.screenshot), { recursive: true });
+          fs.writeFileSync(meta.step.firstPresent.screenshot, makeSolidPng(40, 40, [22, 163, 74, 255]));
+          screenshots[meta.screenshotName] = meta.step.firstPresent.screenshot;
+        }
+        return {
+          label: "banner-flip",
+          frameIdBefore: 4,
+          frameIdAfter: 5,
+          frameDelta: 1,
+          presentedAtMs: 42.5,
+          latencyMs: 3.1,
+          value: { bannerText: "Presented #1", bannerActive: true, revisionText: "Revision 4" },
+        };
+      }
+      if (meta.id === "after-agree-state") {
+        return { ...base, agreedChecked: true, submitDisabled: false, activeTestId: "agree-checkbox" };
+      }
+      if (meta.id === "after-agree-a11y") {
+        return {
+          focus: 5,
+          nodes: [
+            { id: 5, role: "CheckBox", name: "Accept updates", checked: "True" },
+            { id: 4, role: "Button", name: "Apply changes", disabled: false },
+          ],
+        };
+      }
+      if (meta.id === "after-invalid-name-state") {
+        return { ...base, nameValue: "A", nameInvalid: "true" };
+      }
+      if (meta.id === "after-invalid-name-a11y") {
+        return {
+          focus: null,
+          nodes: [{ id: 6, role: "TextInput", name: "Display name", invalid: "True", description: "Enter at least 2 characters" }],
+        };
+      }
+      if (meta.id === "after-valid-name-state") {
+        return {
+          ...base,
+          nameValue: "Ada",
+          nameInvalid: "false",
+          nameSelectionStart: 2,
+          nameSelectionEnd: 3,
+          activeTestId: "name-input",
+        };
+      }
+      if (meta.id === "after-valid-name-a11y") {
+        return {
+          focus: 6,
+          nodes: [{ id: 6, role: "TextInput", name: "Display name", invalid: "False" }],
+        };
+      }
+      if (meta.id === "during-ime-state") {
+        return {
+          ...base,
+          imeStatus: "composing",
+          eventLog: ["compositionstart:", "compositionupdate:に"],
+        };
+      }
+      if (meta.id === "after-ime-state") {
+        return {
+          ...base,
+          imeValue: "日本",
+          imeStatus: "committed:日本",
+          eventLog: ["compositionstart:", "compositionupdate:に", "compositionend:日本", "input:ime:日本"],
+        };
+      }
+      if (meta.id === "after-selection-state") {
+        return {
+          ...base,
+          selectedText: "beta",
+          activeTestId: "rich-editor",
+          eventLog: ["focus:rich-editor", "selectionchange:beta"],
+        };
+      }
+      if (meta.id === "viewport-resized-state") {
+        return { ...base, viewport: { width: 640, height: 580 } };
+      }
+      if (meta.id === "after-unmount-state") {
+        return {
+          ...base,
+          rootChildCount: 0,
+          mountedAttr: "false",
+          unmountedAttr: "true",
+          bannerText: null,
+          rects: { card: null, banner: null, disclosure: null },
+        };
+      }
+      if (meta.id === "after-unmount-a11y") {
+        return { focus: 0, nodes: [{ id: 0, role: "Window", name: "Interaction and Accessibility Lab" }] };
+      }
+    }
+
     return null;
     })();
-    return key === "a11y" ? formatA11y(result ?? []) : result;
+    if (key === "a11y") {
+      if (result && !Array.isArray(result) && Array.isArray(result.nodes)) return result;
+      return formatA11y(result ?? []);
+    }
+    return result;
   });
 
   return {
@@ -414,15 +621,20 @@ function buildValidSyntheticRun(fixtureId, { screenshotDir = null, engine = "qui
 // 1. Schema validation (positive + negatives)
 // ---------------------------------------------------------------------------
 
-test("all canonical fixture traces conform strictly to desktop/trace.rs step schema", () => {
+test("all canonical fixture traces conform strictly to their transport step schema", () => {
   for (const fixtureId of FIXTURE_IDS) {
-    const annotated = FIXTURE_SPECS[fixtureId].buildSteps({
+    const spec = FIXTURE_SPECS[fixtureId];
+    const annotated = spec.buildSteps({
       screenshotDir: "/tmp/example-shots",
       skipPixels: false,
     });
     const raw = annotated.map((s) => s.step);
-    const res = validateTraceSteps(raw);
+    const res = validateTraceSteps(raw, { allowInteractive: spec.transport === "control" });
     assert.equal(res.valid, true, `${fixtureId} trace invalid: ${res.errors.join("; ")}`);
+    if (spec.transport === "control") {
+      // Batch desktop/trace.rs schema must reject control-only steps like key/ime/firstPresent.
+      assert.equal(validateTraceSteps(raw, { allowInteractive: false }).valid, false);
+    }
   }
 });
 
@@ -566,15 +778,23 @@ test("accessibility normalizer aligns Chromium CDP, V8 a11y.dump, and compact Ac
 // 3. Fixture invariant assertions (positive + comprehensive negatives)
 // ---------------------------------------------------------------------------
 
-test("synthetic valid runs pass all invariants for all three fixtures", () => {
-  for (const fixtureId of FIXTURE_IDS) {
-    const { steps, run } = buildValidSyntheticRun(fixtureId);
-    const res = evaluateFixtureRun(fixtureId, steps, run);
-    assert.equal(
-      res.pass,
-      true,
-      `${fixtureId} synthetic run failed: ${JSON.stringify(res.firstFailure)}`,
-    );
+test("synthetic valid runs pass all invariants for all four fixtures", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-traces-synth-"));
+  try {
+    for (const fixtureId of FIXTURE_IDS) {
+      const { steps, run } = buildValidSyntheticRun(fixtureId, {
+        screenshotDir: path.join(tmp, fixtureId),
+        engine: fixtureId === "interaction-a11y" ? "v8" : "quickjs-ng",
+      });
+      const res = evaluateFixtureRun(fixtureId, steps, run);
+      assert.equal(
+        res.pass,
+        true,
+        `${fixtureId} synthetic run failed: ${JSON.stringify(res.firstFailure)}`,
+      );
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
@@ -952,6 +1172,316 @@ test("CLI emit-trace and validate-report work and reject invalid inputs", () => 
         [CLI_PATH, "run", "--engines", "bogus"],
         { encoding: "utf8", stdio: "pipe", timeout: 15_000 },
       );
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 7. Interactive schema, rich a11y state/relations, IME/selection/first-present
+//    negatives, and real release-gate integration tests
+// ---------------------------------------------------------------------------
+
+test("interactive step schema accepts key/type/ime/drag/firstPresent and rejects malformed values", () => {
+  const validInteractive = [
+    { key: "Tab" },
+    { key: { key: "ArrowLeft", shift: true } },
+    { type: "Ada" },
+    { ime: { kind: "preedit", text: "に" } },
+    { ime: { kind: "commit", text: "日本" } },
+    { ime: { kind: "end", text: "" } },
+    { drag: [[10, 10], [50, 50]] },
+    { firstPresent: { label: "flip", eval: "1" } },
+  ];
+  assert.equal(validateTraceSteps(validInteractive, { allowInteractive: true }).valid, true);
+
+  const invalidInteractive = [
+    { key: "" },
+    { key: { key: "Tab", shift: "yes" } },
+    { type: "" },
+    { ime: { kind: "bogus", text: "x" } },
+    { drag: [[10, 10]] },
+    { firstPresent: 123 },
+    { firstPresent: { eval: "  " } },
+  ];
+  for (const bad of invalidInteractive) {
+    assert.equal(
+      validateTraceStep(bad, 0, { allowInteractive: true }).valid,
+      false,
+      `expected interactive step rejected: ${JSON.stringify(bad)}`,
+    );
+  }
+});
+
+test("rich a11y normalizer aligns state/relations across Chromium CDP & AccessKit and flags basic/unsupported payloads honestly", () => {
+  const cdpTree = {
+    frames: [
+      {
+        nodes: [
+          {
+            ignored: false,
+            nodeId: "n1",
+            role: { value: "button" },
+            name: { value: "Show details" },
+            properties: [
+              { name: "focused", value: { value: true } },
+              { name: "expanded", value: { value: true } },
+              { name: "controls", value: { relatedNodes: [{ idref: "disclosure-region" }] } },
+              { name: "details", value: { relatedNodes: [{ idref: "disclosure-region" }] } },
+            ],
+          },
+          {
+            ignored: false,
+            nodeId: "n2",
+            role: { value: "textbox" },
+            name: { value: "Display name" },
+            description: { value: "Enter at least 2 characters" },
+            properties: [{ name: "invalid", value: { value: "true" } }],
+          },
+        ],
+      },
+    ],
+  };
+  const akTree = {
+    focus: 1,
+    nodes: [
+      { id: 1, role: "Button", name: "Show details", expanded: true, controls: [9], details: [9] },
+      { id: 9, role: "Region", authorId: "disclosure-region", name: "Disclosure details" },
+      { id: 2, role: "TextInput", name: "Display name", description: "Enter at least 2 characters", invalid: "True" },
+    ],
+  };
+  const basicCompact = [
+    { role: "Button", name: "Show details", focused: true, value: null },
+    { role: "TextInput", name: "Display name", focused: false, value: "" },
+  ];
+
+  const expectations = [
+    { role: "button", name: "Show details", focused: true, expanded: true, controls: ["disclosure-region"], details: ["disclosure-region"] },
+    { role: "textbox", name: "Display name", description: "Enter at least 2 characters", invalid: "true" },
+  ];
+
+  assert.equal(detectA11yRichness("chromium", cdpTree), "full");
+  assert.equal(detectA11yRichness("v8", akTree), "full");
+  assert.equal(detectA11yRichness("compact", basicCompact), "basic");
+  assert.equal(detectA11yRichness("compact", { __unsupported: true, hostError: "unsupported" }), "unsupported");
+
+  for (const [eng, raw] of [["chromium", cdpTree], ["v8", akTree]]) {
+    const res = evaluateA11yExpectations(normalizeA11yTree(eng, raw), expectations, eng, { richness: "full" });
+    assert.equal(res.pass, true, `${eng} failed: ${JSON.stringify(res.checks)}`);
+    assert.equal(res.unsupportedCount, 0);
+  }
+
+  // Basic compact payload must NOT false-pass rich state/relations assertions!
+  const basicRes = evaluateA11yExpectations(
+    normalizeA11yTree("compact", basicCompact),
+    expectations,
+    "compact-basic",
+    { richness: "basic" },
+  );
+  assert.equal(basicRes.pass, false);
+  assert.equal(basicRes.unsupportedCount, 2);
+
+  // Unsupported sentinel must report unsupported rather than passing.
+  const unsupRes = evaluateA11yExpectations([], expectations, "compact-unsup", {
+    richness: "unsupported",
+    unsupportedReason: "unsupported compact control method a11y.dump",
+  });
+  assert.equal(unsupRes.pass, false);
+  assert.equal(unsupRes.unsupportedCount, 2);
+});
+
+test("interaction-a11y negative regressions catch event ordering, keyboard/a11y relations, stale first-present, IME, and selection bugs", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-traces-inter-neg-"));
+  try {
+    // 1. Out-of-order React commit/effect events (effect before layout-effect)
+    const orderBug = buildValidSyntheticRun("interaction-a11y", { screenshotDir: path.join(tmp, "b1"), engine: "v8" });
+    const pinIdx = orderBug.steps.findIndex((s) => s.id === "after-pin-state");
+    orderBug.run.results[pinIdx].eventLog = [
+      "pointerdown:toggle-press", "mousedown:toggle-press", "pointerup:toggle-press",
+      "mouseup:toggle-press", "click:toggle-press", "effect:1", "layout-effect:1",
+    ];
+    let evalRes = evaluateFixtureRun("interaction-a11y", orderBug.steps, orderBug.run);
+    assert.equal(evalRes.pass, false);
+    assert.equal(evalRes.firstFailure.name, "interaction.afterPin.eventOrder");
+
+    // 2. Missing aria-details relation in AccessKit tree
+    const relBug = buildValidSyntheticRun("interaction-a11y", { screenshotDir: path.join(tmp, "b2"), engine: "v8" });
+    const openA11yIdx = relBug.steps.findIndex((s) => s.id === "after-disclosure-open-a11y");
+    relBug.run.results[openA11yIdx].nodes[0].details = [];
+    evalRes = evaluateFixtureRun("interaction-a11y", relBug.steps, relBug.run);
+    assert.equal(evalRes.pass, false);
+    assert.equal(evalRes.firstFailure.name, "interaction.disclosureOpen.a11y.button:Show details");
+
+    // 3. Stale first-present observation (non-monotonic frameId + missing green banner pixels)
+    const fpBug = buildValidSyntheticRun("interaction-a11y", { screenshotDir: path.join(tmp, "b3"), engine: "v8" });
+    const fpIdx = fpBug.steps.findIndex((s) => s.id === "first-present-banner");
+    fpBug.run.results[fpIdx].frameIdAfter = fpBug.run.results[fpIdx].frameIdBefore;
+    fs.writeFileSync(fpBug.run.screenshots["interaction-first-present"], makeSolidPng(40, 40, [226, 232, 240, 255]));
+    evalRes = evaluateFixtureRun("interaction-a11y", fpBug.steps, fpBug.run);
+    assert.equal(evalRes.pass, false);
+    assert.equal(evalRes.firstFailure.name, "interaction.firstPresent.frameMonotonic");
+    assert.equal(evalRes.assertions.find((a) => a.name === "interaction.firstPresent.greenPixelsVisible")?.pass, false);
+
+    // 4. Broken IME commit (dropped compositionend / wrong text)
+    const imeBug = buildValidSyntheticRun("interaction-a11y", { screenshotDir: path.join(tmp, "b4"), engine: "v8" });
+    const imeIdx = imeBug.steps.findIndex((s) => s.id === "after-ime-state");
+    imeBug.run.results[imeIdx].imeValue = "に";
+    evalRes = evaluateFixtureRun("interaction-a11y", imeBug.steps, imeBug.run);
+    assert.equal(evalRes.pass, false);
+    assert.equal(evalRes.firstFailure.name, "interaction.ime.committedValue");
+
+    // 5. Broken selectionchange ordering
+    const selBug = buildValidSyntheticRun("interaction-a11y", { screenshotDir: path.join(tmp, "b5"), engine: "v8" });
+    const selIdx = selBug.steps.findIndex((s) => s.id === "after-selection-state");
+    selBug.run.results[selIdx].eventLog = ["focus:rich-editor"];
+    evalRes = evaluateFixtureRun("interaction-a11y", selBug.steps, selBug.run);
+    assert.equal(evalRes.pass, false);
+    assert.equal(evalRes.firstFailure.name, "interaction.selection.eventOrder");
+
+    // 6. Compact losing live window.resize MUST still fail/report unsupported (never weakened),
+    // while V8 reference defers 640x580 resize to its companion run without blocking paired runs.
+    const compactNoResize = buildValidSyntheticRun("interaction-a11y", { screenshotDir: path.join(tmp, "b6"), engine: "quickjs-ng" });
+    compactNoResize.run.capabilities = { liveViewportResize: false };
+    evalRes = evaluateFixtureRun("interaction-a11y", compactNoResize.steps, compactNoResize.run);
+    assert.equal(evalRes.pass, false);
+    assert.equal(evalRes.firstFailure.name, "interaction.viewportResized.dimensions");
+    assert.equal(evalRes.firstFailure.unsupported, true);
+
+    const v8NoResize = buildValidSyntheticRun("interaction-a11y", { screenshotDir: path.join(tmp, "b7"), engine: "v8" });
+    v8NoResize.run.capabilities = { liveViewportResize: false };
+    evalRes = evaluateFixtureRun("interaction-a11y", v8NoResize.steps, v8NoResize.run);
+    assert.equal(evalRes.pass, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("release-gate accessibility.json is fail-closed and integrates directly with scripts/aot/release-gate.mjs", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-traces-gate-"));
+  try {
+    // Build a complete synthetic all-passing 4-fixture suite for compact.
+    const fixtures = {};
+    for (const fixtureId of FIXTURE_IDS) {
+      const { steps, run } = buildValidSyntheticRun(fixtureId, {
+        screenshotDir: path.join(tmp, "shots", fixtureId),
+        engine: fixtureId === "interaction-a11y" ? "v8" : "quickjs-ng",
+      });
+      const ev = evaluateFixtureRun(fixtureId, steps, run);
+      assert.equal(ev.pass, true, `unexpected synthetic fail on ${fixtureId}: ${JSON.stringify(ev.firstFailure)}`);
+      fixtures[fixtureId] = {
+        pass: true,
+        runs: {
+          compact: {
+            ...run,
+            engine: "quickjs-ng",
+            pass: true,
+            assertions: ev.assertions,
+            stageTimings: { totalRunMs: 10, p50StepMs: 1, p95StepMs: 2, maxStepMs: 3, hostStageBreakdownAvailable: false },
+          },
+        },
+        comparisons: {
+          compact_vs_chromium: {
+            pass: true,
+            firstDivergence: null,
+            pixels: Object.keys(run.screenshots).map((name) => ({ name, pass: true, diffRatio: 0.001 })),
+          },
+        },
+      };
+    }
+
+    const commonArgs = {
+      generatedAt: new Date().toISOString(),
+      variant: "C",
+      environment: { platformId: "linux-x64", gitRevision: "8e838ce", chromium: { version: "159.0" } },
+      binaries: { compact: { path: "/tmp/oxreact-compact", sha256: "a".repeat(64), bytes: 1000 } },
+      viewport: { width: 800, height: 600, dpr: 1 },
+      pixelTolerance: { maxChannelDelta: 8, maxDiffRatio: 0.005 },
+      pixelChecks: "enabled",
+      noReference: false,
+      enginesRequested: ["chromium", "compact"],
+    };
+
+    const passingDoc = buildAccessibilityEvidence({ ...commonArgs, fixtures });
+    assert.equal(passingDoc.ok, true);
+    assert.equal(passingDoc.verdict, "pass");
+    assert.equal(passingDoc.status, "passing");
+    assert.equal(validateAccessibilityEvidence(passingDoc).valid, true);
+
+    const passPath = path.join(tmp, "accessibility-pass.json");
+    fs.writeFileSync(passPath, JSON.stringify(passingDoc, null, 2));
+    execFileSync(process.execPath, [CLI_PATH, "validate-accessibility", "--report", passPath], {
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+
+    // Minimal matrix file so release-gate.mjs proceeds into its --accessibility evaluator.
+    const stubMatrix = path.join(tmp, "matrix-stub.json");
+    fs.writeFileSync(stubMatrix, JSON.stringify({ schema: "stub" }));
+
+    // Real release-gate.mjs invocation must record passing accessibility evidence
+    // (zero failures, explicit pass detail from accessibility-pass.json).
+    const gatePassRaw = execFileSync(
+      process.execPath,
+      [RELEASE_GATE_PATH, "--matrix", stubMatrix, "--accessibility", passPath, "--mode", "report", "--json"],
+      { encoding: "utf8", timeout: 20_000 },
+    );
+    const gatePass = JSON.parse(gatePassRaw);
+    const a11yCritPass = gatePass.criteria.find((c) => c.id === "accessibility-and-input");
+    assert.equal(
+      a11yCritPass?.failures?.some((f) => f.includes("accessibility")),
+      false,
+      `unexpected accessibility failure: ${JSON.stringify(a11yCritPass?.failures)}`,
+    );
+    assert.ok(
+      a11yCritPass?.details?.some((d) => d.includes("accessibility/input evidence passed from")),
+      `expected release-gate pass detail, got ${JSON.stringify(a11yCritPass)}`,
+    );
+
+    // Now simulate unsupported a11y.dump on compact -> MUST yield verdict="blocked", ok=false,
+    // and release-gate.mjs MUST record a failure on accessibility-and-input!
+    const blockedFixtures = structuredClone(fixtures);
+    blockedFixtures["interaction-a11y"].runs.compact.assertions =
+      blockedFixtures["interaction-a11y"].runs.compact.assertions.map((a) =>
+        a.name.includes(".a11y.")
+          ? { ...a, pass: false, unsupported: true, detail: "host lacks a11y.dump RPC" }
+          : a,
+      );
+    blockedFixtures["interaction-a11y"].runs.compact.unsupportedCapabilities = [
+      { rpc: "a11y.dump", stepIndex: 1, stepId: "initial-a11y", hostError: "unsupported compact control method a11y.dump" },
+    ];
+    const blockedDoc = buildAccessibilityEvidence({ ...commonArgs, fixtures: blockedFixtures });
+    assert.equal(blockedDoc.ok, false);
+    assert.equal(blockedDoc.verdict, "blocked");
+    assert.equal(blockedDoc.categories.stateAndRelations.status, "blocked");
+    assert.equal(validateAccessibilityEvidence(blockedDoc).valid, true);
+
+    const blockedPath = path.join(tmp, "accessibility-blocked.json");
+    fs.writeFileSync(blockedPath, JSON.stringify(blockedDoc, null, 2));
+    const gateBlockedRaw = execFileSync(
+      process.execPath,
+      [RELEASE_GATE_PATH, "--matrix", stubMatrix, "--accessibility", blockedPath, "--mode", "report", "--json"],
+      { encoding: "utf8", timeout: 20_000 },
+    );
+    const gateBlocked = JSON.parse(gateBlockedRaw);
+    const a11yCritBlocked = gateBlocked.criteria.find((c) => c.id === "accessibility-and-input");
+    assert.equal(a11yCritBlocked?.status, "fail");
+    assert.ok(
+      a11yCritBlocked?.failures?.some((f) => f.includes("did not pass")),
+      `expected release-gate rejection, got ${JSON.stringify(a11yCritBlocked)}`,
+    );
+
+    // Tampered accessibility.json claiming ok=true while a category is blocked must fail validator!
+    const tampered = { ...blockedDoc, ok: true, verdict: "pass", status: "passing" };
+    assert.equal(validateAccessibilityEvidence(tampered).valid, false);
+    const tamperedPath = path.join(tmp, "accessibility-tampered.json");
+    fs.writeFileSync(tamperedPath, JSON.stringify(tampered, null, 2));
+    assert.throws(() => {
+      execFileSync(process.execPath, [CLI_PATH, "validate-accessibility", "--report", tamperedPath], {
+        encoding: "utf8",
+        stdio: "pipe",
+        timeout: 15_000,
+      });
     });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

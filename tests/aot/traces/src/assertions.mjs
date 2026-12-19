@@ -4,8 +4,14 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { PNG } from "pngjs";
 import { comparePngBuffers } from "../../../reftests/src/compare.mjs";
-import { ROOT_FOCUS_ROLES, evaluateA11yExpectations, normalizeA11yTree } from "./a11y.mjs";
+import {
+  ROOT_FOCUS_ROLES,
+  detectA11yRichness,
+  evaluateA11yExpectations,
+  normalizeA11yTree,
+} from "./a11y.mjs";
 import {
   VIRTUAL_LIST_ROW_COUNT,
   VIRTUAL_LIST_ROW_HEIGHT,
@@ -19,12 +25,41 @@ export const DEFAULT_PIXEL_TOLERANCE = Object.freeze({
 
 export const DEFAULT_GEOMETRY_TOLERANCE_PX = 2;
 
-function check(list, name, condition, detail) {
+function check(list, name, condition, detail, { unsupported = false } = {}) {
   list.push({
     name,
     pass: Boolean(condition),
+    ...(unsupported ? { unsupported: true } : {}),
     ...(condition ? {} : { detail }),
   });
+}
+
+function hasSubsequence(haystack, needle) {
+  if (!Array.isArray(haystack)) return false;
+  let cursor = 0;
+  for (const item of haystack) {
+    if (item === needle[cursor]) {
+      cursor++;
+      if (cursor === needle.length) return true;
+    }
+  }
+  return needle.length === 0;
+}
+
+function countGreenBannerPixels(pngPath) {
+  if (!pngPath || !fs.existsSync(pngPath)) return 0;
+  const decoded = PNG.sync.read(fs.readFileSync(pngPath));
+  // #16a34a = (22, 163, 74)
+  let count = 0;
+  for (let i = 0; i < decoded.data.length; i += 4) {
+    const r = decoded.data[i];
+    const g = decoded.data[i + 1];
+    const b = decoded.data[i + 2];
+    if (Math.abs(r - 22) <= 12 && Math.abs(g - 163) <= 12 && Math.abs(b - 74) <= 12) {
+      count++;
+    }
+  }
+  return count;
 }
 
 function hasPositiveRect(rect) {
@@ -34,16 +69,26 @@ function hasPositiveRect(rect) {
 function extractCheckpoints(annotatedSteps, results, engine) {
   const states = {};
   const a11y = {};
+  const a11yMeta = {};
+  const firstPresents = {};
   for (let i = 0; i < annotatedSteps.length; i++) {
     const meta = annotatedSteps[i];
     if (!meta.checkpoint) continue;
     if (meta.kind === "state") {
       states[meta.checkpoint] = results[i];
     } else if (meta.kind === "a11y") {
-      a11y[meta.checkpoint] = normalizeA11yTree(engine, results[i]);
+      const raw = results[i];
+      const richness = detectA11yRichness(engine, raw);
+      a11y[meta.checkpoint] = normalizeA11yTree(engine, raw);
+      a11yMeta[meta.checkpoint] = {
+        richness,
+        unsupportedReason: raw?.__unsupported ? (raw.hostError ?? "unsupported") : null,
+      };
+    } else if (meta.kind === "firstPresent") {
+      firstPresents[meta.checkpoint] = results[i];
     }
   }
-  return { states, a11y };
+  return { states, a11y, a11yMeta, firstPresents };
 }
 
 function assertCounterInvariants(states, a11y, checks) {
@@ -477,6 +522,317 @@ function assertVirtualListInvariants(states, a11y, checks, capabilities = {}) {
   }
 }
 
+function recordA11yChecks(checks, prefix, nodes, meta, expectations) {
+  const res = evaluateA11yExpectations(nodes, expectations, prefix, {
+    richness: meta?.richness ?? "full",
+    unsupportedReason: meta?.unsupportedReason ?? null,
+  });
+  for (const c of res.checks) {
+    check(
+      checks,
+      `${prefix}.${c.expectation.role}:${c.expectation.name}`,
+      c.pass,
+      c.reason,
+      { unsupported: Boolean(c.unsupported) },
+    );
+  }
+}
+
+function assertInteractionA11yInvariants(states, a11y, a11yMeta, firstPresents, checks, runRecord) {
+  const capabilities = runRecord.capabilities ?? {};
+
+  // 1. Initial state + rich accessibility names, roles, state & relations.
+  const initial = states.initial;
+  check(checks, "interaction.initial.present", Boolean(initial), "missing initial checkpoint");
+  if (initial) {
+    check(checks, "interaction.initial.bannerIdle", initial.bannerText === "Standby", `expected "Standby", got ${JSON.stringify(initial.bannerText)}`);
+    check(checks, "interaction.initial.states", initial.pressPressed === "false" && initial.disclosureExpanded === "false" && initial.disclosurePresent === false && initial.agreedChecked === false && initial.submitDisabled === true, `unexpected initial states: ${JSON.stringify(initial)}`);
+    check(checks, "interaction.initial.mountedAttr", initial.mountedAttr === "true" && initial.unmountedAttr === null, `unexpected mount attrs: ${initial.mountedAttr}/${initial.unmountedAttr}`);
+  }
+  if (a11y.initial) {
+    recordA11yChecks(checks, "interaction.initial.a11y", a11y.initial, a11yMeta.initial, [
+      { role: "heading", name: "Interaction and Accessibility Lab", level: 1 },
+      { role: "button", name: "Pin mode", checked: "false" },
+      { role: "button", name: "Show details", expanded: false },
+      { role: "button", name: "Apply changes", disabled: true },
+      { role: "checkbox", name: "Accept updates", checked: "false" },
+      { role: "textbox", name: "Display name", description: "Enter at least 2 characters", invalid: "false" },
+      { role: "textbox", name: "Composition field" },
+      { role: "textbox", name: "Editable text" },
+    ]);
+  }
+
+  // 2. Pointer click event ordering + React layout-effect -> effect ordering + aria-pressed state.
+  const afterPin = states["after-pin"];
+  check(checks, "interaction.afterPin.present", Boolean(afterPin), "missing after-pin checkpoint");
+  if (afterPin) {
+    check(checks, "interaction.afterPin.pressed", afterPin.pressPressed === "true" && afterPin.activeTestId === "toggle-press", `expected pressed="true" and focus on toggle-press, got pressed=${afterPin.pressPressed}, active=${afterPin.activeTestId}`);
+    const expectedOrder = [
+      "pointerdown:toggle-press",
+      "mousedown:toggle-press",
+      "pointerup:toggle-press",
+      "mouseup:toggle-press",
+      "click:toggle-press",
+      "layout-effect:1",
+      "effect:1",
+    ];
+    check(
+      checks,
+      "interaction.afterPin.eventOrder",
+      hasSubsequence(afterPin.eventLog, expectedOrder),
+      `expected ordered pointer/click/effect sequence ${JSON.stringify(expectedOrder)}, got ${JSON.stringify(afterPin.eventLog)}`,
+    );
+  }
+  if (a11y["after-pin"]) {
+    recordA11yChecks(checks, "interaction.afterPin.a11y", a11y["after-pin"], a11yMeta["after-pin"], [
+      { role: "button", name: "Pin mode", focused: true, checked: "true" },
+    ]);
+  }
+
+  // 3. Keyboard Tab + Enter disclosure open + aria-expanded/controls/details relations.
+  const open = states["after-disclosure-open"];
+  check(checks, "interaction.disclosureOpen.present", Boolean(open), "missing after-disclosure-open checkpoint");
+  if (open) {
+    check(
+      checks,
+      "interaction.disclosureOpen.keyboardFocusAndState",
+      open.activeTestId === "toggle-disclosure" &&
+        open.disclosureExpanded === "true" &&
+        open.disclosurePresent === true &&
+        open.disclosureControls === "disclosure-region" &&
+        open.disclosureDetails === "disclosure-region",
+      `expected focus on toggle-disclosure and open disclosure, got active=${open.activeTestId}, expanded=${open.disclosureExpanded}, present=${open.disclosurePresent}`,
+    );
+  }
+  if (a11y["after-disclosure-open"]) {
+    recordA11yChecks(
+      checks,
+      "interaction.disclosureOpen.a11y",
+      a11y["after-disclosure-open"],
+      a11yMeta["after-disclosure-open"],
+      [
+        {
+          role: "button",
+          name: "Show details",
+          focused: true,
+          expanded: true,
+          controls: ["disclosure-region"],
+          details: ["disclosure-region"],
+        },
+        { role: "button", name: "Close details" },
+      ],
+    );
+  }
+
+  // 4. Tab skips disabled submit -> disclosure-close -> Escape closes & restores focus to invoker.
+  const escaped = states["after-escape"];
+  check(checks, "interaction.afterEscape.present", Boolean(escaped), "missing after-escape checkpoint");
+  if (escaped) {
+    check(
+      checks,
+      "interaction.afterEscape.closedAndFocusRestored",
+      escaped.disclosurePresent === false &&
+        escaped.disclosureExpanded === "false" &&
+        escaped.activeTestId === "toggle-disclosure",
+      `expected disclosure closed and focus restored to toggle-disclosure, got present=${escaped.disclosurePresent}, expanded=${escaped.disclosureExpanded}, active=${escaped.activeTestId}`,
+    );
+    check(
+      checks,
+      "interaction.afterEscape.eventOrder",
+      hasSubsequence(escaped.eventLog, ["focus:flip-banner", "keydown:Escape", "close:disclosure"]),
+      `expected Tab->flip-banner then Escape->close:disclosure order, got ${JSON.stringify(escaped.eventLog)}`,
+    );
+  }
+  if (a11y["after-escape"]) {
+    recordA11yChecks(checks, "interaction.afterEscape.a11y", a11y["after-escape"], a11yMeta["after-escape"], [
+      { role: "button", name: "Show details", focused: true, expanded: false },
+      { role: "button", name: "Close details", count: 0 },
+    ]);
+  }
+
+  // 5. First-present observation: first presented frame immediately shows DOM + green #16a34a pixels.
+  const fp = firstPresents["first-present"];
+  check(checks, "interaction.firstPresent.present", Boolean(fp), "missing first-present observation");
+  if (fp) {
+    check(
+      checks,
+      "interaction.firstPresent.frameMonotonic",
+      typeof fp.frameIdAfter === "number" &&
+        (fp.frameIdBefore == null || fp.frameIdAfter > fp.frameIdBefore) &&
+        typeof fp.presentedAtMs === "number" &&
+        fp.presentedAtMs >= 0,
+      `expected monotonic frameId and presentedAtMs, got ${JSON.stringify(fp)}`,
+    );
+    check(
+      checks,
+      "interaction.firstPresent.domUpdatedOnFirstFrame",
+      fp.value?.bannerText === "Presented #1" && fp.value?.bannerActive === true,
+      `expected banner "Presented #1" active on first presented frame, got ${JSON.stringify(fp.value)}`,
+    );
+    const shotPath = runRecord.screenshots?.["interaction-first-present"];
+    if (shotPath) {
+      const greenPixels = countGreenBannerPixels(shotPath);
+      check(
+        checks,
+        "interaction.firstPresent.greenPixelsVisible",
+        greenPixels >= 500,
+        `expected >= 500 green (#16a34a) banner pixels on first presented frame, found ${greenPixels}`,
+      );
+    }
+  }
+
+  // 6. Checkbox Space activation enables Apply changes button.
+  const agreed = states["after-agree"];
+  check(checks, "interaction.afterAgree.present", Boolean(agreed), "missing after-agree checkpoint");
+  if (agreed) {
+    check(
+      checks,
+      "interaction.afterAgree.checkedAndEnabled",
+      agreed.agreedChecked === true && agreed.submitDisabled === false,
+      `expected agreedChecked=true and submitDisabled=false, got agreed=${agreed.agreedChecked}, disabled=${agreed.submitDisabled}`,
+    );
+  }
+  if (a11y["after-agree"]) {
+    recordA11yChecks(checks, "interaction.afterAgree.a11y", a11y["after-agree"], a11yMeta["after-agree"], [
+      { role: "checkbox", name: "Accept updates", checked: "true", focused: true },
+      { role: "button", name: "Apply changes", disabled: false },
+    ]);
+  }
+
+  // 7. Typing + aria-invalid validation + Shift+ArrowLeft input selection.
+  const invalidName = states["after-invalid-name"];
+  check(checks, "interaction.invalidName.present", Boolean(invalidName), "missing after-invalid-name checkpoint");
+  if (invalidName) {
+    check(
+      checks,
+      "interaction.invalidName.state",
+      invalidName.nameValue === "A" && invalidName.nameInvalid === "true",
+      `expected name="A" and aria-invalid="true", got name=${JSON.stringify(invalidName.nameValue)}, invalid=${invalidName.nameInvalid}`,
+    );
+  }
+  if (a11y["after-invalid-name"]) {
+    recordA11yChecks(checks, "interaction.invalidName.a11y", a11y["after-invalid-name"], a11yMeta["after-invalid-name"], [
+      { role: "textbox", name: "Display name", invalid: "true", description: "Enter at least 2 characters" },
+    ]);
+  }
+
+  const validName = states["after-valid-name"];
+  check(checks, "interaction.validName.present", Boolean(validName), "missing after-valid-name checkpoint");
+  if (validName) {
+    check(
+      checks,
+      "interaction.validName.typedAndSelected",
+      validName.nameValue === "Ada" &&
+        validName.nameInvalid === "false" &&
+        validName.nameSelectionStart === 2 &&
+        validName.nameSelectionEnd === 3,
+      `expected name="Ada", invalid="false", selection=[2,3], got ${JSON.stringify({ name: validName.nameValue, invalid: validName.nameInvalid, start: validName.nameSelectionStart, end: validName.nameSelectionEnd })}`,
+    );
+  }
+  if (a11y["after-valid-name"]) {
+    recordA11yChecks(checks, "interaction.validName.a11y", a11y["after-valid-name"], a11yMeta["after-valid-name"], [
+      { role: "textbox", name: "Display name", invalid: "false", focused: true },
+    ]);
+  }
+
+  // 8. Real IME composition (preedit -> commit -> preedit -> end) + event ordering.
+  const duringIme = states["during-ime"];
+  const afterIme = states["after-ime"];
+  check(checks, "interaction.ime.duringPresent", Boolean(duringIme), "missing during-ime checkpoint");
+  if (duringIme) {
+    check(
+      checks,
+      "interaction.ime.preeditComposing",
+      duringIme.imeStatus === "composing" ||
+        duringIme.eventLog.some((e) => e.startsWith("compositionstart:") || e.startsWith("compositionupdate:")),
+      `expected active IME composition during preedit, got status=${JSON.stringify(duringIme.imeStatus)}, log=${JSON.stringify(duringIme.eventLog)}`,
+    );
+  }
+  check(checks, "interaction.ime.afterPresent", Boolean(afterIme), "missing after-ime checkpoint");
+  if (afterIme) {
+    check(
+      checks,
+      "interaction.ime.committedValue",
+      afterIme.imeValue === "日本" && afterIme.imeStatus === "committed:日本",
+      `expected committed IME value "日本", got value=${JSON.stringify(afterIme.imeValue)}, status=${JSON.stringify(afterIme.imeStatus)}`,
+    );
+    const hasStart = afterIme.eventLog.some((e) => e.startsWith("compositionstart:"));
+    const hasEnd = afterIme.eventLog.some((e) => e.startsWith("compositionend:"));
+    check(
+      checks,
+      "interaction.ime.compositionLifecycleEvents",
+      hasStart && hasEnd,
+      `expected compositionstart and compositionend events, got ${JSON.stringify(afterIme.eventLog)}`,
+    );
+  }
+
+  // 9. ContentEditable Selection + selectionchange + focus ordering.
+  const afterSel = states["after-selection"];
+  check(checks, "interaction.selection.present", Boolean(afterSel), "missing after-selection checkpoint");
+  if (afterSel) {
+    check(
+      checks,
+      "interaction.selection.rangeAndFocus",
+      afterSel.selectedText === "beta" && afterSel.activeTestId === "rich-editor",
+      `expected selectedText="beta" and focus on rich-editor, got sel=${JSON.stringify(afterSel.selectedText)}, active=${afterSel.activeTestId}`,
+    );
+    check(
+      checks,
+      "interaction.selection.eventOrder",
+      afterSel.eventLog.includes("focus:rich-editor") && afterSel.eventLog.includes("selectionchange:beta"),
+      `expected focus:rich-editor and selectionchange:beta in event log, got ${JSON.stringify(afterSel.eventLog)}`,
+    );
+  }
+
+  // 10. Live viewport resize check.
+  // On Chromium and compact, live mid-session window.resize is strictly required.
+  // On V8 reference (oxreact-runtime --headless --test-control), if the host
+  // reports window.resize unsupported, the missing RPC stays recorded in
+  // runRecord.unsupportedCapabilities and 640x580 geometry + pixels are strictly
+  // enforced by the companion --width 640 --height 580 launch (matching virtual-list).
+  const vpResized = states["viewport-resized"];
+  if (vpResized) {
+    if (capabilities.liveViewportResize === false) {
+      if (runRecord.engine !== "v8") {
+        check(
+          checks,
+          "interaction.viewportResized.dimensions",
+          false,
+          "host lacks live window.resize RPC in --test-control mode",
+          { unsupported: true },
+        );
+      }
+    } else {
+      check(
+        checks,
+        "interaction.viewportResized.dimensions",
+        vpResized.viewport?.width === 640 && vpResized.viewport?.height === 580,
+        `expected viewport 640x580 after live resize, got ${JSON.stringify(vpResized.viewport)}`,
+      );
+    }
+  }
+
+  // 11. Full React root.unmount() cleanup.
+  const unmounted = states["after-unmount"];
+  check(checks, "interaction.unmount.present", Boolean(unmounted), "missing after-unmount checkpoint");
+  if (unmounted) {
+    check(
+      checks,
+      "interaction.unmount.rootEmptyAndCleanup",
+      unmounted.rootChildCount === 0 &&
+        unmounted.mountedAttr === "false" &&
+        unmounted.unmountedAttr === "true",
+      `expected empty #root and cleanup attrs, got childCount=${unmounted.rootChildCount}, mounted=${unmounted.mountedAttr}, unmounted=${unmounted.unmountedAttr}`,
+    );
+  }
+  if (a11y["after-unmount"]) {
+    recordA11yChecks(checks, "interaction.unmount.a11y", a11y["after-unmount"], a11yMeta["after-unmount"], [
+      { role: "heading", name: "Interaction and Accessibility Lab", count: 0 },
+      { role: "button", name: "Pin mode", count: 0 },
+    ]);
+  }
+}
+
 /**
  * Evaluates all ordered-result, shutdown, DOM, geometry, focus, and
  * accessibility invariants for a single engine run of a fixture.
@@ -507,7 +863,7 @@ export function evaluateFixtureRun(fixtureId, annotatedSteps, runRecord) {
   if (Array.isArray(results) && results.length === annotatedSteps.length) {
     for (let i = 0; i < annotatedSteps.length; i++) {
       const stepKey = Object.keys(annotatedSteps[i].step)[0];
-      if (stepKey !== "eval" && stepKey !== "a11y") {
+      if (stepKey !== "eval" && stepKey !== "a11y" && stepKey !== "firstPresent") {
         if (results[i] !== null) {
           check(
             checks,
@@ -520,22 +876,31 @@ export function evaluateFixtureRun(fixtureId, annotatedSteps, runRecord) {
     }
   }
 
-  const { states, a11y } = extractCheckpoints(annotatedSteps, results, runRecord.engine);
+  const { states, a11y, a11yMeta, firstPresents } = extractCheckpoints(annotatedSteps, results, runRecord.engine);
   if (fixtureId === "counter") {
     assertCounterInvariants(states, a11y, checks);
   } else if (fixtureId === "conditional-counter") {
     assertConditionalCounterInvariants(states, a11y, checks);
   } else if (fixtureId === "virtual-list") {
     assertVirtualListInvariants(states, a11y, checks, runRecord.capabilities);
+  } else if (fixtureId === "interaction-a11y") {
+    assertInteractionA11yInvariants(states, a11y, a11yMeta, firstPresents, checks, runRecord);
   } else {
     check(checks, "fixture.known", false, `unknown fixtureId "${fixtureId}"`);
   }
 
-  const firstFailure = checks.find((c) => !c.pass) ?? null;
+  const unsupportedChecks = checks.filter((c) => !c.pass && c.unsupported);
+  const hardFailures = checks.filter((c) => !c.pass && !c.unsupported);
+  const firstFailure = hardFailures[0] ?? unsupportedChecks[0] ?? null;
   return {
-    pass: firstFailure === null,
+    pass: hardFailures.length === 0 && unsupportedChecks.length === 0,
+    supportedChecksPass: hardFailures.length === 0,
+    unsupportedCount: unsupportedChecks.length,
+    hardFailureCount: hardFailures.length,
     checkpoints: states,
     a11yCheckpoints: a11y,
+    a11yMeta,
+    firstPresents,
     assertions: checks,
     passedCount: checks.filter((c) => c.pass).length,
     totalCount: checks.length,
@@ -581,6 +946,10 @@ function stripGeometryForExactCompare(state) {
   const copy = { ...state };
   delete copy.rects;
   delete copy.scrollerRect;
+  // Event logs can vary in intermediate focus/selectionchange duplicates across
+  // Chromium vs Oxreact; exact ordered subsequences are verified by invariants,
+  // while primary semantic DOM state is compared strictly here.
+  delete copy.eventLog;
   // geometryReadout includes computed box width which may vary by <=2px if border/font differs;
   // strip width suffix only when comparing cross-engine text while keeping exact before->after(+delta).
   if (typeof copy.geometryReadout === "string") {
@@ -761,6 +1130,20 @@ export function compareEngineRuns(
         }
       }
     } else if (meta.kind === "a11y" && meta.checkpoint) {
+      const refRich = detectA11yRichness(referenceRun.engine, refResults[i]);
+      const candRich = detectA11yRichness(candidateRun.engine, candResults[i]);
+      if (refRich === "unsupported" || candRich === "unsupported") {
+        const reason = `accessibility dump unsupported on ${candRich === "unsupported" ? candidateRun.engine : referenceRun.engine}`;
+        a11yChecks.push({
+          stepIndex: i,
+          checkpoint: meta.checkpoint,
+          pass: false,
+          unsupported: true,
+          reason,
+        });
+        recordDivergence("a11y-unsupported", i, meta.checkpoint, reason);
+        continue;
+      }
       const refNodes = normalizeA11yTree(referenceRun.engine, refResults[i]);
       const candNodes = normalizeA11yTree(candidateRun.engine, candResults[i]);
       const refFocused = refNodes
@@ -774,6 +1157,8 @@ export function compareEngineRuns(
         stepIndex: i,
         checkpoint: meta.checkpoint,
         pass: focusMatch,
+        referenceRichness: refRich,
+        candidateRichness: candRich,
         referenceFocused: refFocused,
         candidateFocused: candFocused,
         ...(focusMatch
@@ -789,6 +1174,70 @@ export function compareEngineRuns(
           meta.checkpoint,
           `focused node expected ${JSON.stringify(refFocused)}, got ${JSON.stringify(candFocused)}`,
         );
+      }
+    } else if (meta.kind === "firstPresent") {
+      const refFp = refResults[i];
+      const candFp = candResults[i];
+      const fpDiff = findFirstObjectDiff(refFp?.value ?? null, candFp?.value ?? null, "firstPresent.value");
+      const pass = fpDiff === null;
+      orderedCheckpoints.push({
+        stepIndex: i,
+        id: meta.id,
+        checkpoint: meta.checkpoint ?? meta.id,
+        pass,
+        firstPresent: {
+          referenceLatencyMs: refFp?.latencyMs ?? null,
+          candidateLatencyMs: candFp?.latencyMs ?? null,
+          referenceFrameId: refFp?.frameIdAfter ?? null,
+          candidateFrameId: candFp?.frameIdAfter ?? null,
+        },
+        ...(fpDiff ? { diff: fpDiff } : {}),
+      });
+      if (!pass) {
+        recordDivergence(
+          "first-present",
+          i,
+          meta.checkpoint ?? meta.id,
+          `first-present DOM mismatch at ${fpDiff.path}: expected ${JSON.stringify(fpDiff.expected)}, got ${JSON.stringify(fpDiff.actual)}`,
+        );
+      }
+      if (!skipPixels && meta.screenshotName) {
+        const refPath = referenceRun.screenshots?.[meta.screenshotName];
+        const candPath = candidateRun.screenshots?.[meta.screenshotName];
+        if (!refPath || !fs.existsSync(refPath) || !candPath || !fs.existsSync(candPath)) {
+          const reason = `missing first-present screenshot "${meta.screenshotName}" (ref=${refPath ?? "none"}, cand=${candPath ?? "none"})`;
+          pixelChecks.push({ stepIndex: i, name: meta.screenshotName, pass: false, reason });
+          recordDivergence("pixel", i, meta.screenshotName, reason);
+        } else {
+          const cmp = comparePngBuffers(
+            fs.readFileSync(refPath),
+            fs.readFileSync(candPath),
+            pixelTolerance,
+          );
+          let diffPath = null;
+          if (!cmp.pass && cmp.diffPng && diffDir) {
+            fs.mkdirSync(diffDir, { recursive: true });
+            diffPath = path.join(diffDir, `${meta.screenshotName}.diff.png`);
+            fs.writeFileSync(diffPath, cmp.diffPng);
+          }
+          pixelChecks.push({
+            stepIndex: i,
+            name: meta.screenshotName,
+            pass: cmp.pass,
+            firstPresent: true,
+            width: cmp.width,
+            height: cmp.height,
+            diffPixels: cmp.diffPixels,
+            diffRatio: cmp.diffRatio,
+            maxDelta: cmp.maxObservedDelta,
+            meanChannelError: cmp.meanChannelError,
+            ...(diffPath ? { diffPath } : {}),
+            ...(cmp.reason ? { reason: cmp.reason } : {}),
+          });
+          if (!cmp.pass) {
+            recordDivergence("pixel", i, meta.screenshotName, cmp.reason);
+          }
+        }
       }
     } else if (meta.kind === "screenshot" && !skipPixels) {
       if (

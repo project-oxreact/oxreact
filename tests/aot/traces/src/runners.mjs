@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Fixture build/pack pipeline and cross-engine trace runners for:
-//   - Pinned Chromium (via ChromiumDriver + scripts/chromium-path.mjs)
-//   - V8 Reference (via oxreact-runtime --headless --test-control / OxreactDriver)
-//   - Compact Runtime (via configurable oxreact-compact --headless --trace)
+//   - Pinned Chromium (Playwright + CDP IME + full AXTree + first-present)
+//   - V8 Reference (oxreact-runtime --headless --test-control)
+//   - Compact Runtime (oxreact-compact --headless --trace AND --test-control)
 
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -26,6 +26,30 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, "../../../..");
 
 const EXE_SUFFIX = process.platform === "win32" ? ".exe" : "";
+
+function roundMs(ms) {
+  return Math.round(ms * 100) / 100;
+}
+
+function summarizeStepTimings(stepTimings, meta = {}) {
+  const walls = stepTimings.map((s) => s.wallMs).filter((n) => typeof n === "number").sort((a, b) => a - b);
+  const pick = (q) => (walls.length === 0 ? 0 : walls[Math.min(walls.length - 1, Math.floor(walls.length * q))]);
+  return {
+    launchMs: meta.launchMs ?? null,
+    mountMs: meta.mountMs ?? null,
+    firstPresentMs: meta.firstPresentMs ?? null,
+    shutdownMs: meta.shutdownMs ?? null,
+    totalRunMs: meta.totalRunMs ?? null,
+    stepCount: stepTimings.length,
+    p50StepMs: roundMs(pick(0.5)),
+    p95StepMs: roundMs(pick(0.95)),
+    maxStepMs: walls.length === 0 ? 0 : roundMs(walls[walls.length - 1]),
+    hostStageBreakdownAvailable: false,
+    hostStageBreakdownNote:
+      "Headless control/trace RPCs report wall-clock step timings and frame.nextPresented timestamps; internal layout/paint/GPU-upload stage counters are not emitted by headless RPCs.",
+    steps: stepTimings,
+  };
+}
 
 export function sha256File(filePath) {
   const hash = crypto.createHash("sha256");
@@ -93,6 +117,11 @@ export function defaultCompactBin() {
   return null;
 }
 
+export function hostPlatformId() {
+  const osName = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform;
+  return `${osName}-${process.arch}`;
+}
+
 export function collectEnvironment() {
   let gitRevision = null;
   try {
@@ -119,6 +148,7 @@ export function collectEnvironment() {
     gitRevision,
     nodeVersion: process.version,
     platform: process.platform,
+    platformId: hostPlatformId(),
     arch: process.arch,
     cpus: os.cpus().length,
     chromium: chromiumInfo,
@@ -167,7 +197,7 @@ export function runProcessWithTimeout(binaryPath, args, { cwd = REPO_ROOT, env =
         timedOut,
         stdout,
         stderr,
-        durationMs: Math.round((performance.now() - startedAt) * 10) / 10,
+        durationMs: roundMs(performance.now() - startedAt),
       });
     });
   });
@@ -252,7 +282,7 @@ export function buildAndPackFixture(
       maxBuffer: 16 * 1024 * 1024,
     },
   );
-  const viteBuildMs = Math.round((performance.now() - buildStart) * 10) / 10;
+  const viteBuildMs = roundMs(performance.now() - buildStart);
 
   if (!fs.existsSync(path.join(distDir, "index.html"))) {
     throw new Error(`Vite build did not produce ${path.join(distDir, "index.html")}`);
@@ -269,7 +299,7 @@ export function buildAndPackFixture(
       maxBuffer: 16 * 1024 * 1024,
     },
   );
-  const packMs = Math.round((performance.now() - packStart) * 10) / 10;
+  const packMs = roundMs(performance.now() - packStart);
 
   const packInfo = inspectPackFile(packPath, { oxreactBin: oxreactInfo.path, timeoutMs });
   return {
@@ -337,7 +367,7 @@ export function buildCompactBytecodeArtifact(
       maxBuffer: 16 * 1024 * 1024,
     },
   );
-  const bytecodeBuildMs = Math.round((performance.now() - startedAt) * 10) / 10;
+  const bytecodeBuildMs = roundMs(performance.now() - startedAt);
 
   const packInfo = inspectPackFile(outBinary, { oxreactBin: oxreactInfo.path, timeoutMs });
   return {
@@ -399,8 +429,20 @@ async function waitForMountedRoot(driver, timeoutMs = 15_000) {
   throw new Error(`Timed out after ${timeoutMs}ms waiting for #root to mount`);
 }
 
+function isUnsupportedRpcError(err) {
+  const msg = String(err?.message ?? err ?? "");
+  return (
+    msg.includes("unsupported") ||
+    msg.includes("unknown variant") ||
+    msg.includes("unknown method") ||
+    msg.includes("-32601") ||
+    msg.includes("-32602") ||
+    msg.includes("NotSupportedError")
+  );
+}
+
 /**
- * Runs an annotated trace against pinned headless Chromium.
+ * Runs an annotated trace (batch or interactive) against pinned headless Chromium.
  */
 export async function runChromiumTrace({
   distDir,
@@ -410,11 +452,12 @@ export async function runChromiumTrace({
 }) {
   const startedAt = performance.now();
   const rawSteps = annotatedSteps.map((s) => s.step);
-  const validation = validateTraceSteps(rawSteps);
+  const validation = validateTraceSteps(rawSteps, { allowInteractive: true });
   if (!validation.valid) {
     throw new Error(`Invalid trace steps: ${validation.errors.join("; ")}`);
   }
 
+  const launchStart = performance.now();
   const driver = await ChromiumDriver.launch({
     distDir,
     width: viewport.width,
@@ -422,22 +465,42 @@ export async function runChromiumTrace({
     dpr: viewport.dpr ?? 1,
     timeoutMs,
   });
+  const launchMs = roundMs(performance.now() - launchStart);
 
   const results = [];
   const screenshots = {};
+  const stepTimings = [];
+  let cdpSession = null;
   let error = null;
   let shutdown = false;
+  let shutdownMs = null;
+  let mountMs = null;
+  let firstPresentMs = null;
   let consoleErrors = [];
   let pageErrors = [];
+  let chromiumFrameCounter = 0;
+
+  const ensureCdp = async () => {
+    if (!cdpSession) {
+      cdpSession = await driver._context.newCDPSession(driver._page);
+    }
+    return cdpSession;
+  };
 
   try {
+    const mountStart = performance.now();
     await waitForMountedRoot(driver, Math.min(timeoutMs, 15_000));
+    mountMs = roundMs(performance.now() - mountStart);
     await driver.waitForIdle(2);
+    chromiumFrameCounter += 2;
+    firstPresentMs = roundMs(performance.now() - startedAt);
 
     for (let i = 0; i < annotatedSteps.length; i++) {
       const meta = annotatedSteps[i];
       const kind = Object.keys(meta.step)[0];
       const value = meta.step[kind];
+      const stepStart = performance.now();
+      let stepFrameInfo = {};
 
       if (kind === "eval") {
         const val = await driver.eval(value);
@@ -448,36 +511,115 @@ export async function runChromiumTrace({
         } else {
           await driver.click({ x: value[0], y: value[1] });
         }
-        // Never sleep between consecutive rapid clicks; flush a frame only when
-        // the next step is not another click.
         const nextKind = i + 1 < annotatedSteps.length ? Object.keys(annotatedSteps[i + 1].step)[0] : null;
-        if (nextKind !== "click") {
+        if (nextKind !== "click" && nextKind !== "firstPresent") {
           await driver.waitForIdle(2);
+          chromiumFrameCounter += 2;
         }
+        results.push(null);
+      } else if (kind === "drag") {
+        const from = { x: value[0][0], y: value[0][1] };
+        const to = { x: value[value.length - 1][0], y: value[value.length - 1][1] };
+        await driver.drag(from, to, Math.max(1, value.length - 1));
+        await driver.waitForIdle(1);
+        chromiumFrameCounter += 1;
         results.push(null);
       } else if (kind === "wheel") {
         await driver.wheel(value[0], value[1], value[2], value[3]);
         await driver.waitForIdle(1);
+        chromiumFrameCounter += 1;
         results.push(null);
+      } else if (kind === "key") {
+        const keySpec = typeof value === "string" ? { key: value } : value;
+        const { key, ...mods } = keySpec;
+        await driver.press(key, mods);
+        const nextKind = i + 1 < annotatedSteps.length ? Object.keys(annotatedSteps[i + 1].step)[0] : null;
+        if (nextKind !== "firstPresent") {
+          await driver.waitForIdle(1);
+          chromiumFrameCounter += 1;
+        }
+        results.push(null);
+      } else if (kind === "type") {
+        await driver.type(value);
+        await driver.waitForIdle(1);
+        chromiumFrameCounter += 1;
+        results.push(null);
+      } else if (kind === "ime") {
+        const cdp = await ensureCdp();
+        if (value.kind === "preedit") {
+          await cdp.send("Input.imeSetComposition", {
+            text: value.text,
+            selectionStart: value.text.length,
+            selectionEnd: value.text.length,
+          });
+        } else if (value.kind === "commit") {
+          await cdp.send("Input.insertText", { text: value.text });
+        } else if (value.kind === "end") {
+          await cdp.send("Input.imeSetComposition", {
+            text: "",
+            selectionStart: 0,
+            selectionEnd: 0,
+          });
+        }
+        await driver.waitForIdle(1);
+        chromiumFrameCounter += 1;
+        results.push(null);
+      } else if (kind === "firstPresent") {
+        const cfg = value === true ? {} : value;
+        const frameIdBefore = chromiumFrameCounter;
+        const t0 = performance.now();
+        // Wait for the very first animation frame presenting the preceding interaction.
+        await driver._page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r())));
+        chromiumFrameCounter += 1;
+        const latencyMs = roundMs(performance.now() - t0);
+        const presentedAtMs = roundMs(performance.now() - startedAt);
+        const evalVal = cfg.eval ? await driver.eval(cfg.eval) : null;
+        if (cfg.screenshot) {
+          fs.mkdirSync(path.dirname(cfg.screenshot), { recursive: true });
+          await driver.screenshot(cfg.screenshot);
+          if (meta.screenshotName) screenshots[meta.screenshotName] = cfg.screenshot;
+        }
+        stepFrameInfo = { frameId: chromiumFrameCounter, presentedAtMs };
+        results.push({
+          label: cfg.label ?? meta.id,
+          frameIdBefore,
+          frameIdAfter: chromiumFrameCounter,
+          frameDelta: 1,
+          presentedAtMs,
+          latencyMs,
+          value: evalVal === undefined ? null : evalVal,
+        });
       } else if (kind === "resize") {
         await driver._page.setViewportSize({ width: value[0], height: value[1] });
         await driver.waitForIdle(2);
+        chromiumFrameCounter += 2;
         results.push(null);
       } else if (kind === "wait") {
         await new Promise((r) => setTimeout(r, value));
         await driver.waitForIdle(2);
+        chromiumFrameCounter += 2;
         results.push(null);
       } else if (kind === "screenshot") {
         fs.mkdirSync(path.dirname(value), { recursive: true });
         await driver.waitForIdle(2);
+        chromiumFrameCounter += 2;
         await driver.screenshot(value);
         if (meta.screenshotName) screenshots[meta.screenshotName] = value;
         results.push(null);
       } else if (kind === "a11y") {
         await driver.waitForIdle(2);
+        chromiumFrameCounter += 2;
         const tree = await driver.accessibilityTree();
         results.push(tree);
       }
+
+      stepTimings.push({
+        index: i,
+        id: meta.id,
+        kind,
+        wallMs: roundMs(performance.now() - stepStart),
+        ...stepFrameInfo,
+      });
     }
     consoleErrors = [...driver.consoleErrors];
     pageErrors = [...driver.pageErrors];
@@ -486,18 +628,30 @@ export async function runChromiumTrace({
     consoleErrors = [...driver.consoleErrors];
     pageErrors = [...driver.pageErrors];
   } finally {
+    const closeStart = performance.now();
     try {
+      if (cdpSession) await cdpSession.detach().catch(() => undefined);
       await driver.close();
       shutdown = true;
     } catch (closeErr) {
       shutdown = false;
       if (!error) error = `Chromium close failed: ${closeErr?.message ?? String(closeErr)}`;
     }
+    shutdownMs = roundMs(performance.now() - closeStart);
   }
 
+  const totalRunMs = roundMs(performance.now() - startedAt);
   return {
     engine: "chromium",
-    capabilities: { liveViewportResize: true },
+    transport: "playwright-cdp",
+    capabilities: {
+      liveViewportResize: true,
+      fullA11yDump: true,
+      keyboard: true,
+      ime: true,
+      firstPresent: true,
+    },
+    unsupportedCapabilities: [],
     stepCount: annotatedSteps.length,
     results,
     screenshots,
@@ -505,7 +659,322 @@ export async function runChromiumTrace({
     pageErrors,
     error,
     shutdown,
-    durationMs: Math.round((performance.now() - startedAt) * 10) / 10,
+    shutdownDetails: {
+      clean: shutdown,
+      exitCode: shutdown ? 0 : null,
+      signal: null,
+      durationMs: shutdownMs,
+    },
+    stageTimings: summarizeStepTimings(stepTimings, {
+      launchMs,
+      mountMs,
+      firstPresentMs,
+      shutdownMs,
+      totalRunMs,
+    }),
+    durationMs: totalRunMs,
+  };
+}
+
+/**
+ * Shared headless `--test-control` NDJSON RPC runner for BOTH V8
+ * `oxreact-runtime` AND `oxreact-compact`. Probes real host RPCs (`window.resize`,
+ * `a11y.dump`, `input.key`, `input.ime`, `frame.nextPresented`, `app.quit`) and
+ * records honest unsupported diagnostics whenever a host rejects a method.
+ */
+export async function runControlTrace({
+  engineKind = "v8",
+  binaryPath,
+  packPath,
+  annotatedSteps,
+  viewport = { width: 800, height: 600, dpr: 1 },
+  gpuAdapter = process.env.OXREACT_GPU_ADAPTER || "auto",
+  timeoutMs = 60_000,
+}) {
+  const startedAt = performance.now();
+  const rawSteps = annotatedSteps.map((s) => s.step);
+  const validation = validateTraceSteps(rawSteps, { allowInteractive: true });
+  if (!validation.valid) {
+    throw new Error(`Invalid trace steps: ${validation.errors.join("; ")}`);
+  }
+
+  let binInfo;
+  let descriptor = null;
+  let engineName = engineKind;
+  if (engineKind === "compact") {
+    const probe = await probeCompactDescriptor(binaryPath, { timeoutMs: Math.min(timeoutMs, 15_000) });
+    binInfo = { path: probe.path, sha256: probe.sha256, bytes: probe.bytes };
+    descriptor = probe.descriptor;
+    engineName = probe.engine;
+  } else {
+    binInfo = inspectBinary(binaryPath, { required: true });
+  }
+
+  const launchArgs = [];
+  if (packPath && path.resolve(packPath) !== binInfo.path) {
+    launchArgs.push(path.resolve(packPath));
+  }
+
+  const launchStart = performance.now();
+  const driver = await OxreactDriver.launch({
+    binaryPath: binInfo.path,
+    args: launchArgs,
+    width: viewport.width,
+    height: viewport.height,
+    dpr: viewport.dpr ?? 1,
+    gpuAdapter,
+    headless: true,
+    timeoutMs,
+  });
+  const launchMs = roundMs(performance.now() - launchStart);
+
+  const results = [];
+  const screenshots = {};
+  const limitations = [];
+  const unsupportedCapabilities = [];
+  const stepTimings = [];
+  const capabilities = {
+    liveViewportResize: null,
+    fullA11yDump: null,
+    keyboard: true,
+    ime: true,
+    firstPresent: true,
+  };
+
+  let error = null;
+  let shutdown = false;
+  let exitCode = null;
+  let exitSignal = null;
+  let shutdownMs = null;
+  let mountMs = null;
+  let firstPresentMs = null;
+  let lastFrameId = 0;
+  let stderrTail = "";
+
+  const recordUnsupported = (rpc, stepIndex, stepId, hostError) => {
+    unsupportedCapabilities.push({ rpc, stepIndex, stepId, hostError });
+    limitations.push(`step[${stepIndex}] (${stepId}): RPC "${rpc}" unsupported by ${engineName} --test-control (${hostError})`);
+  };
+
+  const settleFrame = async () => {
+    const f1 = await driver.nextPresented();
+    const f2 = await driver.nextPresented();
+    if (typeof f2?.frameId === "number") lastFrameId = f2.frameId;
+    return f2 ?? f1;
+  };
+
+  try {
+    const mountStart = performance.now();
+    await waitForMountedRoot(driver, Math.min(timeoutMs, 15_000));
+    mountMs = roundMs(performance.now() - mountStart);
+
+    const fontDeadline = performance.now() + 10_000;
+    while (performance.now() < fontDeadline) {
+      const loaded = await driver.eval(`!document.fonts || document.fonts.status === 'loaded'`);
+      if (loaded) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const firstFrame = await settleFrame();
+    firstPresentMs =
+      typeof firstFrame?.presentedAtMs === "number"
+        ? roundMs(firstFrame.presentedAtMs)
+        : roundMs(performance.now() - startedAt);
+
+    for (let i = 0; i < annotatedSteps.length; i++) {
+      const meta = annotatedSteps[i];
+      const kind = Object.keys(meta.step)[0];
+      const value = meta.step[kind];
+      const stepStart = performance.now();
+      let stepFrameInfo = {};
+
+      if (kind === "eval") {
+        const val = await driver.eval(value);
+        results.push(val === undefined ? null : val);
+      } else if (kind === "click") {
+        if (typeof value === "string") {
+          await driver.click(value);
+        } else {
+          await driver.click({ x: value[0], y: value[1] });
+        }
+        const nextKind = i + 1 < annotatedSteps.length ? Object.keys(annotatedSteps[i + 1].step)[0] : null;
+        if (nextKind !== "click" && nextKind !== "firstPresent") {
+          await settleFrame();
+        }
+        results.push(null);
+      } else if (kind === "drag") {
+        const from = { x: value[0][0], y: value[0][1] };
+        const to = { x: value[value.length - 1][0], y: value[value.length - 1][1] };
+        await driver.drag(from, to, Math.max(1, value.length - 1));
+        await driver.nextPresented();
+        results.push(null);
+      } else if (kind === "wheel") {
+        await driver.wheel(value[0], value[1], value[2], value[3]);
+        const presented = await driver.nextPresented();
+        if (typeof presented?.frameId === "number") lastFrameId = presented.frameId;
+        results.push(null);
+      } else if (kind === "key") {
+        const keySpec = typeof value === "string" ? { key: value } : value;
+        const { key, ...mods } = keySpec;
+        await driver.press(key, mods);
+        const nextKind = i + 1 < annotatedSteps.length ? Object.keys(annotatedSteps[i + 1].step)[0] : null;
+        if (nextKind !== "firstPresent") {
+          await driver.nextPresented();
+        }
+        results.push(null);
+      } else if (kind === "type") {
+        await driver.type(value);
+        await driver.nextPresented();
+        results.push(null);
+      } else if (kind === "ime") {
+        if (value.kind === "preedit") {
+          const bytes = Buffer.byteLength(value.text);
+          await driver.request("input.ime", {
+            kind: "preedit",
+            text: value.text,
+            cursor: [bytes, bytes],
+          });
+        } else if (value.kind === "commit") {
+          await driver.request("input.ime", { kind: "commit", text: value.text });
+        } else if (value.kind === "end") {
+          await driver.request("input.ime", { kind: "end", text: "" });
+        }
+        await driver.nextPresented();
+        results.push(null);
+      } else if (kind === "firstPresent") {
+        const cfg = value === true ? {} : value;
+        const frameIdBefore = lastFrameId;
+        const t0 = performance.now();
+        const presented = await driver.nextPresented();
+        const latencyMs = roundMs(performance.now() - t0);
+        const frameIdAfter = typeof presented?.frameId === "number" ? presented.frameId : frameIdBefore + 1;
+        lastFrameId = frameIdAfter;
+        const presentedAtMs =
+          typeof presented?.presentedAtMs === "number"
+            ? roundMs(presented.presentedAtMs)
+            : roundMs(performance.now() - startedAt);
+        const evalVal = cfg.eval ? await driver.eval(cfg.eval) : null;
+        if (cfg.screenshot) {
+          fs.mkdirSync(path.dirname(cfg.screenshot), { recursive: true });
+          await driver.screenshot(cfg.screenshot);
+          if (meta.screenshotName) screenshots[meta.screenshotName] = cfg.screenshot;
+        }
+        stepFrameInfo = { frameId: frameIdAfter, presentedAtMs };
+        results.push({
+          label: cfg.label ?? meta.id,
+          frameIdBefore,
+          frameIdAfter,
+          frameDelta: frameIdAfter - frameIdBefore,
+          presentedAtMs,
+          latencyMs,
+          value: evalVal === undefined ? null : evalVal,
+        });
+      } else if (kind === "resize") {
+        try {
+          await driver.request("window.resize", { width: value[0], height: value[1] });
+          capabilities.liveViewportResize = true;
+          await settleFrame();
+        } catch (rpcErr) {
+          if (isUnsupportedRpcError(rpcErr)) {
+            capabilities.liveViewportResize = false;
+            recordUnsupported("window.resize", i, meta.id, rpcErr.message);
+          } else {
+            throw rpcErr;
+          }
+        }
+        results.push(null);
+      } else if (kind === "wait") {
+        await new Promise((r) => setTimeout(r, value));
+        await settleFrame();
+        results.push(null);
+      } else if (kind === "screenshot") {
+        fs.mkdirSync(path.dirname(value), { recursive: true });
+        await settleFrame();
+        await driver.screenshot(value);
+        if (meta.screenshotName) screenshots[meta.screenshotName] = value;
+        results.push(null);
+      } else if (kind === "a11y") {
+        await settleFrame();
+        try {
+          const tree = await driver.accessibilityTree();
+          capabilities.fullA11yDump = true;
+          results.push(tree);
+        } catch (rpcErr) {
+          if (isUnsupportedRpcError(rpcErr)) {
+            capabilities.fullA11yDump = false;
+            recordUnsupported("a11y.dump", i, meta.id, rpcErr.message);
+            results.push({ __unsupported: true, rpc: "a11y.dump", hostError: rpcErr.message });
+          } else {
+            throw rpcErr;
+          }
+        }
+      }
+
+      stepTimings.push({
+        index: i,
+        id: meta.id,
+        kind,
+        wallMs: roundMs(performance.now() - stepStart),
+        ...stepFrameInfo,
+      });
+    }
+  } catch (err) {
+    error = err?.message ?? String(err);
+  } finally {
+    stderrTail = driver.stderrText().trimEnd().slice(-4096);
+    const child = driver._child;
+    const sockPath = driver._socketPath;
+    const closeStart = performance.now();
+    try {
+      await driver.close();
+      exitCode = child ? child.exitCode : 0;
+      exitSignal = child ? child.signalCode : null;
+      shutdown = exitCode === 0 && !exitSignal;
+      if (!shutdown && !error) {
+        error = `${engineName} did not shut down cleanly (exitCode=${exitCode}, signal=${exitSignal})`;
+      }
+    } catch (closeErr) {
+      shutdown = false;
+      if (!error) error = `${engineName} close failed: ${closeErr?.message ?? String(closeErr)}`;
+    }
+    shutdownMs = roundMs(performance.now() - closeStart);
+    if (sockPath && fs.existsSync(sockPath)) {
+      try {
+        fs.unlinkSync(sockPath);
+      } catch {
+        // Best effort.
+      }
+    }
+  }
+
+  const totalRunMs = roundMs(performance.now() - startedAt);
+  return {
+    engine: engineName,
+    transport: "test-control",
+    binary: binInfo,
+    ...(descriptor ? { descriptor } : {}),
+    capabilities,
+    limitations,
+    unsupportedCapabilities,
+    stepCount: annotatedSteps.length,
+    results,
+    screenshots,
+    error,
+    stderrTail: stderrTail || undefined,
+    shutdown,
+    shutdownDetails: {
+      clean: shutdown,
+      exitCode,
+      signal: exitSignal,
+      durationMs: shutdownMs,
+    },
+    stageTimings: summarizeStepTimings(stepTimings, {
+      launchMs,
+      mountMs,
+      firstPresentMs,
+      shutdownMs,
+      totalRunMs,
+    }),
+    durationMs: totalRunMs,
   };
 }
 
@@ -521,125 +990,41 @@ export async function runV8Trace({
   gpuAdapter = process.env.OXREACT_GPU_ADAPTER || "auto",
   timeoutMs = 60_000,
 }) {
-  const startedAt = performance.now();
-  const binInfo = inspectBinary(runtimeBin, { required: true });
-  const rawSteps = annotatedSteps.map((s) => s.step);
-  const validation = validateTraceSteps(rawSteps);
-  if (!validation.valid) {
-    throw new Error(`Invalid trace steps: ${validation.errors.join("; ")}`);
-  }
-
-  const driver = await OxreactDriver.launch({
-    binaryPath: binInfo.path,
-    args: [path.resolve(packPath)],
-    width: viewport.width,
-    height: viewport.height,
-    dpr: viewport.dpr ?? 1,
+  return runControlTrace({
+    engineKind: "v8",
+    binaryPath: runtimeBin,
+    packPath,
+    annotatedSteps,
+    viewport,
     gpuAdapter,
-    headless: true,
     timeoutMs,
   });
-
-  const results = [];
-  const screenshots = {};
-  const limitations = [];
-  let error = null;
-  let shutdown = false;
-  let stderrTail = "";
-
-  const settleFrame = async () => {
-    await driver.nextPresented();
-    await driver.nextPresented();
-  };
-
-  try {
-    await waitForMountedRoot(driver, Math.min(timeoutMs, 15_000));
-    // Wait for fonts and initial painted frame.
-    const fontDeadline = performance.now() + 10_000;
-    while (performance.now() < fontDeadline) {
-      const loaded = await driver.eval(`!document.fonts || document.fonts.status === 'loaded'`);
-      if (loaded) break;
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    await settleFrame();
-
-    for (let i = 0; i < annotatedSteps.length; i++) {
-      const meta = annotatedSteps[i];
-      const kind = Object.keys(meta.step)[0];
-      const value = meta.step[kind];
-
-      if (kind === "eval") {
-        const val = await driver.eval(value);
-        results.push(val === undefined ? null : val);
-      } else if (kind === "click") {
-        if (typeof value === "string") {
-          await driver.click(value);
-        } else {
-          await driver.click({ x: value[0], y: value[1] });
-        }
-        const nextKind = i + 1 < annotatedSteps.length ? Object.keys(annotatedSteps[i + 1].step)[0] : null;
-        if (nextKind !== "click") {
-          await settleFrame();
-        }
-        results.push(null);
-      } else if (kind === "wheel") {
-        await driver.wheel(value[0], value[1], value[2], value[3]);
-        await driver.nextPresented();
-        results.push(null);
-      } else if (kind === "resize") {
-        // oxreact-runtime --headless --test-control (crates/oxreact-host/src/control.rs)
-        // does not expose a mid-session window.resize RPC. Record transparently rather
-        // than faking success; caller executes a companion resized-viewport run.
-        limitations.push(
-          `step[${i}] (${meta.id}): oxreact-runtime --headless --test-control has no window.resize RPC (requested ${value[0]}x${value[1]})`,
-        );
-        results.push(null);
-      } else if (kind === "wait") {
-        await new Promise((r) => setTimeout(r, value));
-        await settleFrame();
-        results.push(null);
-      } else if (kind === "screenshot") {
-        fs.mkdirSync(path.dirname(value), { recursive: true });
-        await settleFrame();
-        await driver.screenshot(value);
-        if (meta.screenshotName) screenshots[meta.screenshotName] = value;
-        results.push(null);
-      } else if (kind === "a11y") {
-        await settleFrame();
-        const tree = await driver.accessibilityTree();
-        results.push(tree);
-      }
-    }
-  } catch (err) {
-    error = err?.message ?? String(err);
-  } finally {
-    stderrTail = driver.stderrText().trimEnd().slice(-4096);
-    try {
-      await driver.close();
-      shutdown = true;
-    } catch (closeErr) {
-      shutdown = false;
-      if (!error) error = `oxreact-runtime close failed: ${closeErr?.message ?? String(closeErr)}`;
-    }
-  }
-
-  return {
-    engine: "v8",
-    binary: binInfo,
-    capabilities: { liveViewportResize: false },
-    limitations,
-    stepCount: annotatedSteps.length,
-    results,
-    screenshots,
-    error,
-    stderrTail: stderrTail || undefined,
-    shutdown,
-    durationMs: Math.round((performance.now() - startedAt) * 10) / 10,
-  };
 }
 
 /**
- * Runs an annotated trace against a configurable `oxreact-compact` binary via
+ * Runs an annotated interactive trace against `oxreact-compact --headless --test-control`.
+ */
+export async function runCompactControlTrace({
+  compactBin,
+  packPath = null,
+  annotatedSteps,
+  viewport = { width: 800, height: 600, dpr: 1 },
+  gpuAdapter = process.env.OXREACT_GPU_ADAPTER || "auto",
+  timeoutMs = 90_000,
+}) {
+  return runControlTrace({
+    engineKind: "compact",
+    binaryPath: compactBin,
+    packPath,
+    annotatedSteps,
+    viewport,
+    gpuAdapter,
+    timeoutMs,
+  });
+}
+
+/**
+ * Runs an annotated batch trace against a configurable `oxreact-compact` binary via
  * `--headless --width W --height H --scale DPR --trace <file>`.
  * Pre-verifies `--aot-descriptor` and strictly validates ordered JSON output.
  */
@@ -650,19 +1035,18 @@ export async function runCompactTrace({
   traceFilePath,
   viewport = { width: 800, height: 600, dpr: 1 },
   compactMode = "auto",
+  gpuAdapter = process.env.OXREACT_GPU_ADAPTER || "auto",
   timeoutMs = 90_000,
 }) {
   const startedAt = performance.now();
   const rawSteps = annotatedSteps.map((s) => s.step);
-  const stepValidation = validateTraceSteps(rawSteps);
+  const stepValidation = validateTraceSteps(rawSteps, { allowInteractive: false });
   if (!stepValidation.valid) {
     throw new Error(`Invalid trace steps: ${stepValidation.errors.join("; ")}`);
   }
 
-  // Pre-flight descriptor probe (fails closed if missing, non-JSON, or V8).
   const probe = await probeCompactDescriptor(compactBin, { timeoutMs: Math.min(timeoutMs, 15_000) });
 
-  // Ensure screenshot parent directories exist (desktop/trace.rs uses File::create directly).
   const screenshots = {};
   for (const meta of annotatedSteps) {
     if (meta.kind === "screenshot") {
@@ -690,54 +1074,82 @@ export async function runCompactTrace({
     "--trace",
     path.resolve(traceFilePath),
   );
+  if (gpuAdapter && gpuAdapter !== "auto") {
+    args.push("--gpu-adapter", gpuAdapter);
+  }
 
   const proc = await runProcessWithTimeout(probe.path, args, { timeoutMs });
+  const totalRunMs = roundMs(performance.now() - startedAt);
+  const stageTimings = {
+    launchMs: null,
+    mountMs: null,
+    firstPresentMs: null,
+    shutdownMs: null,
+    totalRunMs,
+    stepCount: annotatedSteps.length,
+    p50StepMs: null,
+    p95StepMs: null,
+    maxStepMs: null,
+    hostStageBreakdownAvailable: false,
+    hostStageBreakdownNote:
+      "Batch --trace executes all steps in a single process invocation without per-step timing telemetry; use --test-control for per-step and first-present timings.",
+    steps: [],
+  };
+
   if (proc.timedOut) {
     return {
       engine: probe.engine,
+      transport: "batch-trace",
       binary: { path: probe.path, sha256: probe.sha256, bytes: probe.bytes },
       descriptor: probe.descriptor,
       bytecodeManifest: null,
-      capabilities: { liveViewportResize: true },
+      capabilities: { liveViewportResize: true, fullA11yDump: false },
+      unsupportedCapabilities: [],
       stepCount: annotatedSteps.length,
       results: [],
       screenshots,
       error: `oxreact-compact timed out after ${timeoutMs}ms`,
       stderrTail: proc.stderr.trimEnd().slice(-4096) || undefined,
       shutdown: false,
-      durationMs: Math.round((performance.now() - startedAt) * 10) / 10,
+      shutdownDetails: { clean: false, exitCode: proc.code, signal: proc.signal, durationMs: null },
+      stageTimings,
+      durationMs: totalRunMs,
     };
   }
 
   if (proc.code !== 0) {
     return {
       engine: probe.engine,
+      transport: "batch-trace",
       binary: { path: probe.path, sha256: probe.sha256, bytes: probe.bytes },
       descriptor: probe.descriptor,
       bytecodeManifest: null,
-      capabilities: { liveViewportResize: true },
+      capabilities: { liveViewportResize: true, fullA11yDump: false },
+      unsupportedCapabilities: [],
       stepCount: annotatedSteps.length,
       results: [],
       screenshots,
       error: `oxreact-compact exited with code=${proc.code} signal=${proc.signal}: ${proc.stderr.trim() || proc.stdout.trim()}`,
       stderrTail: proc.stderr.trimEnd().slice(-4096) || undefined,
       shutdown: false,
-      durationMs: Math.round((performance.now() - startedAt) * 10) / 10,
+      shutdownDetails: { clean: false, exitCode: proc.code, signal: proc.signal, durationMs: null },
+      stageTimings,
+      durationMs: totalRunMs,
     };
   }
 
   let parsed;
   try {
-    // Parse last non-empty JSON line in case diagnostics appear on stdout; prefer full stdout parse first.
-    const trimmed = proc.stdout.trim();
-    parsed = JSON.parse(trimmed);
+    parsed = JSON.parse(proc.stdout.trim());
   } catch (parseErr) {
     return {
       engine: probe.engine,
+      transport: "batch-trace",
       binary: { path: probe.path, sha256: probe.sha256, bytes: probe.bytes },
       descriptor: probe.descriptor,
       bytecodeManifest: null,
-      capabilities: { liveViewportResize: true },
+      capabilities: { liveViewportResize: true, fullA11yDump: false },
+      unsupportedCapabilities: [],
       stepCount: annotatedSteps.length,
       results: [],
       screenshots,
@@ -745,7 +1157,9 @@ export async function runCompactTrace({
       stdoutTail: proc.stdout.slice(-1024),
       stderrTail: proc.stderr.trimEnd().slice(-4096) || undefined,
       shutdown: false,
-      durationMs: Math.round((performance.now() - startedAt) * 10) / 10,
+      shutdownDetails: { clean: false, exitCode: proc.code, signal: proc.signal, durationMs: null },
+      stageTimings,
+      durationMs: totalRunMs,
     };
   }
 
@@ -753,21 +1167,24 @@ export async function runCompactTrace({
   if (!outValidation.valid) {
     return {
       engine: parsed.engine ?? probe.engine,
+      transport: "batch-trace",
       binary: { path: probe.path, sha256: probe.sha256, bytes: probe.bytes },
       descriptor: parsed.descriptor ?? probe.descriptor,
       bytecodeManifest: parsed.bytecodeManifest ?? null,
-      capabilities: { liveViewportResize: true },
+      capabilities: { liveViewportResize: true, fullA11yDump: false },
+      unsupportedCapabilities: [],
       stepCount: annotatedSteps.length,
       results: Array.isArray(parsed.results) ? parsed.results : [],
       screenshots,
       error: `Compact trace output validation failed: ${outValidation.errors.join("; ")}`,
       stderrTail: proc.stderr.trimEnd().slice(-4096) || undefined,
       shutdown: Boolean(parsed.shutdown),
-      durationMs: Math.round((performance.now() - startedAt) * 10) / 10,
+      shutdownDetails: { clean: Boolean(parsed.shutdown) && proc.code === 0, exitCode: proc.code, signal: proc.signal, durationMs: null },
+      stageTimings,
+      durationMs: totalRunMs,
     };
   }
 
-  // Verify every screenshot file was actually emitted and non-empty.
   const missingShots = [];
   for (const [name, file] of Object.entries(screenshots)) {
     if (!fs.existsSync(file) || fs.statSync(file).size === 0) {
@@ -777,16 +1194,25 @@ export async function runCompactTrace({
 
   return {
     engine: parsed.engine,
+    transport: "batch-trace",
     binary: { path: probe.path, sha256: probe.sha256, bytes: probe.bytes },
     descriptor: parsed.descriptor ?? probe.descriptor,
     bytecodeManifest: parsed.bytecodeManifest ?? false,
-    capabilities: { liveViewportResize: true },
+    capabilities: { liveViewportResize: true, fullA11yDump: false },
+    unsupportedCapabilities: [],
     stepCount: annotatedSteps.length,
     results: parsed.results,
     screenshots,
     error: missingShots.length > 0 ? `Compact trace did not write expected screenshot(s): ${missingShots.join(", ")}` : null,
     stderrTail: proc.stderr.trimEnd().slice(-4096) || undefined,
-    shutdown: parsed.shutdown === true,
-    durationMs: Math.round((performance.now() - startedAt) * 10) / 10,
+    shutdown: parsed.shutdown === true && proc.code === 0,
+    shutdownDetails: {
+      clean: parsed.shutdown === true && proc.code === 0,
+      exitCode: proc.code,
+      signal: proc.signal,
+      durationMs: null,
+    },
+    stageTimings,
+    durationMs: totalRunMs,
   };
 }

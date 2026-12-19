@@ -174,6 +174,60 @@ const VIRTUAL_LIST_SNAPSHOT_EXPR = `(() => {
   };
 })()`;
 
+/**
+ * Snapshot expression for tests/aot/traces/fixtures/interaction-a11y.
+ */
+const INTERACTION_A11Y_SNAPSHOT_EXPR = `(() => {
+  const r = (sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    const b = el.getBoundingClientRect();
+    return { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) };
+  };
+  const ae = document.activeElement;
+  const nameInput = document.querySelector('[data-testid="name-input"]');
+  const imeInput = document.querySelector('[data-testid="ime-input"]');
+  const agree = document.querySelector('[data-testid="agree-checkbox"]');
+  const submit = document.querySelector('[data-testid="action-submit"]');
+  const sel = window.getSelection ? window.getSelection() : null;
+  return {
+    rootChildCount: document.getElementById('root')?.childElementCount ?? -1,
+    mountedAttr: document.body.getAttribute('data-interaction-mounted'),
+    unmountedAttr: document.body.getAttribute('data-interaction-unmounted'),
+    bannerText: document.querySelector('[data-testid="present-banner"]')?.textContent?.trim() ?? null,
+    pressPressed: document.querySelector('[data-testid="toggle-press"]')?.getAttribute('aria-pressed') ?? null,
+    disclosureExpanded: document.querySelector('[data-testid="toggle-disclosure"]')?.getAttribute('aria-expanded') ?? null,
+    disclosureControls: document.querySelector('[data-testid="toggle-disclosure"]')?.getAttribute('aria-controls') ?? null,
+    disclosureDetails: document.querySelector('[data-testid="toggle-disclosure"]')?.getAttribute('aria-details') ?? null,
+    disclosurePresent: document.querySelector('[data-testid="disclosure-region"]') !== null,
+    agreedChecked: agree ? Boolean(agree.checked) : null,
+    submitDisabled: submit ? Boolean(submit.disabled) : null,
+    nameValue: nameInput ? String(nameInput.value) : null,
+    nameInvalid: nameInput?.getAttribute('aria-invalid') ?? null,
+    nameSelectionStart: nameInput ? nameInput.selectionStart : null,
+    nameSelectionEnd: nameInput ? nameInput.selectionEnd : null,
+    imeValue: imeInput ? String(imeInput.value) : null,
+    imeStatus: document.querySelector('[data-testid="ime-status"]')?.textContent?.trim() ?? null,
+    selectedText: sel ? sel.toString() : '',
+    revisionText: document.querySelector('[data-testid="revision-badge"]')?.textContent?.trim() ?? null,
+    activeTestId: ae?.getAttribute?.('data-testid') ?? null,
+    activeId: ae?.id || null,
+    eventLog: Array.isArray(window.__interactionLog) ? window.__interactionLog.slice() : [],
+    viewport: { width: Math.round(window.innerWidth), height: Math.round(window.innerHeight) },
+    rects: {
+      card: r('.card'),
+      banner: r('[data-testid="present-banner"]'),
+      disclosure: r('[data-testid="disclosure-region"]'),
+    },
+  };
+})()`;
+
+const INTERACTION_FIRST_PRESENT_EXPR = `(() => ({
+  bannerText: document.querySelector('[data-testid="present-banner"]')?.textContent?.trim() ?? null,
+  bannerActive: document.querySelector('[data-testid="present-banner"]')?.classList?.contains('active') ?? false,
+  revisionText: document.querySelector('[data-testid="revision-badge"]')?.textContent?.trim() ?? null,
+}))()`;
+
 function shotStep(id, screenshotName, screenshotDir) {
   return {
     id,
@@ -191,6 +245,7 @@ export const FIXTURE_SPECS = Object.freeze({
     id: "counter",
     sourceDir: "apps/counter",
     unmodifiedUpstream: true,
+    transport: "batch-or-control",
     milestones: ["M0", "M2", "M3"],
     description:
       "Unchanged apps/counter covering rapid clicks, functional state updates, step switching, focus, accessible names, geometry, hit targets, reset, pixels, and clean shutdown.",
@@ -240,6 +295,7 @@ export const FIXTURE_SPECS = Object.freeze({
     id: "conditional-counter",
     sourceDir: "tests/aot/traces/fixtures/conditional-counter",
     unmodifiedUpstream: false,
+    transport: "batch-or-control",
     milestones: ["M0", "M2", "M5", "M7"],
     description:
       "Conditional React 19 counter verifying two rapid clicks, batched functional state updates, conditional branch mount/unmount cleanup, synchronous geometry read after DOM write, focus/accessible names, React root.unmount(), pixels, and clean shutdown.",
@@ -298,6 +354,7 @@ export const FIXTURE_SPECS = Object.freeze({
     id: "virtual-list",
     sourceDir: "apps/virtual-list",
     unmodifiedUpstream: true,
+    transport: "batch-or-control",
     milestones: ["M0", "M3", "M6"],
     description:
       "Unchanged apps/virtual-list (10,000 TanStack Virtual rows): top, wheel scroll replacing every initial row, jump near end, ResizeObserver container resize, viewport resize, return to top, DOM teardown/unmount, ordered row labels/bounds/hit targets/a11y/pixels.",
@@ -446,6 +503,154 @@ export const FIXTURE_SPECS = Object.freeze({
       );
       if (!skipPixels && screenshotDir) {
         steps.push(shotStep("unmounted-shot", "virtual-list-unmounted", screenshotDir));
+      }
+
+      return steps;
+    },
+  },
+
+  "interaction-a11y": {
+    id: "interaction-a11y",
+    sourceDir: "tests/aot/traces/fixtures/interaction-a11y",
+    unmodifiedUpstream: false,
+    transport: "control",
+    milestones: ["M3", "M8"],
+    description:
+      "Interactive accessibility & input lab covering keyboard Tab/Enter/Space/Escape navigation, focus traversal & restoration, accessible names/roles/state/relations, IME composition, text selection, event ordering across updates, first-present DOM+pixel observation, live resize RPC probe, React unmount, and clean shutdown.",
+    defaultViewport: { width: 800, height: 600, dpr: 1 },
+    resizedViewport: { width: 640, height: 580, dpr: 1 },
+    buildSteps({ screenshotDir = null, skipPixels = false, includeViewportResize = true } = {}) {
+      const steps = [
+        { id: "initial-state", checkpoint: "initial", kind: "state", step: { eval: INTERACTION_A11Y_SNAPSHOT_EXPR } },
+        { id: "initial-a11y", checkpoint: "initial", kind: "a11y", step: { a11y: true } },
+      ];
+      if (!skipPixels && screenshotDir) {
+        steps.push(shotStep("initial-shot", "interaction-initial", screenshotDir));
+      }
+
+      // 1. Pointer click event ordering + aria-pressed + React commit/effect order.
+      steps.push(
+        { id: "click-pin", kind: "action", step: { click: '[data-testid="toggle-press"]' } },
+        { id: "after-pin-state", checkpoint: "after-pin", kind: "state", step: { eval: INTERACTION_A11Y_SNAPSHOT_EXPR } },
+        { id: "after-pin-a11y", checkpoint: "after-pin", kind: "a11y", step: { a11y: true } },
+      );
+
+      // 2. Keyboard Tab -> Show details -> Enter opens disclosure (aria-expanded/controls/details).
+      steps.push(
+        { id: "tab-to-disclosure", kind: "action", step: { key: "Tab" } },
+        { id: "enter-open-disclosure", kind: "action", step: { key: "Enter" } },
+        { id: "after-disclosure-open-state", checkpoint: "after-disclosure-open", kind: "state", step: { eval: INTERACTION_A11Y_SNAPSHOT_EXPR } },
+        { id: "after-disclosure-open-a11y", checkpoint: "after-disclosure-open", kind: "a11y", step: { a11y: true } },
+      );
+
+      // 3. Tab past flip-banner (skipping disabled submit) into disclosure-close, then Escape restores focus.
+      steps.push(
+        { id: "tab-to-flip", kind: "action", step: { key: "Tab" } },
+        { id: "tab-to-close", kind: "action", step: { key: "Tab" } },
+        { id: "escape-close-disclosure", kind: "action", step: { key: "Escape" } },
+        { id: "after-escape-state", checkpoint: "after-escape", kind: "state", step: { eval: INTERACTION_A11Y_SNAPSHOT_EXPR } },
+        { id: "after-escape-a11y", checkpoint: "after-escape", kind: "a11y", step: { a11y: true } },
+      );
+
+      // 4. First-present observation immediately after flipping banner (#e2e8f0 -> #16a34a).
+      const firstPresentShot =
+        !skipPixels && screenshotDir
+          ? path.join(screenshotDir, "interaction-first-present.png")
+          : undefined;
+      steps.push(
+        { id: "click-flip-banner", kind: "action", step: { click: '[data-testid="flip-banner"]' } },
+        {
+          id: "first-present-banner",
+          checkpoint: "first-present",
+          kind: "firstPresent",
+          screenshotName: firstPresentShot ? "interaction-first-present" : undefined,
+          step: {
+            firstPresent: {
+              label: "banner-flip",
+              eval: INTERACTION_FIRST_PRESENT_EXPR,
+              ...(firstPresentShot ? { screenshot: firstPresentShot } : {}),
+            },
+          },
+        },
+      );
+
+      // 5. Checkbox Space-key activation enabling previously disabled Apply changes button.
+      steps.push(
+        { id: "focus-agree", kind: "action", step: { eval: `(() => { document.querySelector('[data-testid="agree-checkbox"]').focus(); return document.activeElement?.id ?? null; })()` } },
+        { id: "space-agree", kind: "action", step: { key: " " } },
+        { id: "after-agree-state", checkpoint: "after-agree", kind: "state", step: { eval: INTERACTION_A11Y_SNAPSHOT_EXPR } },
+        { id: "after-agree-a11y", checkpoint: "after-agree", kind: "a11y", step: { a11y: true } },
+      );
+
+      // 6. Keyboard typing + aria-invalid validation + Shift+ArrowLeft input selection.
+      steps.push(
+        { id: "click-name-input", kind: "action", step: { click: '[data-testid="name-input"]' } },
+        { id: "type-short-name", kind: "action", step: { type: "A" } },
+        { id: "tab-blur-name", kind: "action", step: { key: "Tab" } },
+        { id: "after-invalid-name-state", checkpoint: "after-invalid-name", kind: "state", step: { eval: INTERACTION_A11Y_SNAPSHOT_EXPR } },
+        { id: "after-invalid-name-a11y", checkpoint: "after-invalid-name", kind: "a11y", step: { a11y: true } },
+        { id: "refocus-name", kind: "action", step: { click: '[data-testid="name-input"]' } },
+        { id: "end-name", kind: "action", step: { key: "End" } },
+        { id: "type-valid-name", kind: "action", step: { type: "da" } },
+        { id: "select-last-char", kind: "action", step: { key: { key: "ArrowLeft", shift: true } } },
+        { id: "after-valid-name-state", checkpoint: "after-valid-name", kind: "state", step: { eval: INTERACTION_A11Y_SNAPSHOT_EXPR } },
+        { id: "after-valid-name-a11y", checkpoint: "after-valid-name", kind: "a11y", step: { a11y: true } },
+      );
+
+      // 7. Real IME composition (preedit -> commit -> preedit -> end) + event ordering.
+      steps.push(
+        { id: "click-ime-input", kind: "action", step: { click: '[data-testid="ime-input"]' } },
+        { id: "clear-log-before-ime", kind: "action", step: { eval: `(() => { window.__clearInteractionLog?.(); return true; })()` } },
+        { id: "ime-preedit-1", kind: "action", step: { ime: { kind: "preedit", text: "に" } } },
+        { id: "during-ime-state", checkpoint: "during-ime", kind: "state", step: { eval: INTERACTION_A11Y_SNAPSHOT_EXPR } },
+        { id: "ime-commit", kind: "action", step: { ime: { kind: "commit", text: "日本" } } },
+        { id: "ime-preedit-2", kind: "action", step: { ime: { kind: "preedit", text: "仮" } } },
+        { id: "ime-end", kind: "action", step: { ime: { kind: "end", text: "" } } },
+        { id: "after-ime-state", checkpoint: "after-ime", kind: "state", step: { eval: INTERACTION_A11Y_SNAPSHOT_EXPR } },
+      );
+
+      // 8. ContentEditable DOM Selection + selectionchange + focus ordering.
+      steps.push(
+        { id: "clear-log-before-sel", kind: "action", step: { eval: `(() => { window.__clearInteractionLog?.(); return true; })()` } },
+        {
+          id: "select-rich-word",
+          kind: "action",
+          step: {
+            eval: `(() => {
+              const ed = document.querySelector('[data-testid="rich-editor"]');
+              ed.focus();
+              const sel = window.getSelection();
+              sel.setBaseAndExtent(ed.firstChild, 6, ed.firstChild, 10);
+              return sel.toString();
+            })()`,
+          },
+        },
+        { id: "after-selection-wait", kind: "action", step: { wait: 40 } },
+        { id: "after-selection-state", checkpoint: "after-selection", kind: "state", step: { eval: INTERACTION_A11Y_SNAPSHOT_EXPR } },
+      );
+      if (!skipPixels && screenshotDir) {
+        steps.push(shotStep("active-shot", "interaction-active", screenshotDir));
+      }
+
+      // 9. Live viewport resize RPC probe (640x580 -> 800x600).
+      if (includeViewportResize) {
+        steps.push(
+          { id: "viewport-resize-shrink", kind: "resize", viewportResize: [640, 580], step: { resize: [640, 580] } },
+          { id: "viewport-resize-wait", kind: "action", step: { wait: 50 } },
+          { id: "viewport-resized-state", checkpoint: "viewport-resized", kind: "state", step: { eval: INTERACTION_A11Y_SNAPSHOT_EXPR } },
+          { id: "viewport-resize-restore", kind: "resize", viewportResize: [800, 600], step: { resize: [800, 600] } },
+          { id: "viewport-restore-wait", kind: "action", step: { wait: 50 } },
+        );
+      }
+
+      // 10. Clean React root.unmount() + cleanup verification.
+      steps.push(
+        { id: "unmount-root-click", kind: "action", step: { click: '[data-testid="unmount-root"]' } },
+        { id: "after-unmount-state", checkpoint: "after-unmount", kind: "state", step: { eval: INTERACTION_A11Y_SNAPSHOT_EXPR } },
+        { id: "after-unmount-a11y", checkpoint: "after-unmount", kind: "a11y", step: { a11y: true } },
+      );
+      if (!skipPixels && screenshotDir) {
+        steps.push(shotStep("unmounted-shot", "interaction-unmounted", screenshotDir));
       }
 
       return steps;
