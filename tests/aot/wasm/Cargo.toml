@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+[workspace]
+
+[package]
+name = "oxreact-wasm-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[features]
+default = []
+interpreter = ["dep:wasmi"]
+
+[dependencies]
+rquickjs = { version = "=0.15.0", features = ["loader", "array-buffer"] }
+wasmi = { version = "=2.0.6", optional = true, default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = false
+strip = "symbols"
+
+[lints.rust]
+unsafe_code = "deny"

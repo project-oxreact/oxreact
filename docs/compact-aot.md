@@ -534,6 +534,7 @@ the workspace's pinned Playwright Chromium build. A [Windows probe](https://gith
 checked the temporary driver registration, launched the earlier Counter
 binary by digest, captured a screenshot and verified cleanup. The driver
 is selected after the native audit. No Chromium files are added to the app.
+See the [font diagnostics](aot-fonts.md) for face and rasterization checks.
 Linux comparisons select Liberation Sans and slight hinting for consistent
 metrics. The local frame-preview check then matched all nine checkpoints
 and its screenshot differed on 1,045 of 480,000 pixels (0.218%).
@@ -546,6 +547,12 @@ enabled. Date/time internationalization and WebAssembly remain gaps.
 The installed JavaScriptCore shell with JIT disabled passed 10/12 and
 missed the worker and stack checks. That shell comparison does not
 establish embedding, distribution cost or platform support.
+
+A [standalone WebAssembly probe](aot-wasm.md) matched 27 observations
+against V8 in Node and Oxreact. The stripped Linux interpreter build added
+1,279,616 bytes over the matching probe control. It covers a restricted
+set of i32 calls and private memory. The compact app runtime still ships
+without WebAssembly.
 
 The compact runtime supports related iframe realms, native calls and
 preludes. It allocates frame contexts on demand under the runtime lock.
