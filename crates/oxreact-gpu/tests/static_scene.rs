@@ -3058,7 +3058,7 @@ fn canvas_compound_stroke_covers_a_fractional_edge_once() {
     // Both stroke() calls span three rows. The second contains the same
     // subpath twice, but its shared edges still cover only half the pixel.
     assert_eq!(pixels.rgba.len(), 40);
-    for row in pixels.rgba.chunks_exact(20) {
+    for row in pixels.rgba.as_chunks::<20>().0 {
         assert_eq!([row[3], row[11], row[19]], [0, 255, 0]);
         for alpha in [row[7], row[15]] {
             assert!((127..=128).contains(&alpha), "edge alpha {alpha}");
