@@ -14,6 +14,12 @@ evidence under the release criteria in `oxreact-aot.md`.
 
 - `gate_mode` — `report` (default) records the M8 verdict even when evidence is
   missing; `enforce` exits nonzero unless every required criterion passes.
+- `full_compatibility` runs the pinned Chromium comparisons, React
+  checkouts and all 12 M8 lanes for each platform. The default is off.
+  It increases the job timeout from 100 to 260 minutes. The workflow
+  keeps intermediate binaries and screenshots outside the upload tree
+  and copies only the trace, accessibility and matrix reports. A failed
+  trace still allows the matrix to run and report its own failures.
 - `claimed_features` — optional comma-separated list of feature promotion
   claims (`precalculation`, `uiir`, `compiled-roots`). Empty evaluates the base
   compact runtime.
@@ -466,11 +472,10 @@ through the explicit flags:
 - The workflow matrix currently covers `linux-x64`, `darwin-arm64` and
   `win32-x64`; other supported architectures are not included by default (the
   gate accepts `--platforms` for a different required set).
-- The compatibility matrix and paired benchmark harnesses are still supplied as
-  external evidence rather than launched by the manual workflow: its gate job
-  reports `blocked` in `report` mode until complete per-platform reports and
-  production signing evidence are provided. This is deliberate fail-closed
-  behavior, not a pass by inference.
+- The full compatibility run is optional. Supply external matrix reports
+  when it is disabled. Windowed hardware benchmarks and production signing
+  evidence must always come from separate runs. Missing evidence blocks
+  promotion even when all rehearsal jobs succeed.
 - Platform audit collection requires the platform load collector tooling:
   `strace`/`readelf` on Linux, dyld library logging and `/bin/ps` on macOS, and
   PowerShell/CIM process-module queries on Windows. Missing tools or unobserved

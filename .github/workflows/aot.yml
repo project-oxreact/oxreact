@@ -18,6 +18,10 @@ on:
         options:
           - report
           - enforce
+      full_compatibility:
+        description: "Run Chromium comparisons, React suites and the full compact M8 matrix on each platform"
+        type: boolean
+        default: false
       claimed_features:
         description: "Comma-separated optional feature claims to require evidence for (precalculation,uiir,compiled-roots); leave empty for the base compact runtime"
         type: string
@@ -38,7 +42,7 @@ jobs:
   paired-builds:
     name: Paired build & rehearsal (${{ matrix.id }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 100
+    timeout-minutes: ${{ inputs.full_compatibility && 260 || 100 }}
     strategy:
       fail-fast: false
       matrix:
@@ -234,6 +238,64 @@ jobs:
         if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
         shell: bash
         run: node scripts/with-timeout.mjs 2900 node tests/aot/native.mjs
+
+      - name: Prepare pinned Chromium and upstream React checkouts
+        if: ${{ !cancelled() && inputs.full_compatibility && steps.build_cli.outcome == 'success' }}
+        id: compatibility_tools
+        shell: bash
+        run: |
+          node scripts/with-timeout.mjs 600 node node_modules/playwright-core/cli.js install chromium
+          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs --path)" >> "$GITHUB_ENV"
+          node scripts/with-timeout.mjs 1200 node tests/react-dom/prepare.mjs --react all
+
+      - name: Compare compact source and bytecode with Chromium and V8
+        if: ${{ !cancelled() && steps.compatibility_tools.outcome == 'success' }}
+        shell: bash
+        env:
+          OXREACT_COMPACT_WORKERS: "1"
+          OXREACT_CONTROL_STDIO: "1"
+        run: |
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=.exe; fi
+          evidence=target/aot-release/${{ matrix.id }}
+          failed=0
+          for mode in source bytecode; do
+            variant=B
+            if [ "$mode" = bytecode ]; then variant=C; fi
+            dir=$(mktemp -d target/traces-XXXXXX)
+            node scripts/with-timeout.mjs 1500 node scripts/aot/traces.mjs run \
+              --fixtures all --engines chromium,v8,compact --variant "$variant" \
+              --oxreact-bin "target/dist/oxreact$exe" --runtime-bin "target/dist/oxreact-runtime$exe" \
+              --compact-bin "target/dist/oxreact-compact$exe" --compact-mode "$mode" \
+              --timeout-ms 300000 --out "$dir" || failed=1
+            if [ -f "$dir/report.json" ]; then cp "$dir/report.json" "$evidence/traces-$mode.json"; fi
+            if [ "$mode" = bytecode ] && [ -f "$dir/accessibility.json" ]; then
+              cp "$dir/accessibility.json" "$evidence/accessibility.json"
+            fi
+          done
+          exit "$failed"
+
+      - name: Run the complete compact compatibility matrix
+        if: ${{ !cancelled() && steps.compatibility_tools.outcome == 'success' }}
+        shell: bash
+        env:
+          OXREACT_COMPACT_WORKERS: "1"
+          OXREACT_CONTROL_STDIO: "1"
+        run: |
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=.exe; fi
+          evidence=target/aot-release/${{ matrix.id }}
+          dir=$(mktemp -d target/matrix-XXXXXX)
+          failed=0
+          node scripts/with-timeout.mjs 5400 node scripts/aot/matrix.mjs run \
+            --runtime-kind compact --variant C --preset m8 \
+            --runtime "target/dist/oxreact-compact$exe" --v8-runtime "target/dist/oxreact-runtime$exe" \
+            --oxreact-bin "target/dist/oxreact$exe" --out "$dir" --timeout-ms 900000 \
+            --wpt-ui-jobs 2 --wpt-ui-shard-size 14 --wpt-ui-with-node --compare-committed-v8 \
+            --accessibility "$evidence/accessibility.json" || failed=1
+          if [ -f "$dir/report.json" ]; then cp "$dir/report.json" "$evidence/matrix.json"; fi
+          if [ -f "$dir/summary.md" ]; then cp "$dir/summary.md" "$evidence/matrix.md"; fi
+          exit "$failed"
 
       - name: Upload platform release evidence
         if: always()
