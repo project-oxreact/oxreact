@@ -30,25 +30,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           node node_modules/playwright-core/cli.js install chromium --no-shell
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          $chrome = Split-Path (node scripts/chromium-path.mjs --path)
-          Get-ChildItem $chrome | Where-Object { $_.Name -match 'vk_|vulkan' }
-          $env:PATH = "$chrome;$env:PATH"
-          $env:OXREACT_GPU_BACKEND = "vulkan"
-          $env:OXREACT_GPU_ADAPTER = "software"
-          $env:VK_DRIVER_FILES = Join-Path $chrome 'vk_swiftshader_icd.json'
-          $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
-          Get-Content $env:VK_DRIVER_FILES
+          ./scripts/aot/windows-adapter.ps1
+      - shell: pwsh
+        run: |
+          $env:VK_LOADER_DEBUG = "driver"
           $exe = 'target/adapter/fixtures/counter-compact-bin.exe'
           if ((Get-FileHash $exe).Hash -ne 'cb9b0bd96caaf99df581bba6706df2e03b2b76342bec6eb35a277e1c8fb6b728') { throw "fixture digest mismatch" }
-          $env:VK_LOADER_DEBUG = "all"
-          $registry = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
-          if (!(Test-Path $registry)) { New-Item $registry -Force | Out-Null }
-          $icd = $env:VK_DRIVER_FILES
-          New-ItemProperty -Path $registry -Name $icd -PropertyType DWord -Value 0 | Out-Null
-          try {
-            node scripts/with-timeout.mjs 70 $exe --headless --screenshot target/check.png
-            if ($LASTEXITCODE -ne 0) { throw "Software rendering failed" }
-            Get-Item target/check.png
-          } finally {
-            Remove-ItemProperty -Path $registry -Name $icd
-          }
+          node scripts/with-timeout.mjs 70 $exe --headless --screenshot target/check.png
+          if ($LASTEXITCODE -ne 0) { throw "Software rendering failed" }
+          Get-Item target/check.png
+      - if: ${{ always() && runner.os == 'Windows' && env.OXREACT_REGISTERED_ICD != '' }}
+        shell: pwsh
+        run: |
+          ./scripts/aot/windows-adapter.ps1 -Cleanup
+          $key = Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          if ($key.GetValueNames() -contains $env:OXREACT_REGISTERED_ICD) { throw 'registration survived' }
