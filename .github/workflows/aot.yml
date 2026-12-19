@@ -220,7 +220,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then NPX=npx.cmd; else NPX=npx; fi
           node scripts/with-timeout.mjs 480 "$NPX" --yes yarn@1.22.22 --cwd vendor/excalidraw install --ignore-engines --frozen-lockfile
-          node scripts/with-timeout.mjs 1100 node tests/aot/desktop-matrix.mjs "target/aot-release/${{ matrix.id }}/apps"
+          node scripts/with-timeout.mjs 2400 node tests/aot/desktop-matrix.mjs "target/aot-release/${{ matrix.id }}/apps"
           git -C vendor/excalidraw diff --exit-code
 
       - name: Compare an eligible compiled root and a compatible React fallback

@@ -45,8 +45,12 @@ function script(name, image) {
   return steps;
 }
 
+// Windows CI renders with the software adapter. Bound its slow frames
+// independently of the startup and latency budgets in the benchmark.
+const windows = process.platform === "win32";
+
 async function reference(binaryPath, env, steps) {
-  const d = await OxreactDriver.launch({ binaryPath, env, width: 800, height: 600, timeoutMs: 30000 });
+  const d = await OxreactDriver.launch({ binaryPath, env, width: 800, height: 600, timeoutMs: windows ? 180_000 : 30_000 });
   try {
     const data = [];
     for (const s of steps) {
@@ -65,7 +69,7 @@ async function reference(binaryPath, env, steps) {
 function compact(row, env, steps, trace) {
   fs.writeFileSync(trace, JSON.stringify(steps, null, 2));
   const stdout = execFileSync(row.binary, ["--width", "800", "--height", "600", "--trace", trace],
-    { env: { ...process.env, ...env }, timeout: 45000, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+    { env: { ...process.env, ...env }, timeout: windows ? 300_000 : 45_000, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
   const result = JSON.parse(stdout.trim().split("\n").at(-1));
   assert.equal(result.shutdown, true);
   assert.equal(result.engine, "quickjs-ng");
