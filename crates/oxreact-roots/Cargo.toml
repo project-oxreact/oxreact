@@ -16,9 +16,17 @@ workspace = true
 # The analyzer and lowering. The root runtime (`oxreact-roots-run`) builds
 # without it, so no JavaScript parser reaches a compiled-root executable.
 default = ["compiler"]
-compiler = ["dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_parser", "dep:oxc_span", "dep:oxc_syntax", "dep:sha2"]
+compiler = ["dep:html5ever", "dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_parser", "dep:oxc_span", "dep:oxc_syntax", "dep:sha2"]
+# The VM-free native host (`oxreact-roots-app`): a compiled root on the
+# shared Oxreact style, layout, paint, compositor and GPU crates, with a
+# native input controller in place of the JavaScript DOM's. No engine.
+native = [
+  "dep:oxreact-assets", "dep:oxreact-layout", "dep:oxreact-paint", "dep:oxreact-compositor",
+  "dep:oxreact-gpu", "dep:winit", "dep:accesskit", "dep:accesskit_winit", "dep:pollster", "dep:png", "dep:url",
+]
 
 [dependencies]
+html5ever = { workspace = true, optional = true }
 oxreact-journal.workspace = true
 oxreact-types.workspace = true
 serde = { version = "1", features = ["derive"] }
@@ -29,6 +37,17 @@ oxc_parser = { version = "=0.158.0", optional = true }
 oxc_span = { version = "=0.158.0", optional = true }
 oxc_syntax = { version = "=0.158.0", optional = true }
 sha2 = { version = "0.10", optional = true }
+oxreact-assets = { path = "../oxreact-assets", optional = true }
+oxreact-layout = { path = "../oxreact-layout", optional = true }
+oxreact-paint = { path = "../oxreact-paint", optional = true }
+oxreact-compositor = { path = "../oxreact-compositor", optional = true }
+oxreact-gpu = { path = "../oxreact-gpu", optional = true }
+winit = { workspace = true, optional = true }
+accesskit = { workspace = true, optional = true }
+accesskit_winit = { version = "=0.34.3", default-features = false, features = ["rwh_06", "accesskit_unix", "tokio"], optional = true }
+pollster = { version = "0.4", optional = true }
+png = { version = "0.18.1", optional = true }
+url = { version = "2.5", optional = true }
 
 [[bin]]
 name = "oxreact-roots"
@@ -38,6 +57,11 @@ required-features = ["compiler"]
 [[bin]]
 name = "oxreact-roots-run"
 path = "src/bin/oxreact-roots-run.rs"
+
+[[bin]]
+name = "oxreact-roots-app"
+path = "src/bin/oxreact-roots-app.rs"
+required-features = ["native"]
 
 [[test]]
 name = "differential"
@@ -50,3 +74,7 @@ required-features = ["compiler"]
 [[test]]
 name = "runtime"
 required-features = ["compiler"]
+
+[[test]]
+name = "native"
+required-features = ["native", "compiler"]

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxreact_types::NodeId;
-use oxreact_types::journal::{AtomKind, Opcode};
+use oxreact_types::journal::{AtomKind, ElementState, Opcode};
 
 use crate::eval::{Env, Evaluator, Fault, fault};
 use crate::ir::{Action, Attr, AttrKind, Child, Element, Expr, Let, Program, Region};
@@ -109,6 +109,10 @@ pub struct RootRuntime {
     out: JournalOut,
     pub stats: Stats,
     released: bool,
+    /// Nodes detached in the current batch. RELEASE records follow every
+    /// other record of the batch, so a host can still write element state
+    /// for them (as the DOM does when it clears hover on a removed node).
+    pending_release: Vec<NodeId>,
 }
 
 /// The result of an operation: zero or more complete journal batches. The
@@ -134,6 +138,7 @@ impl RootRuntime {
             out: JournalOut::new(seed),
             stats: Stats::default(),
             released: false,
+            pending_release: Vec::new(),
         })
     }
 
@@ -188,6 +193,13 @@ impl RootRuntime {
 
     /// `root.unmount()`: detaches the subtree and releases every node.
     pub fn release(&mut self) -> Result<Batches, Fault> {
+        self.detach_root()?;
+        Ok(self.finish())
+    }
+
+    /// Removes the root's subtree and leaves the releases pending, as
+    /// `dispatch_click` does: the host flushes after its own bookkeeping.
+    pub fn detach_root(&mut self) -> Result<(), Fault> {
         let Some(root) = self.mounted.take() else {
             return fault("release of an unmounted root");
         };
@@ -195,13 +207,48 @@ impl RootRuntime {
             .record(Opcode::Remove, 0, self.container.raw(), root.id.raw(), 0u32);
         self.release_elem(root);
         self.released = true;
-        Ok(self.finish())
+        Ok(())
     }
 
     fn finish(&mut self) -> Batches {
+        for id in std::mem::take(&mut self.pending_release) {
+            self.out.record(Opcode::Release, 0, id.raw(), 0u32, 0u32);
+            self.ids.release(id);
+        }
         let batches = self.out.take();
         self.stats.records = self.out.records_written;
         batches
+    }
+
+    /// Writes the pending releases and returns every complete batch: what a
+    /// host calls after `dispatch_click` and its own records.
+    pub fn flush(&mut self) -> Batches {
+        self.finish()
+    }
+
+    /// The records written since the last batch, without the pending
+    /// releases: the host applies them to see the DOM a handler left before
+    /// it writes its own state for detached nodes.
+    pub fn take_partial(&mut self) -> Batches {
+        let batches = self.out.take();
+        self.stats.records = self.out.records_written;
+        batches
+    }
+
+    /// Nodes removed in this batch whose RELEASE is still to be written.
+    pub fn pending_releases(&self) -> &[NodeId] {
+        &self.pending_release
+    }
+
+    /// A record of the host's own (element state, focus) in the root's
+    /// stream, so both share batches and atoms.
+    pub fn host_record(&mut self, op: Opcode, a: u32, b: u32, c: u32) {
+        self.out.record(op, 0, a, b, c);
+    }
+
+    /// Whether the node is an element this root rendered.
+    pub fn owns(&self, id: NodeId) -> bool {
+        self.path_to(id).is_some()
     }
 
     fn render<'p>(&self, program: &'p Program) -> Result<VElem<'p>, Fault> {
@@ -241,6 +288,30 @@ impl RootRuntime {
         walk(self.mounted.as_ref()?, testid, &mut path).then_some(path)
     }
 
+    /// The elements from the root down to `id`, if this root rendered it.
+    fn path_to(&self, id: NodeId) -> Option<Vec<&MElem>> {
+        fn walk<'m>(e: &'m MElem, id: NodeId, path: &mut Vec<&'m MElem>) -> bool {
+            path.push(e);
+            if e.id == id {
+                return true;
+            }
+            for c in &e.children {
+                let found = match c {
+                    MSlot::Elem(child) => walk(child, id, path),
+                    MSlot::List(items) => items.iter().any(|(_, child)| walk(child, id, path)),
+                    _ => false,
+                };
+                if found {
+                    return true;
+                }
+            }
+            path.pop();
+            false
+        }
+        let mut path = Vec::new();
+        walk(self.mounted.as_ref()?, id, &mut path).then_some(path)
+    }
+
     /// Delivers a click to the element with this `data-testid`, as
     /// `HTMLElement.click()` would: React's handlers run from the target up,
     /// all with the snapshot they were rendered with, then the queued
@@ -249,19 +320,32 @@ impl RootRuntime {
         let Some(path) = self.find(testid) else {
             return fault(format!("no element with data-testid {testid:?}"));
         };
-        let disabled =
-            |e: &MElem| e.tag == "button" && e.attrs.iter().any(|(k, _)| k == "disabled");
         // click() on a disabled form control does nothing.
         if disabled(path[path.len() - 1]) {
             return Ok(Vec::new());
         }
-        // React skips onClick on disabled interactive ancestors.
-        let closures: Vec<Closure> = path
-            .iter()
-            .rev()
-            .filter(|e| !disabled(e))
-            .filter_map(|e| e.click.clone())
-            .collect();
+        let closures = closures(&path);
+        self.run_click(closures)?;
+        Ok(self.finish())
+    }
+
+    /// A trusted `click` event the host's input controller dispatched at
+    /// `target` (an element, connected, and not inside a disabled control:
+    /// the controller checked that). Runs React's handlers and renders, and
+    /// leaves the records pending: the host continues the task, then calls
+    /// `take_partial` and `flush`. Returns whether a handler ran. A target
+    /// outside the root reaches no React listener.
+    pub fn dispatch_click(&mut self, target: NodeId) -> Result<bool, Fault> {
+        let Some(path) = self.path_to(target) else {
+            return Ok(false);
+        };
+        let closures = closures(&path);
+        let ran = !closures.is_empty();
+        self.run_click(closures)?;
+        Ok(ran)
+    }
+
+    fn run_click(&mut self, closures: Vec<Closure>) -> Result<(), Fault> {
         self.stats.events += 1;
         let program = self.program.clone();
         let mut queues: Vec<Vec<Queued>> = (0..program.states.len()).map(|_| Vec::new()).collect();
@@ -284,9 +368,9 @@ impl RootRuntime {
 
     /// Processes each hook's queue in order, then renders if anything
     /// changed. React's bailout uses Object.is per hook.
-    fn process(&mut self, queues: Vec<Vec<Queued>>) -> Result<Batches, Fault> {
+    fn process(&mut self, queues: Vec<Vec<Queued>>) -> Result<(), Fault> {
         if queues.iter().all(Vec::is_empty) {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let ev = Evaluator {
             consts: &self.consts,
@@ -317,7 +401,7 @@ impl RootRuntime {
             .all(|(a, b)| a.same_value(b))
         {
             self.stats.bailouts += 1;
-            return Ok(Vec::new());
+            return Ok(());
         }
         self.state = Rc::new(next);
         let program = self.program.clone();
@@ -326,8 +410,7 @@ impl RootRuntime {
         let mut root = self.mounted.take().expect("click needs a mounted root");
         let result = self.update_elem(&mut root, tree);
         self.mounted = Some(root);
-        result?;
-        Ok(self.finish())
+        result
     }
 
     fn alloc(&mut self) -> Result<NodeId, Fault> {
@@ -347,6 +430,7 @@ impl RootRuntime {
                 let atom = self.out.intern(AtomKind::Attribute, name);
                 self.out
                     .record(Opcode::SetAttr, 0, id.raw(), atom, value.as_str());
+                self.attribute_state(id, &v.template.tag, name, true);
                 attrs.push((name.to_string(), value));
             }
         }
@@ -396,21 +480,20 @@ impl RootRuntime {
         })
     }
 
+    /// Releases top-down: the engine releases only parentless nodes, and
+    /// releasing a node detaches its children (as oxreact-dom's collector
+    /// releases ancestors first).
     fn release_elem(&mut self, e: MElem) {
+        self.pending_release.push(e.id);
         for c in e.children {
             self.release_slot(c);
         }
-        self.out.record(Opcode::Release, 0, e.id.raw(), 0u32, 0u32);
-        self.ids.release(e.id);
     }
 
     fn release_slot(&mut self, s: MSlot) {
         match s {
             MSlot::Empty => {}
-            MSlot::Text { id, .. } => {
-                self.out.record(Opcode::Release, 0, id.raw(), 0u32, 0u32);
-                self.ids.release(id);
-            }
+            MSlot::Text { id, .. } => self.pending_release.push(id),
             MSlot::Elem(e) => self.release_elem(*e),
             MSlot::List(items) => {
                 for (_, e) in items {
@@ -467,12 +550,14 @@ impl RootRuntime {
                     let atom = self.out.intern(AtomKind::Attribute, name);
                     self.out
                         .record(Opcode::SetAttr, 0, m.id.raw(), atom, value.as_str());
+                    self.attribute_state(m.id, &m.tag, name, true);
                     m.attrs[i].1 = value.clone();
                 }
                 (Some(value), None) => {
                     let atom = self.out.intern(AtomKind::Attribute, name);
                     self.out
                         .record(Opcode::SetAttr, 0, m.id.raw(), atom, value.as_str());
+                    self.attribute_state(m.id, &m.tag, name, true);
                     m.attrs.push((name.to_string(), value.clone()));
                 }
                 (None, None) => {}
@@ -486,7 +571,25 @@ impl RootRuntime {
         let atom = self.out.intern(AtomKind::Attribute, name);
         self.out
             .record(Opcode::RemoveAttr, 0, m.id.raw(), atom, 0u32);
+        self.attribute_state(m.id, &m.tag, name, false);
         m.attrs.retain(|(k, _)| k != name);
+    }
+
+    /// The DOM's attribute-change steps that write element state: a
+    /// `disabled` attribute on a form control sets `:disabled`
+    /// (oxreact-dom's `attributeChanged`). `button` is the only form
+    /// control a program may contain.
+    fn attribute_state(&mut self, id: NodeId, tag: &str, name: &str, present: bool) {
+        if name == "disabled" && tag == "button" {
+            let bit = ElementState::DISABLED.bits();
+            self.out.record(
+                Opcode::SetState,
+                0,
+                id.raw(),
+                if present { bit } else { 0 },
+                bit,
+            );
+        }
     }
 
     /// Positional reconciliation of a host element's children (React's
@@ -585,6 +688,10 @@ impl RootRuntime {
                 let at = order.iter().position(|id| *id == m.id).expect("tracked");
                 let next = order.get(at + 1).copied().unwrap_or(before);
                 if next != cursor {
+                    // A move is a removal and an insertion, as insertBefore
+                    // journals it: the engine inserts only parentless nodes.
+                    self.out
+                        .record(Opcode::Remove, 0, parent.raw(), m.id.raw(), 0u32);
                     self.insert(parent, m.id, cursor);
                     order.remove(at);
                     let to = order
@@ -610,6 +717,20 @@ impl RootRuntime {
         out.reverse();
         Ok(out)
     }
+}
+
+fn disabled(e: &MElem) -> bool {
+    e.tag == "button" && e.attrs.iter().any(|(k, _)| k == "disabled")
+}
+
+/// React's onClick listeners from the target up to the root. React skips
+/// them on disabled interactive elements (`shouldPreventMouseEvent`).
+fn closures(path: &[&MElem]) -> Vec<Closure> {
+    path.iter()
+        .rev()
+        .filter(|e| !disabled(e))
+        .filter_map(|e| e.click.clone())
+        .collect()
 }
 
 fn attr_value(kind: AttrKind, v: &Value) -> Option<String> {

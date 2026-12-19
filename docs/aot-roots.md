@@ -6,6 +6,11 @@
 M6 (UIIR), have not met their exit criteria, so this work stays experimental until they do. There is no handoff to
 React: a root is compiled before it mounts, or it stays on React the whole time.
 
+It now includes a runnable **VM-free native app** (`oxreact-roots-app`, feature `native`). An opted-in app whose whole
+document qualifies runs as a desktop window with no JavaScript engine, React, react-dom or JavaScript DOM. It uses the
+shared Oxreact style, layout, text, paint, compositor and GPU crates, and a native input controller in place of
+@oxreact/dom's. It stays opt-in and separate from every shipped binary.
+
 Code: `crates/oxreact-roots`. Fixtures, harness and evidence scripts: `tests/aot/roots/`.
 
 ## What it does
@@ -34,9 +39,12 @@ Code: `crates/oxreact-roots`. Fixtures, harness and evidence scripts: `tests/aot
    - a single text child is updated with SET_TEXT on the same node
 
    Output is ordinary version 1 journal batches. **Attach** creates the subtree off-document and inserts it into the
-   container. **Update** writes the minimal mutations. **Release** removes the subtree and sends RELEASE for every
-   node. Batches continue the host's atom table and use a reserved node-slot range. A released slot comes back with
-   the next generation only after the host acknowledges the batch that released it, as oxreact-dom's journal does.
+   container. **Update** writes the minimal mutations; a keyed move is a REMOVE followed by an INSERT, as
+   `insertBefore` journals it. **Release** removes the subtree and sends RELEASE for every node, top-down: the engine
+   releases only parentless nodes, and releasing a node detaches its children. Setting or removing `disabled` on a
+   button also writes SET_STATE `DISABLED`, as oxreact-dom does for form controls. Batches continue the host's atom
+   table and use a reserved node-slot range. A released slot comes back with the next generation only after the host
+   acknowledges the batch that released it, as oxreact-dom's journal does.
    Where JavaScript would throw or the proof did not cover a value, the runtime stops with a `Fault` instead of
    diverging. Examples: a member of `null`, a duplicate key, an array or object as a child, an exhausted slot range.
 
@@ -46,8 +54,9 @@ Code: `crates/oxreact-roots`. Fixtures, harness and evidence scripts: `tests/aot
 `+ - * / %`, `< > <= >= === !==`, `! - +`, `&& || ??` and `?:` with ECMAScript coercions: `Number::toString`,
 `StringToNumber`, string comparison by UTF-16 code unit, and array `ToString`. Array and object literals with spread.
 `.length`, indexing, `.map` and `.filter` with inline arrows. The host tags `div span p h1–h6 button ul ol li section
-main header footer nav article aside strong em small code b i label output`. The props `className htmlFor tabIndex id
-title role type lang dir name disabled hidden data-* aria-*` and `onClick`. Keyed lists whose keys are the index, or
+main header footer nav article aside strong em small code b i output` (`label` is refused: its activation behaviour
+is not modelled). The props `className htmlFor tabIndex id title role type lang dir name disabled hidden data-*
+aria-*` and `onClick`. Keyed lists whose keys are the index, or
 derived from items of module constants whose keys the compiler evaluated and found distinct, including filtered
 subsets of them and choices between them.
 
@@ -63,19 +72,72 @@ subsets of them and choices between them.
 | `render-side-effect`, `render-control-flow`, `render-phase-update` | Statements other than `const` and one final `return` in render |
 | `key-uniqueness-unproven`, `key-outside-list` | Keys from state or locals, duplicate constant keys, keys outside lists |
 | `branch-reuse-shape` | A tag that can reappear at one position with a different child-slot count (React would reset its content) |
-| `style-prop`, `form-state`, `unsupported-element`, `unsupported-event`, `unsupported-attribute`, `inner-html`, `spread-props` | Props and elements with special DOM or React behavior |
+| `style-prop`, `form-state`, `unsupported-element`, `label-activation`, `unsupported-event`, `unsupported-attribute`, `inner-html`, `spread-props` | Props and elements with special DOM or React behavior |
 | `component-props`, `mutable-module-binding`, `mutable-local`, `mutation`, `async`, `fragment`, `unsupported-operator` (`==`, `typeof`, …) | Other unmodeled constructs |
 | `entry-escape`, `entry-import`, `entry-root-not-found`, `entry-unknown` | An entry that does anything but mount the declared root |
 
-`tests/aot/roots/negatives.json` has 27 component cases and 4 entry cases. The unmodified `apps/counter` is one of them:
+`tests/aot/roots/negatives.json` has 28 component cases and 4 entry cases. The unmodified `apps/counter` is one of them:
 it calls `setHistory` inside `setCount`'s updater, so it stays on React (`setter-in-updater` at `App.tsx:15`).
+
+## The VM-free native app
+
+### When an app qualifies
+
+`oxreact-roots app <project>` decides for a whole app, by reachability after lowering. The project opts in with an
+`oxreact-roots.json` next to its `index.html`, holding one root declaration. The app qualifies only when all of these
+hold:
+
+- the root is eligible;
+- `index.html` contains exactly one script, the declared entry's module script, and no inline handlers, `javascript:`
+  URLs or frames;
+- the entry only mounts the root and imports stylesheets;
+- those stylesheets load nothing else (no `url()` or `@import`, which the bundler would rewrite).
+
+Every use of React, react-dom and the JavaScript DOM has then been lowered, and the command writes a web directory
+with no script at all: `index.html` with the entry's stylesheets linked where the entry script was, the stylesheets,
+and `/__oxreact_roots/program.json`. A project that does not qualify gets the reasons, exit status 3 and no output;
+its normal build is unchanged. `apps/counter` is undeclared and stays on React.
+
+`oxreact pack` packs the directory as it does any web build; `--runtime oxreact-roots-app --binary <out>` appends the
+pack to the app binary. `oxreact-roots-app` refuses a document that would need a JavaScript DOM, before anything
+renders: scripts of any kind, form controls, anchors, labels, dialogs, details, media, frames, templates, slots,
+`contenteditable`, `popover` or `on*` attributes.
+
+### What runs
+
+`RootHost` seeds the shared engine (`oxreact_layout::StaticDocument`, the same path the runtimes use) and a validating
+mirror from the pack's `document.bin`. The compiled root continues the document's journal. Every batch, the root's
+and the input controller's, passes `oxreact_journal::BatchDecoder::validate`, goes into the mirror and is flushed into
+the engine, which must acknowledge every record. Frames are painted by `oxreact-compositor`'s `Painter`, latched by
+its `Compositor` and rendered by `oxreact-gpu` into a winit window, or headless for screenshots. Input targets come
+from the painter's hit test (`oxreact_paint::hit_test`). AccessKit gets the engine's accessibility tree, and its Click
+and Focus actions run the element's activation and focus.
+
+The input controller (`native/ua.rs`) reimplements @oxreact/dom's `InputController` for the documents it accepts:
+
+- the hover and active chains, with their element states;
+- focus on mousedown: the first focusable ancestor, else none, and nothing when the chain holds a disabled control;
+- the click target: the common ancestor of the press and release targets, skipping disabled controls;
+- the final hover after a release;
+- keyboard: Tab and Shift+Tab in tabindex navigation order, Enter clicks on keydown, Space activates on keyup;
+- focus-visible by input modality;
+- `onInputDetach` and the removing steps: a removed focused element loses focus silently, and the hover, active and
+  focus-within chains are cleared;
+- the focus fixup when the focused element stops being focusable.
+
+Not implemented, because the accepted documents do not need them or because they are still out of scope: text
+selection by pointer (the React path asks the engine for `SelectionAtHit`), drag and drop, pointer capture, touch and
+pen, context menus, wheel and keyboard scrolling, clipboard, select-all, IME and text editing. A selection or scroll
+the React path would make is therefore not made.
 
 ## Running it
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo test -p oxreact-roots                       # 25 tests; the differential needs Node and npm install
+CARGO_BUILD_JOBS=2 cargo test -p oxreact-roots                       # 26 tests; the differential needs Node and npm install
 OXREACT_ROOTS_REQUIRE_REACT=1 cargo test -p oxreact-roots --test differential   # never skip
-node --test tests/aot/roots/                                         # tooling tests
+CARGO_BUILD_JOBS=2 cargo test -p oxreact-roots --features native     # + 9 native host tests (GPU and window gated)
+cargo build -p oxreact-roots --features native --bins                # analyzer, runner and app for the Node tests
+node --test tests/aot/roots/                                         # tooling and end-to-end tests
 cargo run -p oxreact-roots --bin oxreact-roots -- check tests/aot/roots/roots.json --out-dir target/aot/roots
 cargo build -p oxreact-roots --no-default-features --bin oxreact-roots-run --profile dist
 target/dist/oxreact-roots-run target/aot/roots/root-0.program.json --script tests/aot/roots/fixtures/counter/script.json
@@ -92,48 +154,104 @@ cd tests/aot/roots/fixtures/counter && ../../../../../target/debug/oxreact-roots
   --script script.json --out ../../../../../target/aot/roots/counter.differential.json
 ```
 
-`oxreact-roots-run` is the runnable demo. It mounts the program into a minimal host document, performs the script's
-clicks, and prints each checkpoint's markup and the journal traffic. Every batch passes oxreact-journal's validator
-first.
+`oxreact-roots-run` mounts the program into a minimal host document, performs the script's clicks, and prints each
+checkpoint's markup and the journal traffic. Every batch passes oxreact-journal's validator first.
+
+The VM-free app, from a fixture project to a window:
+
+```sh
+target/debug/oxreact-roots app tests/aot/roots/fixtures/counter --out target/aot/roots/counter-web   # exit 3, no output, if it stays on React
+target/dist/oxreact pack target/aot/roots/counter-web --out target/aot/roots/counter.oxpak
+target/debug/oxreact-roots-app target/aot/roots/counter.oxpak                     # interactive window
+target/debug/oxreact-roots-app target/aot/roots/counter.oxpak --headless \
+  --script tests/aot/roots/fixtures/counter/keyboard.json --out rec.json --screenshots shots/
+target/dist/oxreact pack target/aot/roots/counter-web --runtime target/release/oxreact-roots-app --binary counter-app
+node tests/aot/roots/native.mjs --fixture counter [--script …] [--v8]            # build, run, replay on React, compare
+node tests/aot/roots/omission.mjs --app-bin target/release/oxreact-roots-app      # app binary evidence and hot loops
+```
+
+Scripts take `click` (hit-tested at the element's center), `key` (`Tab`, `Enter`, `" "`, with `shift`), `hover`,
+`checkpoint` and `unmount` steps. A recording holds the trace, the input log, screenshots, the per-stage timing and
+the runtime's counters. `oxreact-roots-app --bench N --target <testid>` times N hit-tested clicks.
 
 ## Evidence
 
-All measurements below were taken on 2026-12-19 on Linux x86_64 with toolchain 1.98.1, at `d7b2ae4` plus the
-uncommitted `feat/compact-aot` tree.
+All measurements below were taken on 2026-12-19 on Linux x86_64 (Wayland) with toolchain 1.98.1, at `4317775` plus
+the uncommitted `feat/compact-aot` tree.
 
 ### Differential against upstream React
 
 `react-trace.mjs` runs the fixture's unmodified source in Node. It uses React 19.0.0 and react-dom 19.0.0 (production
 builds, inside `StrictMode`) on @oxreact/dom, and records every journal batch. The compiled root replays the same
 script on the same document prelude. Both streams pass through `oxreact_journal::BatchDecoder::validate` into a tree
-model of the mirror. At every checkpoint the container's subtrees must match: tags, attributes in DOM order, text, and
-**node identity**. A node either side kept must be the node the other side kept, and a node either side created must
+model of the mirror. The model is as strict as the engine's replay: an INSERT of a node that still has a parent, or a
+RELEASE of one, is an error. At every checkpoint the container's subtrees must match: tags, attributes in DOM order,
+text, element state (hover, active, focus, focus-visible, focus-within, disabled) along the container and its
+ancestors, the focused node, and **node identity**. A node either side kept must be the node the other side kept, and a node either side created must
 be new on the other. The model's serialization must also equal the JavaScript DOM's own `innerHTML`.
 
 | Fixture | Checkpoints | Result | React records / bytes | Compiled records / bytes |
 | --- | --- | --- | --- | --- |
-| `counter`: two rapid clicks, snapshot vs queued updaters, set-then-updater, bailout, disabled control, conditionals, `0 &&`, keyed constant list, non-integer division | 11 | equal | 219 / 5,894 | 263 / 6,598 |
-| `list`: filtered and reordered keyed list (moves), index-keyed log append and clear, same-tag branch reuse | 10 | equal | 218 / 5,170 | 282 / 6,194 |
+| `counter`: two rapid clicks, snapshot vs queued updaters, set-then-updater, bailout, disabled control, conditionals, `0 &&`, keyed constant list, non-integer division | 11 | equal | 219 / 5,894 | 266 / 6,646 |
+| `list`: filtered and reordered keyed list (moves), index-keyed log append and clear, same-tag branch reuse | 10 | equal | 218 / 5,170 | 288 / 6,290 |
 
 The compiled streams are larger only because they release nodes deterministically: 48 and 71 RELEASE records. On the
 React path, oxreact-dom releases detached nodes when V8 collects them, which never happened during these runs. Without
-releases, the compiled root wrote 215 records against React's 219 for `counter` and 211 against 218 for `list`. Two
-examples:
-
-- The list reversal took 4 records against React's 6.
-- Filtering to `min=3` took 14 against React's 4: 10 releases. React needs only 4 records because its removed nodes
-  stay allocated until collected.
+releases, the compiled root wrote 218 records against React's 219 for `counter` and 217 against 218 for `list`.
 
 The comparison is shown to be sensitive by mutation (`tests/differential.rs`):
 
 - A wrong static attribute diverges at `mount`.
 - Replacing queued updaters with snapshot values diverges first at `queued-updaters`.
 - Index keys instead of item keys produce identical markup but an **identity** divergence.
+- Dropping the SET_STATE `DISABLED` records diverges at `mount` on element state.
+- Releasing children before their parent, or moving a node without removing it first, is rejected by the model. The
+  native app's engine found both in the earlier prototype, which wrote releases bottom-up and moved list items with a
+  bare INSERT. The engine's replay refuses both (`InvalidRelease`, `InvalidInsert`).
+
+### The native app against React, through real input
+
+`native.mjs` builds each fixture as a VM-free app and runs its script in `oxreact-roots-app --headless`: the painter's
+hit test at the element's center, then the native input controller. The app logs every input message with its target
+as a document path. `react-replay.mjs` boots @oxreact/dom from the same pack's `document.bin` and mounts the unmodified
+component with React 19.0.0 in production. It then delivers the same messages to @oxreact/dom's own `InputController`,
+which performs hover, press, focus, click and key handling, and then runs its focus fixup. `oxreact-roots compare`
+compares the two journals checkpoint by checkpoint, as above, including element state and focus.
+
+| Script | Steps | Input messages | Result |
+| --- | --- | --- | --- |
+| `counter/script.json`: 17 clicks, unmount | 11 checkpoints | 60 | equal everywhere; both sides wrote 317 SET_STATE records |
+| `counter/keyboard.json`: Tab and Shift+Tab past a disabled button, Enter, Space, a focused button that disables itself (focus fixup), hover over a node the next update removes, mouse focus then keyboard, Tab past the end | 10 checkpoints | 43 | equal everywhere |
+| `list/script.json`: filter, reorder, select, log, clear, unmount | 10 checkpoints | 44 | equal everywhere |
+
+The comparison is shown to be sensitive by a test that drops one Space press from the log React sees: it diverges at
+`space-disables-focused`. Before the removing steps were implemented natively, the app blurred a removed focused node
+with a FOCUS record where oxreact-dom clears it silently; the record counts showed it, and the controller now matches.
+
+### Pixels against the V8 runtime
+
+With `--v8`, `native.mjs` also bundles the fixture's entry with esbuild (production). It packs the same document with
+that script in place of the program, and runs the pack on `target/dist/oxreact-runtime --headless --test-control`
+through the trace driver. The driver clicks the same `data-testid` elements and presses the same keys. Each
+checkpoint's screenshot is compared with the native app's, at 800×600 and DPR 1, with the reftest comparer's default
+tolerance:
+
+| Script | Checkpoints | Differing pixels |
+| --- | --- | --- |
+| `counter/script.json` | 10 | 0 at every checkpoint |
+| `counter/keys.json` (keyboard script without hover) | 8 | 0 at every checkpoint (focus-visible outline, disabled styling) |
+| `list/script.json` | 9 | 0 at every checkpoint |
+
+The fixtures' stylesheets have rules for `:hover`, `:active`, `:focus`, `:focus-visible`, `:disabled` and
+`:focus-within`, so the input states are visible.
 
 ### Subsystem omission (binary evidence)
 
 `tests/aot/roots/omission.mjs` reads binaries as data and fails closed on missing inputs. A runner carrying an engine
 marker makes it fail; this is tested with a synthetic binary.
+
+The runtime-only runner's figures below were measured earlier, at `d7b2ae4`, with the `dist` profile; this round did
+not rebuild `dist` binaries. The app's figures that follow are from this round.
 
 | | Bytes | gzip -9 |
 | --- | --- | --- |
@@ -154,15 +272,52 @@ marker makes it fail; this is tested with a synthetic binary.
 - **Dynamic libraries** (`ldd`): only `libc`, `libgcc_s`, the loader and the vDSO.
 - **Execution:** the stripped runner executes both fixture scripts to completion.
 
+**The VM-free app.** `node tests/aot/roots/omission.mjs --app-bin target/release/oxreact-roots-app` checks the app
+binary built with `--no-default-features --features native`:
+
+| | Bytes | gzip -9 |
+| --- | --- | --- |
+| `oxreact-roots-app`, `release` profile stripped with `strip` (the `dist` profile is `release` without line tables, stripped) | 33,180,712 | 13,829,319 |
+| V8 runtime `target/dist/oxreact-runtime` (read only) | 90,497,496 | 35,214,971 |
+| QuickJS compact runtime `target/dist/oxreact-compact` (read only) | 42,997,296 | 17,130,181 |
+| `counter` pack, VM-free (document, stylesheet, program) | 11,312 | — |
+| `counter` pack, React build of the same document | 191,552 | — |
+| `counter` program JSON in the pack | 7,871 | 1,403 |
+
+- **Dependency graph** (`-e normal,build`): 423 crates, none of `v8`, `rquickjs*`, `oxc_*`, `oxreact-js`,
+  `oxreact-compact`, `oxreact-host` or `oxreact-compiler`. The Oxreact crates are a11y, assets, canvas, compositor,
+  gpu, journal, layout, mirror, native, net, paint, roots, style, text and types. `oxreact-net` and `oxreact-native`
+  come in through `oxreact-assets`, and `oxreact-canvas` through `oxreact-gpu`: they are linked but unused.
+- **Markers:** none for V8, QuickJS, React or react-dom, @oxreact/dom or oxc. Stylo and wgpu are found, as they must
+  be, and serve as the positive control, as does the app's own name.
+- **Dynamic libraries:** libc, libm, libgcc_s, fontconfig, freetype, expat, zlib, bzip2, libpng and brotli. No engine
+  library.
+- **Execution:** the optimized app runs both fixture scripts from their packs, and a window test presents three frames
+  and exits. `oxreact pack --runtime oxreact-roots-app --binary` produces a self-contained executable that runs from its
+  appended pack.
+
+**Hot loops** (release builds, 5,000 clicks after warm-up for React; the app's numbers are means over 5,000):
+
+| Per click | `counter` `inc` | `list` `order` (keyed reversal) |
+| --- | --- | --- |
+| React 19 + react-dom + @oxreact/dom journal encoding, Node 26 V8 JIT (`bench-react.mjs`, `flushSync(click)`) | 29.0 µs, 4 records | 42.0 µs, 10 records |
+| Compiled root: handler, queue, render, reconcile, journal records (`runtimeUsPerClick`) | 15.8 µs | 16.1 µs |
+| Native app: validate into the mirror and flush into the engine | 15.0 µs | 18.6 µs |
+| Native app: style and layout | 175.8 µs | 157.8 µs |
+| Native app: paint and composite (no GPU raster) | 51.7 µs | 47.8 µs |
+| Native app: the whole hit-tested click (3 pointer messages, element lookup, frame) | 326.9 µs, 16 records | 318.5 µs, 22 records |
+
+The native click writes more records than React's update alone because it also carries the hover, active and focus
+state that @oxreact/dom's controller writes on the React path. Layout dominates and belongs to the shared engine: the
+compiled root removes the JavaScript costs, not the rendering ones.
+
 **What this proves.** For these two eligible roots, the root's state, events, rendering and journal output need no
 JavaScript engine, no React or react-dom, no JavaScript DOM and no parser. These subsystems were previously required
-on this path. They are absent from the executable that runs the root, by dependency graph, markers and load trace.
-The roadmap's question "does any app qualify for a VM-free build?" is answered **no**:
-
-- The fixtures are roots, not apps.
-- A real executable still needs the document mirror, Stylo, layout, text, paint and the compositor to show pixels, and
-  this runner links none of them.
-- No app in `apps/` is eligible; `apps/counter` stays on React.
+on this path. They are absent from the executables that run the root (the runner and the native app), by dependency
+graph, markers and load trace. The roadmap's question "does any app qualify for a VM-free build?" is answered **yes,
+for the two opted-in fixture apps**, and **no for every app in `apps/`**. The fixture apps' whole documents qualify,
+and they run as native windows whose DOM, element state, focus and pixels match upstream React on Oxreact's V8 runtime
+at every checkpoint. No app in `apps/` is eligible; `apps/counter` stays on React.
 
 ## Proof limits
 
@@ -174,20 +329,28 @@ The roadmap's question "does any app qualify for a VM-free build?" is answered *
   builds.
 - **Release timing differs by design.** The compiled root releases at unmount and on removal. React's path releases
   when V8 collects the nodes. Checkpoints compare attached trees, not release records.
-- **Events.** Only `click` is modeled, as `HTMLElement.click()`: bubbling from the target with React's disabled-control
-  skip. Pointer and keyboard sequences, focus changes on click, and `preventDefault`/`stopPropagation` are not modeled,
-  because the event object may not be read. Focus and accessibility outputs were not compared; the trees carry the same
-  `aria-*` attributes.
+- **Events.** The root itself models only `click`, as `HTMLElement.click()`: bubbling from the target with React's
+  disabled-control skip. `preventDefault`/`stopPropagation` are not modeled, because the event object may not be read.
+  Pointer and keyboard sequences, focus and element state are the native app's input controller. It was compared with
+  @oxreact/dom's controller on the scripts above, not on all input. Its omissions (text selection, drag, capture, touch
+  and pen, context menu, scrolling, clipboard, IME) are listed above. Pointer messages carry one sample and no click
+  count, so `detail`, `dblclick` and coalesced events are not exercised.
+- **The replay runs React in Node.** Node has no synchronous microtask checkpoint, so React commits a click's update
+  after the controller's whole pointerup task, where the V8 runtime commits after each listener. Final documents are
+  compared, not record order. The pixel comparison, which runs React on the V8 runtime, covers the ordering's visible
+  effect for these scripts. Accessibility trees were not compared.
 - **Runtime faults.** Some JavaScript failures are detected only at run time, and they stop the root rather than
   reproduce React's error handling. Examples: reading a property of `null`, or an array or object as a child. No
   fixture triggers one, and the compiler does not yet prove their absence by type inference.
 - **Key proofs are narrow by intent.** Keys derived from state are rejected, even though React would accept unique
   ones.
-- **Host integration does not exist.** There is no pack record, no loader in `oxreact-host` or `oxreact-compact`, no
-  geometry reads, no stylesheet handling beyond leaving document stylesheets alone, and no reserved id range agreed
-  with oxreact-dom. The host seed (`HostSeed`) is what such an integration would need to supply. Before any wiring, an
-  integration needs an issue that agrees the IR as a versioned artifact in the pack's reserved namespace and decides
-  where it lives (`oxreact-types`).
-- **No size budget is claimed.** Size is not compared with M6 UIIR or M4 runtime variants, and no performance
-  comparison was run. The only measurements are the journal traffic above and binary sizes.
-- **Not compared on Windows or macOS.** All evidence is from Linux.
+- **CLI integration does not exist.** The native app is its own binary, and `oxreact build` does not produce it. The
+  program travels as `/__oxreact_roots/program.json`, an ordinary pack entry, so the pack format is unchanged. There is
+  no loader in `oxreact-host` or `oxreact-compact`, and no React root can hand over to a compiled one. Before wiring,
+  an issue should agree the IR as a versioned artifact and decide where it lives (`oxreact-types`).
+- **Only `useState`.** `useMemo`, `useContext` and child components remain reasons; nothing was added without a
+  differential proving it.
+- **No size budget is claimed.** Size is not compared with M6 UIIR or M4 runtime variants. The hot-loop figures are
+  single-machine means, not a benchmark suite.
+- **Not compared on Windows or macOS.** All evidence is from Linux, and the window was tested on Wayland only. The
+  macOS bundle layout (`Contents/Resources/app.oxpak`) is not read automatically yet.

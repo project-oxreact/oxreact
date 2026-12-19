@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! A tree model of the document mirror, fed through oxreact-journal's own
 //! batch validator. It applies the tree opcodes (create, insert, remove,
-//! attributes, text, release) and counts the rest, so two journal streams
-//! can be compared by the document they produce.
+//! attributes, text, release), element state (SET_STATE) and focus
+//! (FOCUS), and counts the rest, so two journal streams can be compared by
+//! the document they produce. The native host also reads it as its DOM.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -29,6 +30,8 @@ pub struct Node {
     pub kind: Kind,
     pub parent: Option<u32>,
     pub children: Vec<u32>,
+    /// ElementState bits the journal set (hover, active, focus, disabled…).
+    pub state: u32,
 }
 
 /// A validated record with its strings resolved, applied after commit.
@@ -61,6 +64,8 @@ pub struct Mirror {
     highest_slot: u32,
     pub released: u64,
     pub traffic: Traffic,
+    /// The node the last FOCUS record focused, until a blur of it.
+    pub focused: Option<u32>,
 }
 
 impl Mirror {
@@ -75,6 +80,7 @@ impl Mirror {
                     kind: Kind::Document,
                     parent: None,
                     children: Vec::new(),
+                    state: 0,
                 },
             );
         }
@@ -86,6 +92,7 @@ impl Mirror {
             highest_slot: NodeId::from_raw(document).slot(),
             released: 0,
             traffic: Traffic::default(),
+            focused: None,
         })
     }
 
@@ -189,6 +196,7 @@ impl Mirror {
                 kind,
                 parent: None,
                 children: Vec::new(),
+                state: 0,
             },
         );
     }
@@ -223,7 +231,10 @@ impl Mirror {
             Opcode::CreateText => self.create(a, Kind::Text(text.unwrap_or_default())),
             Opcode::CreateNode => self.create(a, Kind::Other(b)),
             Opcode::Insert => {
-                self.detach(b);
+                // As the engine's replay: a moved node is removed first.
+                if let Some(p) = self.nodes.get(&b).and_then(|n| n.parent) {
+                    return Err(format!("insert of node {b}, still a child of {p}"));
+                }
                 let parent = self.nodes.get_mut(&a).ok_or("insert parent")?;
                 let at = if c == 0 {
                     parent.children.len()
@@ -269,13 +280,30 @@ impl Mirror {
                     *t = text.unwrap_or_default();
                 }
             }
+            Opcode::SetState => {
+                let node = self.nodes.get_mut(&a).ok_or("set_state node")?;
+                node.state = (node.state & !c) | (b & c);
+            }
+            Opcode::Focus => {
+                if b & oxreact_types::journal::FOCUS_BLUR != 0 {
+                    if self.focused == Some(a) {
+                        self.focused = None;
+                    }
+                } else {
+                    self.focused = Some(a);
+                }
+            }
             Opcode::Release => {
-                // A released node must be detached from the live tree.
+                if self.focused == Some(a) {
+                    self.focused = None;
+                }
+                // The engine's replay releases only parentless nodes (a
+                // released parent detaches its children), so a subtree is
+                // released from its top.
                 if let Some(n) = self.nodes.get(&a)
                     && let Some(p) = n.parent
-                    && self.attached(p)
                 {
-                    return Err(format!("release of attached node {a}"));
+                    return Err(format!("release of node {a}, still a child of {p}"));
                 }
                 self.detach(a);
                 let children = self
@@ -358,6 +386,31 @@ impl Mirror {
         }
     }
 
+    /// Child positions from the document to `id`, as `0/1/4`.
+    pub fn path(&self, mut id: u32) -> String {
+        let mut steps = Vec::new();
+        while let Some(parent) = self.nodes.get(&id).and_then(|n| n.parent) {
+            let at = self.nodes[&parent].children.iter().position(|c| *c == id);
+            steps.push(at.map_or("?".to_string(), |i| i.to_string()));
+            id = parent;
+        }
+        steps.reverse();
+        steps.join("/")
+    }
+
+    /// The node at a path from `path`, if it exists.
+    pub fn at_path(&self, document: u32, path: &str) -> Option<u32> {
+        let mut id = document;
+        for step in path.split('/').filter(|s| !s.is_empty()) {
+            id = *self
+                .nodes
+                .get(&id)?
+                .children
+                .get(step.parse::<usize>().ok()?)?;
+        }
+        Some(id)
+    }
+
     /// Nodes in the subtree below `id`, excluding it.
     pub fn subtree(&self, id: u32) -> Vec<u32> {
         let mut out = Vec::new();
@@ -409,7 +462,29 @@ impl Identity {
     /// attributes in order, text, and node identity against the previous
     /// checkpoints.
     pub fn compare(&mut self, l: &Mirror, lc: u32, r: &Mirror, rc: u32) -> Result<(), Divergence> {
-        self.children(l, lc, r, rc, "root")
+        self.children(l, lc, r, rc, "root")?;
+        // Hover, active and focus-within also reach the container's
+        // ancestors, which neither root owns.
+        let (mut a, mut b) = (Some(lc), Some(rc));
+        while let (Some(x), Some(y)) = (a, b) {
+            let (ls, rs) = (l.nodes[&x].state, r.nodes[&y].state);
+            if ls != rs {
+                return Err(Divergence {
+                    path: format!("container ancestor {}", l.path(x)),
+                    detail: format!("element state {ls:#x} vs {rs:#x}"),
+                });
+            }
+            (a, b) = (l.nodes[&x].parent, r.nodes[&y].parent);
+        }
+        let focus = |m: &Mirror| m.focused.filter(|f| m.attached(*f)).map(|f| m.path(f));
+        let (lf, rf) = (focus(l), focus(r));
+        if lf != rf {
+            return Err(Divergence {
+                path: "focus".into(),
+                detail: format!("focused {lf:?} vs {rf:?}"),
+            });
+        }
+        Ok(())
     }
 
     fn children(
@@ -440,6 +515,13 @@ impl Identity {
                 (Kind::Element { tag: s, attrs: sa }, Kind::Element { tag: t, attrs: ta })
                     if s == t && sa == ta =>
                 {
+                    let (ls, rs) = (l.nodes[x].state, r.nodes[y].state);
+                    if ls != rs {
+                        return Err(Divergence {
+                            path: format!("{here}<{s}>"),
+                            detail: format!("element state {ls:#x} vs {rs:#x}"),
+                        });
+                    }
                     self.children(l, *x, r, *y, &format!("{here}<{s}>"))?;
                 }
                 (k1, k2) => {

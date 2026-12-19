@@ -18,6 +18,7 @@
     { "module": "fixtures/negative/loose-equality.tsx", "export": "App", "expect": ["unsupported-operator"] },
     { "module": "fixtures/negative/branch-shape.tsx", "export": "App", "expect": ["branch-reuse-shape"] },
     { "module": "fixtures/negative/branch-shape-text.tsx", "export": "App", "expect": ["branch-reuse-shape"] },
+    { "module": "fixtures/negative/label.tsx", "export": "App", "expect": ["label-activation"] },
     { "module": "fixtures/negative/portal.tsx", "export": "App", "expect": ["unknown-import"] },
     { "module": "fixtures/negative/library.tsx", "export": "App", "expect": ["unknown-import"] },
     { "module": "fixtures/negative/render-update.tsx", "export": "App", "expect": ["render-control-flow"] },

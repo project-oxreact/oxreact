@@ -1,2 +1,22 @@
 /* SPDX-License-Identifier: MIT */
-.counter { font-family: sans-serif; }
+/* Rules for every element state the native input controller writes, so
+   screenshots compare hover, press, focus and disabled styling too. */
+body { margin: 0; font: 16px/1.4 sans-serif; background: #f6f7f9; color: #1d2430; }
+.counter { padding: 16px 24px; }
+h1 { font-size: 22px; margin: 0 0 8px; }
+output { display: block; font-size: 40px; font-weight: 700; margin-bottom: 12px; }
+output.odd { color: #9b2c2c; }
+output.even { color: #22543d; }
+.controls, .steps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+button {
+  font: inherit; padding: 6px 14px; border: 2px solid #5a6b85; border-radius: 6px;
+  background: #ffffff; color: #1d2430;
+}
+button:hover { background: #e6eefc; }
+button:active { background: #b9cdf5; }
+button:focus { border-color: #2b6cb0; }
+button:focus-visible { outline: 3px solid #d69e2e; outline-offset: 2px; }
+button:disabled { color: #a0a8b5; border-color: #cbd2dc; background: #eef0f3; }
+.step.active { background: #2b6cb0; color: #ffffff; }
+.steps:focus-within { background: #fff7e0; }
+p { margin: 4px 0; }
