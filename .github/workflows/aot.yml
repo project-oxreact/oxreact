@@ -328,6 +328,20 @@ jobs:
         shell: pwsh
         run: ./scripts/aot/windows-adapter.ps1 -Cleanup
 
+      - name: Replay effects-heavy traces on Windows WARP
+        if: ${{ !cancelled() && inputs.full_compatibility && runner.os == 'Windows' && steps.build_cli.outcome == 'success' }}
+        shell: pwsh
+        env:
+          OXREACT_GPU_BACKEND: dx12
+          OXREACT_GPU_ADAPTER: software
+        run: |
+          $rows = Get-Content -Raw target/aot-release/win32-x64/apps/fixtures.json | ConvertFrom-Json
+          $fixtures = Split-Path (Split-Path (Split-Path $rows[0].pack))
+          foreach ($variant in 'B', 'C') {
+            node scripts/with-timeout.mjs 1250 node crates/oxreact-compact/src/desktop/tests/headless.mjs target/dist/oxreact-compact.exe $fixtures $variant target
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+
       - name: Upload platform release evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
+import { workflowRun } from "../../../scripts/aot/release-evidence.mjs";
 import { repoRoot } from "./helpers.mjs";
 
 const workflowPath = path.join(repoRoot, ".github/workflows/aot.yml");
@@ -109,4 +110,24 @@ test("matrix timeout leaves time to save partial evidence before the job wrapper
   assert.ok(outerSeconds && innerMs);
   assert.ok(Number(outerSeconds[1]) * 1000 - Number(innerMs[1]) >= 60_000);
   assert.match(workflow, /for images in screenshots diffs/);
+});
+
+test("the full Windows rehearsal also replays both compact modes under DX12", () => {
+  const replay = workflow.slice(workflow.indexOf("Replay effects-heavy"), workflow.indexOf("Upload platform release"));
+  assert.match(replay, /runner.os == 'Windows'/);
+  assert.match(replay, /OXREACT_GPU_BACKEND: dx12/);
+  assert.match(replay, /OXREACT_GPU_ADAPTER: software/);
+  assert.match(replay, /foreach .*'B', 'C'/);
+  assert.match(replay, /desktop\/tests\/headless.mjs/);
+});
+
+test("build provenance records a workflow run across all platform jobs", () => {
+  assert.equal(workflowRun({}), undefined);
+  const env = { GITHUB_RUN_ID: "50489802904", GITHUB_RUN_NUMBER: "12", GITHUB_WORKFLOW: "Rehearsal" };
+  const expected = { id: "50489802904", number: "12", workflow: "Rehearsal" };
+  assert.deepEqual(workflowRun(env), expected);
+  assert.deepEqual(workflowRun({ ...env, GITHUB_RUN_ATTEMPT: "2" }), expected);
+  for (const field of Object.keys(env)) {
+    assert.throws(() => workflowRun({ ...env, [field]: "" }), /workflow run identity/);
+  }
 });
