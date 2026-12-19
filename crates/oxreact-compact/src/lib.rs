@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: MIT
 //! Experimental QuickJS-ng runtime for packed Oxreact documents.
 //!
-//! Each document has its own VM, module registry and event queue. All calls,
+//! Each window has its own VM. Its frames share a job queue. All calls,
 //! including teardown, belong on the creating thread. A checkpoint drains JS
 //! jobs, never waits for future work, and runs between host callbacks.
+
+// App-specific executables call the same desktop host as the stock binary.
+#[cfg(feature = "app-runtime")]
+extern crate self as oxreact_compact;
+#[cfg(feature = "app-runtime")]
+mod desktop;
+#[cfg(feature = "app-runtime")]
+pub mod native_runtime;
 
 pub mod bridge;
 pub mod bytecode;
 mod decimal;
+mod frames;
 mod modules;
 mod startup;
 mod workers;
@@ -20,7 +29,7 @@ use std::{
 };
 
 use oxreact_assets::Pack;
-use oxreact_types::native::NativeDispatcher;
+use oxreact_types::{DocumentId, native::NativeDispatcher};
 use rquickjs::{
     CatchResultExt, Coerced, Context, Ctx, Function, Object, Persistent, Result as JsResult,
     Runtime, Value, context::EvalOptions,
@@ -41,6 +50,8 @@ pub struct CompactDocument {
     startup: RefCell<Startup>,
     rejections: Rejections,
     deadline: Rc<Cell<Instant>>,
+    frames: Rc<frames::Frames>,
+    cursor: Cell<usize>,
     context: Context,
     bridge: Bridge,
 }
@@ -140,31 +151,11 @@ impl CompactDocument {
             },
         )));
         let context = Context::full(&runtime).map_err(display)?;
+        let frames = frames::Frames::new(&context, pack, loader.bytecode.clone(), origin)
+            .map_err(display)?;
         let (hooks, startup) = context.with(|ctx| {
             let mut boot = || -> JsResult<_> {
-                bridge.install(&ctx)?;
-                viewport(&ctx, width, height, scale)?;
-                let host: Object = ctx.globals().get("__oxreact")?;
-                host.set(
-                    "now",
-                    Function::new(ctx.clone(), move || origin.elapsed().as_secs_f64() * 1000.0)?,
-                )?;
-                host.set(
-                    "consoleWrite",
-                    Function::new(ctx.clone(), |level: String, text: String| {
-                        eprintln!("[{level}] {text}");
-                    })?,
-                )?;
-                host.set(
-                    "runClassicScript",
-                    Function::new(ctx.clone(), modules::classic)?,
-                )?;
-                host.set(
-                    "runFrameModule",
-                    Function::new(ctx.clone(), modules::frame_module)?,
-                )?;
-                decimal::install(&ctx, &host)?;
-                workers::install(&ctx, &host, pack.clone(), loader.bytecode.clone())?;
+                frames.install(&ctx, &bridge, true, false)?;
                 startup::bootstrap(&ctx, &mut loader)
             };
             boot()
@@ -176,6 +167,8 @@ impl CompactDocument {
             startup: RefCell::new(startup),
             rejections,
             deadline,
+            frames,
+            cursor: Cell::new(0),
             context,
             bridge,
         };
@@ -193,6 +186,9 @@ impl CompactDocument {
         run: impl for<'js> FnOnce(&Ctx<'js>, &Object<'js>) -> JsResult<T>,
     ) -> Result<T, String> {
         self.deadline.set(Instant::now() + Duration::from_secs(30));
+        self.frames
+            .reserve(self.context.runtime())
+            .map_err(display)?;
         self.context.with(|ctx| {
             self.hooks
                 .clone()
@@ -205,12 +201,28 @@ impl CompactDocument {
 
     fn checkpoint<'js>(&self, ctx: &Ctx<'js>, hooks: &Object<'js>) -> JsResult<()> {
         drain(ctx)?;
-        self.startup.borrow_mut().advance(ctx, hooks)?;
+        if !self.startup.borrow().complete {
+            hook(hooks, "enter")?.call::<_, ()>(())?;
+            self.startup.borrow_mut().advance(ctx, hooks)?;
+        }
         let events = self.rejections.take();
         if !events.is_empty() {
-            let report = hook(hooks, "rejection")?;
             for (promise, reason, handled) in events {
-                report.call::<_, ()>((promise.restore(ctx)?, reason.restore(ctx)?, handled))?;
+                let promise = promise.restore(ctx)?;
+                let Some(owner) = self
+                    .realms(ctx, hooks)?
+                    .into_iter()
+                    .find(|(_, h)| h.ctx().as_raw() == promise.ctx().as_raw())
+                    .map(|(_, h)| h)
+                else {
+                    continue;
+                };
+                hook(&owner, "enter")?.call::<_, ()>(())?;
+                hook(&owner, "rejection")?.call::<_, ()>((
+                    promise,
+                    reason.restore(ctx)?,
+                    handled,
+                ))?;
             }
             drain(ctx)?;
         }
@@ -220,13 +232,23 @@ impl CompactDocument {
     /// Evaluate a classic script and stringify its completion value before
     /// returning to the host. Posted tasks remain separate event-loop turns.
     pub fn eval(&self, code: &str) -> Result<String, String> {
+        self.eval_in(DocumentId::ROOT, code)
+    }
+
+    /// Evaluate in the addressed generation only. A stale or opaque target
+    /// must never fall through to the top-level document.
+    pub fn eval_in(&self, id: DocumentId, code: &str) -> Result<String, String> {
         self.enter("eval", |ctx, hooks| {
+            let owner = self.realm(ctx, hooks, id)?.ok_or_else(|| {
+                rquickjs::Exception::throw_type(ctx, "frame is no longer accessible")
+            })?;
+            hook(&owner, "enter")?.call::<_, ()>(())?;
             let mut options = EvalOptions::default();
             options.strict = false;
             options.filename = Some(modules::DOCUMENT.to_owned());
-            let result: Coerced<String> = ctx.eval_with_options(code, options)?;
+            let result: Coerced<String> = owner.ctx().eval_with_options(code, options)?;
             self.checkpoint(ctx, hooks)?;
-            hook(hooks, "flush")?.call::<_, ()>(())?;
+            self.flush_all(ctx, hooks)?;
             Ok(result.0)
         })
     }
@@ -251,44 +273,118 @@ impl CompactDocument {
         self.turn(true)
     }
 
+    fn realm<'js>(
+        &self,
+        ctx: &Ctx<'js>,
+        root: &Object<'js>,
+        id: DocumentId,
+    ) -> JsResult<Option<Object<'js>>> {
+        if id == DocumentId::ROOT {
+            Ok(Some(root.clone()))
+        } else {
+            self.frames.hooks(ctx, id)
+        }
+    }
+
+    fn realms<'js>(
+        &self,
+        ctx: &Ctx<'js>,
+        root: &Object<'js>,
+    ) -> JsResult<Vec<(DocumentId, Object<'js>)>> {
+        let mut realms = vec![(DocumentId::ROOT, root.clone())];
+        for id in self.frames.ids() {
+            if let Some(child) = self.frames.hooks(ctx, id)? {
+                realms.push((id, child));
+            }
+        }
+        Ok(realms)
+    }
+
+    fn flush_all<'js>(&self, ctx: &Ctx<'js>, root: &Object<'js>) -> JsResult<()> {
+        for (_, owner) in self.realms(ctx, root)? {
+            hook(&owner, "flush")?.call::<_, ()>(())?;
+        }
+        Ok(())
+    }
+
     fn turn(&self, frame: bool) -> Result<(), String> {
         self.enter("turn", |ctx, hooks| {
             self.checkpoint(ctx, hooks)?;
-            let task = hook(hooks, "task")?;
             let start = Instant::now();
             for _ in 0..128 {
-                let result = task.call::<_, Value>(())?;
-                if result.as_bool() == Some(false) {
+                let mut worked = false;
+                let realms = self.realms(ctx, hooks)?;
+                for offset in 0..realms.len() {
+                    let index = (self.cursor.get() + offset) % realms.len();
+                    let (_, owner) = &realms[index];
+                    hook(owner, "enter")?.call::<_, ()>(())?;
+                    let result = hook(owner, "task")?.call::<_, Value>(())?;
+                    if result.as_bool() == Some(false) {
+                        continue;
+                    }
+                    self.cursor.set(index + 1);
+                    worked = true;
+                    self.checkpoint(ctx, hooks)?;
+                    // A transaction can be extended by a request's promise jobs.
+                    if let Some(after) = result.into_function() {
+                        after.call::<_, ()>(())?;
+                        self.checkpoint(ctx, hooks)?;
+                    }
                     break;
                 }
+                if !worked || start.elapsed() >= Duration::from_millis(8) {
+                    break;
+                }
+            }
+            if frame {
+                // Snapshot every realm before calling any animation callback.
+                let mut animations = Vec::new();
+                for (id, owner) in self.realms(ctx, hooks)? {
+                    let time = hook(&owner, "beginFrame")?.call::<_, f64>(())?;
+                    animations.push((id, time));
+                }
+                for (id, time) in animations {
+                    while let Some(owner) = self.realm(ctx, hooks, id)? {
+                        hook(&owner, "enter")?.call::<_, ()>(())?;
+                        if !hook(&owner, "animation")?.call::<_, bool>((time,))? {
+                            break;
+                        }
+                        self.checkpoint(ctx, hooks)?;
+                    }
+                }
+            }
+            self.flush_all(ctx, hooks)?;
+            for (id, _) in self.realms(ctx, hooks)? {
+                let Some(owner) = self.realm(ctx, hooks, id)? else {
+                    continue;
+                };
+                hook(&owner, "enter")?.call::<_, ()>(())?;
+                if self.frames.take_resize(id) {
+                    hook(&owner, "resize")?.call::<_, ()>((self.bridge.tick().viewport.scale,))?;
+                    self.checkpoint(ctx, hooks)?;
+                    if self.realm(ctx, hooks, id)?.is_none() {
+                        continue;
+                    }
+                }
+                hook(&owner, "deliver")?.call::<_, ()>(())?;
                 self.checkpoint(ctx, hooks)?;
-                // IndexedDB request handlers may enqueue more operations from
-                // promise continuations before the transaction commits.
-                if let Some(after) = result.into_function() {
-                    after.call::<_, ()>(())?;
-                    self.checkpoint(ctx, hooks)?;
-                }
-                if start.elapsed() >= Duration::from_millis(8) {
-                    break;
-                }
             }
             if frame {
-                let time = hook(hooks, "beginFrame")?.call::<_, f64>(())?;
-                let animation = hook(hooks, "animation")?;
-                while animation.call::<_, bool>((time,))? {
-                    self.checkpoint(ctx, hooks)?;
+                for (id, _) in self.realms(ctx, hooks)? {
+                    let Some(owner) = self.realm(ctx, hooks, id)? else {
+                        continue;
+                    };
+                    hook(&owner, "beginIdle")?.call::<_, ()>(())?;
+                    while self.realm(ctx, hooks, id)?.is_some() {
+                        hook(&owner, "enter")?.call::<_, ()>(())?;
+                        if !hook(&owner, "idle")?.call::<_, bool>(())? {
+                            break;
+                        }
+                        self.checkpoint(ctx, hooks)?;
+                    }
                 }
             }
-            hook(hooks, "deliver")?.call::<_, ()>(())?;
-            self.checkpoint(ctx, hooks)?;
-            if frame {
-                hook(hooks, "beginIdle")?.call::<_, ()>(())?;
-                let idle = hook(hooks, "idle")?;
-                while idle.call::<_, bool>(())? {
-                    self.checkpoint(ctx, hooks)?;
-                }
-            }
-            hook(hooks, "flush")?.call(())
+            self.flush_all(ctx, hooks)
         })
     }
 
@@ -296,10 +392,18 @@ impl CompactDocument {
         if self.bridge.pending_work() || !self.rejections.borrow().is_empty() {
             return Some(Duration::ZERO);
         }
-        match self.enter("next wake", |_, hooks| {
-            hook(hooks, "wake")?.call::<_, Option<f64>>(())
+        match self.enter("next wake", |ctx, hooks| {
+            let mut wait = None;
+            for (_, owner) in self.realms(ctx, hooks)? {
+                if let Some(ms) = hook(&owner, "wake")?.call::<_, Option<f64>>(())?
+                    && let Ok(duration) = Duration::try_from_secs_f64(ms / 1000.)
+                {
+                    wait = Some(wait.map_or(duration, |d: Duration| d.min(duration)));
+                }
+            }
+            Ok(wait)
         }) {
-            Ok(ms) => ms.and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok()),
+            Ok(wait) => wait,
             Err(err) => {
                 eprintln!("{err}");
                 None
@@ -311,9 +415,14 @@ impl CompactDocument {
     /// Dropping without shutdown still releases all roots and the VM.
     pub fn shutdown(self) -> Result<(), String> {
         self.enter("shutdown", |ctx, hooks| {
-            hook(hooks, "shutdown")?.call::<_, ()>(())?;
+            for (id, _) in self.realms(ctx, hooks)?.into_iter().rev() {
+                if let Some(owner) = self.realm(ctx, hooks, id)? {
+                    hook(&owner, "enter")?.call::<_, ()>(())?;
+                    hook(&owner, "shutdown")?.call::<_, ()>(())?;
+                }
+            }
             drain(ctx)?;
-            hook(hooks, "flush")?.call(())
+            self.flush_all(ctx, hooks)
         })
     }
 }

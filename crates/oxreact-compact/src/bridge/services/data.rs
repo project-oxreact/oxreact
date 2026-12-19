@@ -248,6 +248,7 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
     let origin = bridge.0.borrow().url.origin().ascii_serialization();
     let registry = bridge.0.borrow().blobs.clone();
     let blobs = registry.clone();
+    let b = bridge.clone();
     host.set(
         "blobRegister",
         Function::new(
@@ -255,19 +256,31 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
             move |ctx: Ctx<'js>, view: TypedArray<'js, u8>, mime: String| {
                 let url = format!("blob:{origin}/{}", uuid(&ctx)?);
                 let bytes = copy_bytes(&view)?;
+                if !b.is_live() {
+                    return Err(js_error(&ctx, "document has been removed"));
+                }
                 blobs
                     .lock()
                     .map_err(|_| js_error(&ctx, "blob registry unavailable"))?
                     .insert(url.clone(), (bytes.into(), mime));
+                if b.document_id() != DocumentId::ROOT {
+                    b.0.borrow_mut().blob_urls.insert(url.clone());
+                }
                 Ok::<_, rquickjs::Error>(url)
             },
         )?,
     )?;
+    let b = bridge.clone();
     host.set(
         "blobRevoke",
         Function::new(ctx.clone(), move |s: String| {
+            if !b.is_live() {
+                return;
+            }
+            let key = s.split('#').next().unwrap_or_default();
+            b.0.borrow_mut().blob_urls.remove(key);
             if let Ok(mut map) = registry.lock() {
-                map.remove(s.split('#').next().unwrap_or_default());
+                map.remove(key);
             }
         })?,
     )?;

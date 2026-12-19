@@ -4,15 +4,30 @@
 
 use super::{Bridge, NodeId, js_error, json, units, value};
 use oxreact_gpu::CanvasPixels;
-use oxreact_types::render::ResourceSeq;
+use oxreact_types::{DocumentId, render::ResourceSeq};
 use rquickjs::{ArrayBuffer, Ctx, Function, Object, Result as JsResult, TypedArray, U8Clamped};
+use std::rc::Rc;
 
 type Region = ([i32; 2], [u32; 2]);
 pub type Reader = Box<dyn Fn(NodeId, ResourceSeq, Option<Region>) -> Result<CanvasPixels, String>>;
 
+pub type DocumentReader =
+    Box<dyn Fn(DocumentId, NodeId, ResourceSeq, Option<Region>) -> Result<CanvasPixels, String>>;
+pub(super) type Capture =
+    Rc<dyn Fn(DocumentId, NodeId, ResourceSeq, Option<Region>) -> Result<CanvasPixels, String>>;
+
 impl Bridge {
     pub fn set_canvas_reader(&self, reader: Reader) {
-        self.0.borrow_mut().canvas = Some(reader);
+        self.set_document_canvas_reader(Box::new(move |doc, id, seq, region| {
+            if doc != DocumentId::ROOT {
+                return Err("renderer supports only the main document".into());
+            }
+            reader(id, seq, region)
+        }));
+    }
+
+    pub fn set_document_canvas_reader(&self, reader: DocumentReader) {
+        self.0.borrow_mut().canvas = Some(reader.into());
     }
 
     fn capture(&self, id: u32, region: Option<Region>) -> Result<CanvasPixels, String> {
@@ -21,7 +36,16 @@ impl Bridge {
             .canvas
             .as_ref()
             .ok_or("canvas readback requires a renderer")?;
-        reader(NodeId::from_raw(id), state.resources.watermark(), region)
+        let sender = state
+            .resources
+            .as_ref()
+            .ok_or("document has been removed")?;
+        reader(
+            sender.document(),
+            NodeId::from_raw(id),
+            sender.watermark(),
+            region,
+        )
     }
 }
 
@@ -43,22 +67,24 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
     host.set(
         "cssParseColor",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, css: String, id: u32| {
-            let color = b.engine(|e, _| e.parse_color(NodeId::from_raw(id), &units(&css)));
+            let color = b.js_engine(&ctx, |e| e.parse_color(NodeId::from_raw(id), &units(&css)))?;
             value(&ctx, json!(color))
         })?,
     )?;
     let b = bridge.clone();
     host.set(
         "cssValidateFilter",
-        Function::new(ctx.clone(), move |css: String| {
-            b.engine(|e, _| e.validate_filter(&units(&css)))
+        Function::new(ctx.clone(), move |ctx: Ctx, css: String| {
+            b.js_engine(&ctx, |e| e.validate_filter(&units(&css)))
         })?,
     )?;
     let b = bridge.clone();
     host.set(
         "cssParseCanvasFont",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, css: String, id: u32| {
-            let font = b.engine(|e, _| e.parse_canvas_font(NodeId::from_raw(id), &units(&css)));
+            let font = b.js_engine(&ctx, |e| {
+                e.parse_canvas_font(NodeId::from_raw(id), &units(&css))
+            })?;
             value(
                 &ctx,
                 json!(font.map(|text| String::from_utf16_lossy(&text))),

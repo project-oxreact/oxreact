@@ -484,3 +484,445 @@ fn reporting_listener_failures_preserves_dispatch_and_the_original_exception() {
     assert_eq!(observed, json!([true, true, true, true, true, "edited"]));
     doc.shutdown().unwrap();
 }
+
+#[test]
+fn frame_blank_and_nested_globals() {
+    let dir = fixture(
+        "<!doctype html><body><iframe></iframe><script>globalThis.tag=frames[0].document.body.localName</script>",
+        &[],
+    );
+    let doc = open(dir.path(), false).unwrap();
+    let value = read(
+        &doc,
+        r#"(()=>{
+      const frame=document.createElement('iframe');
+      frame.name='preview';
+      document.body.append(frame);
+      const w=frame.contentWindow,d=frame.contentDocument;
+      const nested=d.body.appendChild(d.createElement('iframe'));
+      return [tag,length,preview===w,w.parent===window,w.frameElement===frame,w.top===window,
+        d===w.document,d.defaultView===w,d instanceof w.Document,w.Document!==Document,w.Array!==Array,
+        nested.contentWindow.parent===w,nested.contentWindow.top===window,d.URL,d.compatMode];
+    })()"#,
+    );
+    assert_eq!(
+        value,
+        json!([
+            "body",
+            2,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "about:blank",
+            "BackCompat"
+        ])
+    );
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn frame_navigation_modules_and_isolation() {
+    let dir = fixture(
+        r#"<!doctype html><body><script>
+      globalThis.events=[];
+      onmessage=e=>events.push([e.data,e.source===frame.contentWindow]);
+      globalThis.frame=document.createElement("iframe");
+      frame.srcdoc='<base href="/preview/"><body><script>parent.events.push(document.querySelector("p")===null); parent.postMessage("hi","*"); onload=()=>parent.events.push("child")<\/script><p>ready</p><script type=module src="./index.js"><\/script>';
+      frame.onload=()=>events.push("element");
+      onload=()=>events.push("parent");
+      document.body.append(frame);
+      globalThis.saved=frame.contentWindow;
+      globalThis.old=saved.document;
+      globalThis.ctor=saved.Array;
+      saved.marker=12;
+    </script>"#,
+        &[
+            (
+                "preview/index.js",
+                "import {v} from './module.js';parent.events.push([v,import.meta.url,document.querySelector('p').textContent]);",
+            ),
+            ("preview/module.js", "export const v='loaded'"),
+            ("served.html", "<!doctype html><p>served</p>"),
+        ],
+    );
+    for compiled in [false, true] {
+        let doc = open(dir.path(), compiled).unwrap();
+        doc.frame().unwrap();
+        let state = read(
+            &doc,
+            r#"[events,saved===frame.contentWindow,old!==saved.document,old.defaultView,saved.Array===ctor,saved.marker,saved.document.URL,saved.document.baseURI]"#,
+        );
+        assert_eq!(
+            state,
+            json!([
+                [
+                    true,
+                    ["loaded", "http://oxreact.invalid/preview/index.js", "ready"],
+                    "child",
+                    "element",
+                    "parent",
+                    ["hi", true]
+                ],
+                true,
+                true,
+                null,
+                true,
+                12,
+                "about:srcdoc",
+                "http://oxreact.invalid/preview/"
+            ])
+        );
+        doc.eval("frame.src='/served.html';frame.removeAttribute('srcdoc');frame.srcdoc='superseded';frame.removeAttribute('srcdoc')").unwrap();
+        doc.frame().unwrap();
+        doc.frame().unwrap();
+        assert_eq!(
+            read(
+                &doc,
+                "[saved===frame.contentWindow,ctor!==saved.Array,typeof saved.marker,saved.document.body.textContent,saved.location.href]"
+            ),
+            json!([
+                true,
+                true,
+                "undefined",
+                "served",
+                "http://oxreact.invalid/served.html"
+            ])
+        );
+        doc.eval(
+            r#"frame.setAttribute("sandbox","");frame.srcdoc="<script>parent.leak=1</script>""#,
+        )
+        .unwrap();
+        doc.frame().unwrap();
+        let denied = "(()=>{let err;try{saved.document}catch(e){err=e.name}return [frame.contentDocument,typeof leak,frame.contentWindow===saved,err]})()";
+        assert_eq!(
+            read(&doc, denied),
+            json!([null, "undefined", true, "SecurityError"])
+        );
+        doc.eval("frame.src='https://example.org/';frame.removeAttribute('srcdoc');frame.removeAttribute('sandbox')").unwrap();
+        doc.frame().unwrap();
+        assert_eq!(
+            read(&doc, denied),
+            json!([null, "undefined", true, "SecurityError"])
+        );
+        doc.eval("frame.removeAttribute('src')").unwrap();
+        doc.frame().unwrap();
+        assert_eq!(doc.eval("saved.document.URL").unwrap(), "about:blank");
+        doc.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn frame_preview_react_portal_and_packaged_file() {
+    let dir = vite("apps/frame-preview");
+    for compiled in [false, true] {
+        let doc = open(dir.path(), compiled).unwrap();
+        doc.frame().unwrap();
+        assert_eq!(
+            doc.eval("frames[0].document.querySelector('#draft').textContent")
+                .unwrap(),
+            "Select draft"
+        );
+        let draft = doc.frames.ids()[0];
+        click_in_frame(&doc, draft, "#draft");
+        doc.pump().unwrap();
+        let status = "document.querySelector('#status').textContent";
+        assert_eq!(doc.eval(status).unwrap(), "Draft selected");
+        click(&doc, "#update");
+        doc.frame().unwrap();
+        assert_eq!(doc.eval(status).unwrap(), "Proof 1");
+        assert!(doc.eval_in(draft, "document.title").is_err());
+        let proof = doc.frames.ids()[0];
+        doc.eval_in(
+            proof,
+            "const input=document.querySelector('input');input.focus();input.value='hello'",
+        )
+        .unwrap();
+        click_in_frame(&doc, proof, "#send");
+        doc.pump().unwrap();
+        assert_eq!(doc.focused_document().unwrap(), proof);
+        assert_eq!(doc.eval(status).unwrap(), "hello");
+        click(&doc, "#file");
+        doc.frame().unwrap();
+        doc.frame().unwrap();
+        assert_eq!(doc.eval(status).unwrap(), "File opened");
+        click(&doc, "#close");
+        doc.frame().unwrap();
+        assert_eq!(
+            read(&doc, &format!("[length,{status}]")),
+            json!([0, "Closed"])
+        );
+        assert!(doc.frames.ids().is_empty());
+        doc.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn frame_message_channels_and_removal() {
+    let dir = fixture("<!doctype html><body>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(
+        r#"globalThis.events=[];
+        const make=()=>document.body.appendChild(document.createElement("iframe"));
+        const a=make().contentWindow,b=make().contentWindow;
+        a.Function("onmessage=e=>parent.events.push([e.data,e.source===parent.frames[1]])")();
+        b.Function(`onmessage=e=>{
+          parent.events.push([e.data.tag,e.source===parent.frames[0],e.source===parent,
+              e.origin===origin,e.isTrusted,e.data instanceof Object,e.data.bytes[0]]);
+          if(e.data.tag==='own')e.source.postMessage('reply');
+        }`)();
+        a.Function(`globalThis.send=tag=>{
+          const bytes=new Uint8Array([17]);
+          parent.frames[1].postMessage({tag,bytes},{transfer:[bytes.buffer]});
+          if(bytes.byteLength)throw Error('transfer did not detach');
+        }; setTimeout(()=>send('own'),0)`)();
+        a.send('nested');
+        const removed=make();
+        removed.contentWindow.onmessage=()=>events.push("leaked");
+        removed.contentWindow.setTimeout(()=>events.push("timer"),0);
+        removed.contentWindow.postMessage("queued");
+        removed.contentWindow.postMessage({get x(){removed.remove();return 1}});
+        const skip=new ArrayBuffer(4);
+        b.postMessage("skip","https://elsewhere.test",[skip]);"#,
+    )
+    .unwrap();
+    assert_eq!(read(&doc, "[events.length,skip.byteLength]"), json!([0, 0]));
+    doc.pump().unwrap();
+    assert_eq!(
+        read(&doc, "events.sort()"),
+        json!([
+            ["nested", false, true, true, true, true, 17],
+            ["own", true, false, true, true, true, 17],
+            ["reply", true]
+        ])
+    );
+    doc.shutdown().unwrap();
+}
+
+// Resolve the same display list, transforms, clips and resource prefix as
+// the desktop presenter, without a window system or GPU.
+fn painted_hits(doc: &CompactDocument) -> oxreact_paint::HitSnapshot {
+    use oxreact_paint::{CommittedFrame, HitSnapshot, SelectionPaint, build_window_frame};
+    use oxreact_types::{
+        DocumentId,
+        render::{FrameFocus, FrameId},
+    };
+    let bridge = doc.bridge();
+    bridge.layout().unwrap();
+    let viewport = bridge.tick().viewport;
+    let watermark = bridge.resources().watermark();
+    let focus = FrameFocus {
+        active_document: doc.focused_document().unwrap(),
+        window_active: true,
+    };
+    let frame = bridge
+        .with_documents(|fragments, mirror, documents| {
+            build_window_frame(
+                DocumentId::ROOT,
+                fragments,
+                mirror,
+                watermark,
+                viewport.scale,
+                documents,
+                SelectionPaint {
+                    focus,
+                    caret_visible: true,
+                },
+            )
+        })
+        .unwrap();
+    HitSnapshot::new(&CommittedFrame {
+        id: FrameId(1),
+        viewport,
+        frame,
+        publication: None,
+        drag_overlay: None,
+        debug: None,
+    })
+}
+
+fn click_in_frame(doc: &CompactDocument, document: oxreact_types::DocumentId, selector: &str) {
+    let center = doc
+        .eval_in(
+            document,
+            &format!(
+                r#"JSON.stringify((()=>{{
+      const rect=document.querySelector('{selector}').getBoundingClientRect();
+      return [rect.x+rect.width/2,rect.y+rect.height/2];
+    }})())"#
+            ),
+        )
+        .unwrap();
+    let [x, y]: [f32; 2] = serde_json::from_str(&center).unwrap();
+    let snapshot = painted_hits(doc);
+    let point = snapshot
+        .document_to_window(document, Point { x, y })
+        .unwrap();
+    let hit = oxreact_paint::hit_test(&snapshot, point).unwrap();
+    assert_eq!(hit.document, document);
+    assert!((hit.local.x - x).abs() < 0.01 && (hit.local.y - y).abs() < 0.01);
+    for (id, kind, buttons) in [(1, "pointerdown", 1), (2, "pointerup", 0)] {
+        let message = json!({"id":id,"type":kind,"target":hit.target.raw(),"related":0,"cancelable":true,
+            "fields":{"x":hit.local.x,"y":hit.local.y,"button":0,"buttons":buttons,"pointerId":1,
+                "pointerType":"mouse","isPrimary":true,"samples":[],"boundaryUpdate":false}});
+        doc.eval_in(
+            hit.document,
+            &format!("__oxreact.dispatchInput({{...{message},time:performance.now()}})"),
+        )
+        .unwrap();
+        doc.pump().unwrap();
+    }
+}
+
+#[test]
+fn frame_sync_geometry_nested_focus_and_retired_input() {
+    let dir = fixture("<!doctype html><body>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(r#"const outer=document.createElement('iframe');
+      outer.style.cssText='width:200px;height:90px;border:4px solid;padding:6px;transform:scale(1.25);transform-origin:0 0';
+      const w=document.body.appendChild(outer).contentWindow;
+      const box=w.document.body.appendChild(w.document.createElement('div'));
+      box.style.cssText='position:fixed;right:0;bottom:0;width:25%;height:20px';
+      const media=w.matchMedia('(min-width: 150px)');
+      const measure=()=>{const r=box.getBoundingClientRect();return [w.innerWidth,w.innerHeight,media.matches,r.x,r.y,r.width,r.height]};
+    "#).unwrap();
+    assert_eq!(
+        read(&doc, "[measure(),(outer.style.width='100px',measure())]"),
+        json!([
+            [200, 90, true, 150, 70, 50, 20],
+            [100, 90, false, 75, 70, 25, 20]
+        ])
+    );
+    doc.eval(
+        r#"const nested=w.document.createElement('iframe');
+      nested.style.cssText='position:fixed;left:0;top:0;width:50%;height:50px;border:0';
+      w.document.body.append(nested);
+      outer.style.width='180px';
+      const inside=nested.contentWindow;
+      inside.document.body.innerHTML='<button>child</button>';
+      inside.document.querySelector('button').onclick=e=>window.trusted=e.isTrusted;
+      w.onresize=()=>window.lastWidth=w.innerWidth;
+    "#,
+    )
+    .unwrap();
+    assert_eq!(doc.eval("inside.innerWidth").unwrap(), "90");
+    doc.resize(800, 600, 1.25).unwrap();
+    doc.frame().unwrap();
+    let id = doc.frames.ids()[1];
+    assert_eq!(
+        read(&doc, "[lastWidth,inside.devicePixelRatio]"),
+        json!([180, 1.25])
+    );
+    click_in_frame(&doc, id, "button");
+    assert_eq!(doc.focused_document().unwrap(), id);
+    assert_eq!(
+        read(
+            &doc,
+            "[trusted,document.activeElement===outer,w.document.activeElement===nested]"
+        ),
+        json!([true, true, true])
+    );
+    let old = painted_hits(&doc);
+    doc.eval("outer.remove()").unwrap();
+    assert_eq!(
+        doc.focused_document().unwrap(),
+        oxreact_types::DocumentId::ROOT
+    );
+    assert!(old.regions.contains_document(id));
+    assert!(!painted_hits(&doc).regions.contains_document(id));
+    assert!(doc.eval_in(id, "parent.leak=true").is_err());
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn frame_shared_storage_and_receiver_local_clone() {
+    let dir = fixture(
+        "<!doctype html><body><iframe></iframe><iframe></iframe>",
+        &[],
+    );
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(r#"const first=frames[0],second=frames[1];
+      globalThis.observed=[];
+      onstorage=e=>observed.push([e.key,e.newValue,e.storageArea===sessionStorage]);
+      sessionStorage.setItem('preview','root');
+      const initial=first.sessionStorage.preview;
+      second.sessionStorage.setItem('preview','sibling');
+      const foreign=first.document.body;
+      const bytes=new Uint8Array([4,6]);
+      const copy=first.structuredClone({bytes},{transfer:[bytes.buffer]});
+      function rejected(){try {structuredClone(foreign)}catch(e){return e.name}}
+      const before=[initial,sessionStorage.preview,bytes.byteLength,copy.bytes[1],copy instanceof first.Object,copy.bytes instanceof first.Uint8Array,rejected()];
+      first.frameElement.srcdoc='<script>window.seen=sessionStorage.preview</script>';
+    "#).unwrap();
+    doc.frame().unwrap();
+    doc.frame().unwrap();
+    assert_eq!(
+        read(&doc, "[before,first.seen,observed,rejected()]"),
+        json!([
+            ["root", "sibling", 0, 6, true, true, "DataCloneError"],
+            "sibling",
+            [["preview", "sibling", true]],
+            "DataCloneError"
+        ])
+    );
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn frame_callback_generation_and_sender_at_checkpoint() {
+    let dir = fixture("<!doctype html><body>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(r#"globalThis.jobs=[];
+        const first=document.body.appendChild(document.createElement('iframe'));
+        first.contentWindow.eval(`
+           setTimeout(()=>parent.jobs.push('late timer'),0);
+           queueMicrotask(()=>parent.jobs.push('late job'));
+           Promise.resolve().then(()=>parent.jobs.push('late promise'));
+           requestAnimationFrame(()=>parent.jobs.push('late animation'))`);
+        first.remove();
+        const second=document.createElement('iframe');
+        onmessage=e=>jobs.push([e.data,e.source===second.contentWindow]);
+        second.srcdoc='<script>Promise.resolve().then(()=>parent.postMessage("promise"));queueMicrotask(()=>parent.postMessage("queue"));setTimeout(()=>parent.postMessage("task"),0)</script>';
+        document.body.append(second);
+    "#).unwrap();
+    doc.frame().unwrap();
+    doc.pump().unwrap();
+    assert_eq!(
+        read(&doc, "jobs"),
+        json!([["promise", true], ["queue", true], ["task", true]])
+    );
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn frame_exceptions_are_reported_to_their_own_window() {
+    let dir = fixture("<!doctype html><body><iframe></iframe>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    let id = doc.frames.ids()[0];
+    doc.eval("globalThis.events=[]; onerror=()=>events.push('parent'); onunhandledrejection=()=>events.push('parent')").unwrap();
+    doc.eval_in(id,r#"addEventListener('unhandledrejection',e=>{e.preventDefault();parent.events.push(e.reason.message)});
+        addEventListener('error',e=>{e.preventDefault();parent.events.push(e.error.message)});
+        Promise.reject(new Error('reject'));
+        queueMicrotask(()=>{throw new Error('microtask')});
+        setTimeout(()=>{throw Error('timer')},0);
+        requestAnimationFrame(()=>{throw Error('raf')});
+    "#).unwrap();
+    doc.frame().unwrap();
+    assert_eq!(
+        read(&doc, "events"),
+        json!(["microtask", "reject", "timer", "raf"])
+    );
+    doc.eval(
+        "globalThis.savedHost=frames[0].__oxreact.now;document.querySelector('iframe').remove()",
+    )
+    .unwrap();
+    assert!(doc.eval("savedHost()").unwrap_err().contains("removed"));
+    doc.shutdown().unwrap();
+}

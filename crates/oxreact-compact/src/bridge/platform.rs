@@ -214,6 +214,13 @@ pub(super) fn install<'js>(b: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) -> Js
                         "close" => WindowOp::Close,
                         "relaunch" => WindowOp::Relaunch,
                         "exit" => WindowOp::Exit(i32::from_js(&ctx, value)?),
+                        "menu" => {
+                            let template = String::from_js(&ctx, value)?;
+                            let menu = menu::parse_menu(&template).map_err(|error| {
+                                js_error(&ctx, format!("invalid menu: {error}"))
+                            })?;
+                            WindowOp::SetMenu(menu)
+                        }
                         _ => return Err(js_error(&ctx, "unsupported compact window operation")),
                     };
                     channel.send(id, HostRequest::Window { id, op });

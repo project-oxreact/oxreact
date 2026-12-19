@@ -375,7 +375,7 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
             move |ctx: Ctx<'js>, property: String, text: String| {
                 value(
                     &ctx,
-                    json!(b.engine(|e, _| e.specified_value(&property, &text))),
+                    json!(b.js_engine(&ctx, |e| e.specified_value(&property, &text))?),
                 )
             },
         )?,
@@ -387,7 +387,7 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
             value(
                 &ctx,
                 json!(
-                    b.engine(|e, _| e.parse_rule(&units(&text)))
+                    b.js_engine(&ctx, |e| e.parse_rule(&units(&text)))?
                         .map(|s| String::from_utf16_lossy(&s))
                 ),
             )
@@ -396,15 +396,15 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
     let b = bridge.clone();
     host.set(
         "cssSupports",
-        Function::new(ctx.clone(), move |text: String| {
-            b.engine(|e, _| e.css_supports(&units(&text)))
+        Function::new(ctx.clone(), move |ctx: Ctx, text: String| {
+            b.js_engine(&ctx, |e| e.css_supports(&units(&text)))
         })?,
     )?;
     let b = bridge.clone();
     host.set(
         "matchMedia",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, text: String| {
-            let (media, matches) = b.engine(|e, _| e.evaluate_media(&units(&text)));
+            let (media, matches) = b.js_engine(&ctx, |e| e.evaluate_media(&units(&text)))?;
             value(
                 &ctx,
                 json!({"media":String::from_utf16_lossy(&media),"matches":matches}),

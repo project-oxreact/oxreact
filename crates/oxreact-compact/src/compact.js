@@ -2,16 +2,26 @@
 // Private entry point. The Rust side roots only the returned callbacks.
 import { installDecimal } from "./decimal.js";
 import * as dom from "./index.js";
+import { reflectedEvent } from "./handlers.js";
 import { Journal } from "./journal.js";
 
 // A realm-local structured clone for MessageChannel, history and performance.
 // Keep the object graph, including shared backing stores and cyclic collections.
+const tagOf = Function.call.bind(Object.prototype.toString);
+const arrayBufferLength = Function.call.bind(Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get);
+function isBuffer(value) {
+  try { arrayBufferLength(value); return true; } catch { return false; }
+}
+const views = new Map([Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
+  Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array]
+  .map(type => ["[object " + type.name + "]", type]));
+
 function cloneMessage(value, transfers = []) {
   const seen = new Map();
   const detach = new Set();
   const fail = () => { throw new dom.DOMException("Cannot clone this value", "DataCloneError"); };
   for (const buffer of transfers) {
-    if (!(buffer instanceof ArrayBuffer) || buffer.detached || detach.has(buffer)) fail();
+    if (!isBuffer(buffer) || buffer.detached || detach.has(buffer)) fail();
     detach.add(buffer);
   }
   function copy(input) {
@@ -19,25 +29,26 @@ function cloneMessage(value, transfers = []) {
     if (input === null || typeof input !== "object") return input;
     if (seen.has(input)) return seen.get(input);
     let result;
-    if (input instanceof ArrayBuffer) {
+    if (isBuffer(input)) {
       if (input.detached) fail();
-      result = input.slice(0);
+      result = new ArrayBuffer(arrayBufferLength(input));
+      new Uint8Array(result).set(new Uint8Array(input));
     } else if (ArrayBuffer.isView(input)) {
       const buffer = copy(input.buffer);
-      result = input instanceof DataView
+      result = tagOf(input) === "[object DataView]"
         ? new DataView(buffer, input.byteOffset, input.byteLength)
-        : new input.constructor(buffer, input.byteOffset, input.length);
-    } else if (input instanceof Date) result = new Date(input.getTime());
-    else if (input instanceof RegExp) result = new RegExp(input.source, input.flags);
-    else if (input instanceof Map) {
+        : new (views.get(tagOf(input)))(buffer, input.byteOffset, input.length);
+    } else if (tagOf(input) === "[object Date]") result = new Date(input.getTime());
+    else if (tagOf(input) === "[object RegExp]") result = new RegExp(input.source, input.flags);
+    else if (tagOf(input) === "[object Map]") {
       result = new Map();
       seen.set(input, result);
       for (const [key, item] of input) result.set(copy(key), copy(item));
-    } else if (input instanceof Set) {
+    } else if (tagOf(input) === "[object Set]") {
       result = new Set();
       seen.set(input, result);
       for (const item of input) result.add(copy(item));
-    } else if (input instanceof Error) {
+    } else if (tagOf(input) === "[object Error]") {
       result = new Error(input.message);
       result.name = input.name;
       result.stack = input.stack;
@@ -99,13 +110,113 @@ function installErrors(host) {
   };
 }
 
-export function start(id, quirks, batches, url, links) {
-  const host = globalThis.__oxreact;
+// A browsing context keeps one external WindowProxy across navigations.
+// Opaque contexts have no reachable inner global, including through reflection.
+function browsingContext(parent) {
+  let inner;
+  function current() {
+    if (!inner) throw new dom.DOMException("Blocked access to a cross-origin frame", "SecurityError");
+    return inner;
+  }
+  const view = new Proxy(Object.create(null), {
+    get(_, key) {
+      if (!inner) {
+        if (key === "window" || key === "self" || key === "frames") return view;
+        if (key === "parent") return parent;
+        if (key === "top") return parent.top;
+        if (key === "length") return 0;
+        if (key === "closed") return false;
+      }
+      return Reflect.get(current(), key);
+    },
+    set: (_, key, value) => Reflect.set(current(), key, value),
+    has: (_, key) => Reflect.has(current(), key),
+    ownKeys: () => Reflect.ownKeys(current()),
+    getOwnPropertyDescriptor(_, key) {
+      const d = Reflect.getOwnPropertyDescriptor(current(), key);
+      return d && { ...d, configurable: true };
+    },
+    defineProperty: (_, key, desc) => Reflect.defineProperty(current(), key, desc),
+    deleteProperty: (_, key) => Reflect.deleteProperty(current(), key),
+    getPrototypeOf: () => inner ? Reflect.getPrototypeOf(inner) : null,
+    setPrototypeOf: (_, proto) => Reflect.setPrototypeOf(current(), proto),
+    preventExtensions: () => false,
+  });
+  return { view, select(global) { inner = global; } };
+}
+
+// QuickJS runs jobs for all contexts on a single runtime queue. Its native
+// promise hook only brackets thenable resolution, not reaction callbacks.
+// Retain the entered window for child callbacks without introducing a job
+// or another promise, and discard callbacks queued by a retired document.
+const enqueueMicrotask = globalThis.queueMicrotask;
+const then = Promise.prototype.then;
+const apply = Reflect.apply;
+
+export function start(id, quirks, batches, url, links, frame, raw = globalThis) {
+  const opaque = frame?.opaque;
+  const view = frame && !opaque ? frame.slot.view : raw;
+  if (frame) {
+    frame.slot.select(opaque ? null : raw);
+    raw.globalThis = view;
+  }
+  const group = frame?.group ?? { active: view, windows: new WeakMap() };
+  const enter = () => { group.active = view; };
+  let live = true;
+  let retired = false;
+  function entered(callback) {
+    if (typeof callback !== "function") return callback;
+    return function (...args) {
+      if (!live) return;
+      const previous = group.active;
+      enter();
+      try { return apply(callback, this, args); }
+      finally { group.active = previous; }
+    };
+  }
+  const host = raw.__oxreact;
+  // A reference saved before navigation can outlive the native document.
+  // Guard the callee, including the initial about:blank realm on reuse.
+  if (frame) {
+    for (const key of Object.keys(host)) {
+      const binding = host[key];
+      if (typeof binding !== "function") continue;
+      host[key] = function (...args) {
+        if (retired) throw new TypeError("Frame document has been removed");
+        return apply(binding, this, args);
+      };
+    }
+  }
+  const { createFrame, removeFrame } = host;
+  delete host.createFrame;
+  delete host.removeFrame;
+  if (frame) {
+    host.flushParents = frame.flushParents;
+    for (const name of ["runClassicScript", "runFrameModule"]) {
+      host[name] = entered(host[name]);
+    }
+    const methods = {
+      then(fulfilled, rejected) {
+        return apply(then, this, [entered(fulfilled), entered(rejected)]);
+      },
+    };
+    Object.defineProperty(Promise.prototype, "then", { value: methods.then });
+  }
   installErrors(host);
   const tasks = [];
   let timer = null, dispatchRejection;
   host.setRejectionDispatcher = callback => { dispatchRejection = callback; };
-  host.queueMicrotask = globalThis.queueMicrotask;
+  function invoke(callback, ...args) {
+    try { callback(...args); }
+    catch (error) {
+      if (!frame) throw error;
+      if (live) host.reportScriptError(error);
+    }
+  }
+  host.queueMicrotask = frame ? callback => {
+    if (typeof callback !== "function") throw new TypeError("queueMicrotask requires a callback");
+    enqueueMicrotask(entered(() => invoke(callback)));
+  } : enqueueMicrotask;
   host.postTask = (callback, afterMicrotasks) => {
     if (typeof callback !== "function") throw new TypeError("postTask requires a callback");
     tasks.push({ callback, afterMicrotasks });
@@ -113,7 +224,10 @@ export function start(id, quirks, batches, url, links) {
   host.armTimer = deadline => { timer = deadline; };
   host.cloneMessage = cloneMessage;
   const document = dom.bootstrapDocument(new Journal(host.flush), id, quirks, batches);
-  dom.installDOM(globalThis, document, { url });
+  dom.installDOM(view, document, frame ? {
+    url, fallbackBase: frame.base, parent: frame.parent, top: frame.parent.top, frameElement: frame.element,
+  } : { url });
+  reflectedEvent(view, "resize");
   dom.installDocumentBindings(globalThis, document, host);
   dom.installCSSOM(document, host, links);
   const scroll = dom.installScroll(globalThis, document);
@@ -137,11 +251,87 @@ export function start(id, quirks, batches, url, links) {
   dom.installCanvas(globalThis, document, host);
   host.bindDelivery(dom, document, { scroll, media, observers, fonts, network, native, platform });
 
+  const slots = new Map();
+  const flushParents = () => {
+    frame?.flushParents();
+    dom.flushDocument(document);
+  };
+  function attach(node, element, base, url, quirks, opaque, reuse) {
+    if (!live) throw new TypeError("Detached frame owner");
+    let slot = slots.get(node);
+    if (!slot) slots.set(node, slot = browsingContext(view));
+    flushParents();
+    return createFrame(node, {element, base, url, quirks, opaque, reuse, slot, group, parent: view, flushParents});
+  }
+  function detach(node) {
+    slots.delete(node);
+    removeFrame(node);
+  }
+
+  if (!opaque) {
+    const dispatch = dom.installFrameMessaging(view, document, host, (target, origin, data, transfers) => {
+      const receiver = group.windows.get(target);
+      if (!receiver) throw new TypeError("postMessage requires a Window receiver");
+      const source = group.active;
+      if (group.windows.get(source)?.live()) receiver.enqueue(source, origin, data, transfers);
+    });
+    // Serialize synchronously into the receiving realm. Getters may cause a
+    // navigation. Delivery belongs to this generation, never its successor.
+    const origin = view.origin;
+    group.windows.set(view, {
+      live: () => live,
+      enqueue(source, target, data, transfers) {
+        const copy = cloneMessage(data, transfers);
+        if (!live || (target !== "*" && target !== "/" && target !== origin)) return;
+        host.postTask(() => { if (live) dispatch("message", copy, origin, source); });
+      },
+    });
+    dom.installFrames(view, document, attach, detach, frame ? host.frameDimension : undefined);
+  }
+  let content;
+  if (frame) {
+    content = { window: frame.slot.view };
+    if (url === "about:blank" || url === "about:blank#blocked") dom.finishDocumentStartup(document);
+    else if (!opaque) content.write = dom.frameWriter(document);
+  }
+
+  function close() {
+    if (!live) return;
+    live = false;
+    host.workerShutdown?.();
+    drainIndexedDB?.();
+    if (network && host.storageFlush && !network.flushLocalStorage()) throw new Error("localStorage flush failed");
+    tasks.length = 0;
+    slots.clear();
+  }
   const reported = new WeakSet();
   let lastTimer = false, lastWorker = false;
   return {
+    document, content, restart: start, enter,
+    focused: () => dom.focusedFrameDocument(document),
+    retire() {
+      try {
+        dom.retireFrameDocument(document);
+        close();
+      } finally {
+        retired = true;
+      }
+      // Pending async continuations can still reference their old global.
+      // Sever its links to the parent and any replacement inner window.
+      for (const key of ["window", "self", "globalThis", "top", "parent", "frameElement"]) {
+        if (Object.getOwnPropertyDescriptor(raw, key)?.configurable) {
+          Object.defineProperty(raw, key, {
+            value: key === "frameElement" ? null : raw,
+            writable: true, configurable: true, enumerable: true,
+          });
+        }
+      }
+    },
     finish: () => dom.finishDocumentStartup(document),
-    resize: () => dom.notifyWindowResize(globalThis),
+    resize(scale) {
+      if (frame) raw.devicePixelRatio = scale;
+      dom.notifyWindowResize(view);
+    },
     flush: () => dom.flushDocument(document),
     deliver() {
       dom.flushDocument(document);
@@ -164,7 +354,7 @@ export function start(id, quirks, batches, url, links) {
       lastWorker = false;
       if (due && (!lastTimer || !tasks.length)) {
         lastTimer = true;
-        timing.fireTimer();
+        invoke(timing.fireTimer);
       } else if (tasks.length) {
         lastTimer = false;
         const { callback, afterMicrotasks } = tasks.shift();
@@ -186,24 +376,21 @@ export function start(id, quirks, batches, url, links) {
     animation(time) {
       const callback = timing.nextAnimation();
       if (!callback) return false;
-      callback(time);
+      invoke(callback, time);
       return true;
     },
     beginIdle: () => timing.beginIdle(host.now() + 4),
     idle() {
       const callback = timing.nextIdle();
       if (!callback) return false;
-      callback();
+      invoke(callback);
       return true;
     },
     shutdown() {
-      host.workerShutdown?.();
       dom.dispatchWindowState(document, false, false);
       globalThis.dispatchEvent(new dom.Event("pagehide"));
       globalThis.dispatchEvent(new dom.Event("unload"));
-      drainIndexedDB?.();
-      if (network && host.storageFlush && !network.flushLocalStorage()) throw new Error("localStorage flush failed");
-      tasks.length = 0;
+      close();
     },
   };
 }

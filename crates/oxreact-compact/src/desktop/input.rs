@@ -5,7 +5,7 @@ use std::sync::Arc;
 use accesskit::{ActionData, ActionRequest};
 use oxreact_compact::CompactDocument;
 use oxreact_compositor::{HitSnapshots, ScrollOffsets};
-use oxreact_types::{NodeId, Point, host::DeltaMode};
+use oxreact_types::{DocumentId, NodeId, Point, host::DeltaMode};
 use serde_json::{Value, json};
 use winit::{
     event::{Ime, MouseButton, MouseScrollDelta, WindowEvent},
@@ -23,7 +23,15 @@ pub(super) struct Input {
     position: Point,
     buttons: u16,
     composing: bool,
+    pointer_document: Option<DocumentId>,
+    pointer_id: i32,
     request: u32,
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    pub received: Option<std::time::Instant>,
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    pub samples: Vec<super::control::Sample>,
+    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    pub menu: Option<std::rc::Rc<std::cell::RefCell<super::control::menu::Commands>>>,
 }
 
 impl Input {
@@ -35,14 +43,23 @@ impl Input {
             position: Point::default(),
             buttons: 0,
             composing: false,
+            pointer_document: None,
+            pointer_id: 1,
             request: 0,
+            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            received: None,
+            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            samples: vec![],
+            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            menu: None,
         }
     }
 
     fn send(
         &mut self,
         doc: &CompactDocument,
-        kind: &str,
+        kind: &'static str,
+        document: DocumentId,
         target: NodeId,
         mut fields: Value,
     ) -> Result<bool> {
@@ -55,13 +72,39 @@ impl Input {
             "id": self.request, "target": target.raw(), "related": 0, "type": kind,
             "cancelable": true, "fields": fields,
         });
-        let result = doc.eval(&format!(
-            "__oxreact.dispatchInput({{...{message},time:performance.now()}})"
-        ))?;
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        if let Some(received) = self.received {
+            self.samples.push(super::control::Sample {
+                request: self.request,
+                kind,
+                received,
+                dispatched: std::time::Instant::now(),
+                after_tick: doc.bridge().tick().sequence,
+            });
+        }
+        let result = doc.eval_in(
+            document,
+            &format!("__oxreact.dispatchInput({{...{message},time:performance.now()}})"),
+        )?;
         doc.pump()?;
-        result
+        let prevented: bool = result
             .parse()
-            .map_err(|_| format!("invalid {kind} dispatch result {result:?}"))
+            .map_err(|_| format!("invalid {kind} dispatch result {result:?}"))?;
+        // The focused frame gets first refusal. Only an uncancelled key
+        // can select a command from this window's live template.
+        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        if !prevented
+            && kind == "keydown"
+            && !self.composing
+            && let Some(menu) = &self.menu
+            && let Some(code) = fields["code"].as_str()
+        {
+            let command = menu.borrow().key(code, self.modifiers);
+            if let Some(id) = command {
+                super::control::menu::activate(doc, &id)?;
+            }
+        }
+        Ok(prevented)
     }
 
     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
@@ -80,6 +123,9 @@ impl Input {
         };
         match method {
             "input.pointer" => {
+                self.pointer_id =
+                    serde_json::from_value(p.get("pointerId").cloned().unwrap_or(json!(1)))
+                        .map_err(super::message)?;
                 self.position = Point {
                     x: number("x")? as f32,
                     y: number("y")? as f32,
@@ -111,7 +157,7 @@ impl Input {
                     "up" => "keyup",
                     _ => return Err("invalid key event".into()),
                 };
-                self.send(doc,event,NodeId::NONE,json!({"key":p["key"],"code":p["code"],"location":0,"repeat":false,"isComposing":self.composing}))?;
+                self.send(doc,event,doc.focused_document()?,NodeId::NONE,json!({"key":p["key"],"code":p["code"],"location":0,"repeat":false,"isComposing":self.composing}))?;
             }
             "input.ime" => {
                 let text = p["text"].as_str().unwrap_or_default().to_owned();
@@ -131,32 +177,75 @@ impl Input {
         Ok(())
     }
 
-    fn pointer(&mut self, doc: &CompactDocument, kind: &str, button: i16) -> Result<NodeId> {
+    fn pointer(
+        &mut self,
+        doc: &CompactDocument,
+        kind: &'static str,
+        button: i16,
+    ) -> Result<NodeId> {
         self.pointer_with_count(doc, kind, button, None)
     }
     fn pointer_with_count(
         &mut self,
         doc: &CompactDocument,
-        kind: &str,
+        kind: &'static str,
         button: i16,
         count: Option<u64>,
     ) -> Result<NodeId> {
-        let point = self.position;
-        let target = self
-            .hits
-            .latest()
-            .and_then(|snapshot| oxreact_paint::hit_test(&snapshot, point))
-            .map_or(NodeId::NONE, |hit| hit.target);
-        let mut fields = json!({
-            "x":point.x, "y":point.y, "button":button, "buttons":self.buttons,
-            "pointerId":1, "pointerType":"mouse", "isPrimary":true, "samples":[],
-            "pressure":if self.buttons == 0 {0.0} else {0.5}, "boundaryUpdate":false,
-        });
-        if let Some(n) = count {
-            fields["clickCount"] = n.into()
+        let snapshot = self.hits.latest();
+        let hit = snapshot
+            .as_ref()
+            .and_then(|s| oxreact_paint::hit_test(s, self.position));
+        let (mut document, mut point, mut target) = hit
+            .map_or((DocumentId::ROOT, self.position, NodeId::NONE), |hit| {
+                (hit.document, hit.local, hit.target)
+            });
+        // A document may capture a pointer even as it leaves its iframe.
+        // Never dispatch an old node number in a replacement document.
+        if let Some(previous) = self.pointer_document
+            && previous != document
+            && doc.bridge().document(previous).is_some()
+            && let Some(local) = snapshot
+                .as_ref()
+                .and_then(|s| s.document_point(previous, self.position))
+        {
+            if doc.eval_in(
+                previous,
+                &format!("__oxreact.capturesPointer({})", self.pointer_id),
+            )? == "true"
+            {
+                document = previous;
+                point = local;
+                target = NodeId::NONE;
+            } else {
+                self.send(
+                    doc,
+                    "pointermove",
+                    previous,
+                    NodeId::NONE,
+                    self.pointer_fields(local, -1),
+                )?;
+            }
         }
-        self.send(doc, kind, target, fields)?;
+        if doc.bridge().document(document).is_none() {
+            self.pointer_document = None;
+            return Ok(NodeId::NONE);
+        }
+        self.pointer_document = Some(document);
+        let mut fields = self.pointer_fields(point, button);
+        if let Some(n) = count {
+            fields["clickCount"] = n.into();
+        }
+        self.send(doc, kind, document, target, fields)?;
         Ok(target)
+    }
+
+    fn pointer_fields(&self, point: Point, button: i16) -> Value {
+        json!({
+            "x":point.x,"y":point.y,"button":button,"buttons":self.buttons,
+            "pointerId":self.pointer_id,"pointerType":"mouse","isPrimary":true,"samples":[],
+            "pressure":if self.buttons == 0 {0.0} else {0.5},"boundaryUpdate":false,
+        })
     }
 
     fn button(&mut self, doc: &CompactDocument, button: MouseButton, pressed: bool) -> Result<()> {
@@ -214,11 +303,14 @@ impl Input {
         let Some(hit) = oxreact_paint::hit_test(&snapshot, point) else {
             return Ok(());
         };
+        if doc.bridge().document(hit.document).is_none() {
+            return Ok(());
+        }
         let fields = json!({
-            "x":point.x, "y":point.y, "deltaX":delta[0], "deltaY":delta[1], "deltaZ":0,
+            "x":hit.local.x, "y":hit.local.y, "deltaX":delta[0], "deltaY":delta[1], "deltaZ":0,
             "deltaMode":mode as u8,
         });
-        if !self.send(doc, "wheel", hit.target, fields)? {
+        if !self.send(doc, "wheel", hit.document, hit.target, fields)? {
             self.scroll.wheel(&snapshot, &hit.scroll_chain, delta, mode);
         }
         Ok(())
@@ -275,7 +367,7 @@ impl Input {
                 } else {
                     "keyup"
                 };
-                self.send(doc, kind, NodeId::NONE, json!({
+                self.send(doc, kind,doc.focused_document()?, NodeId::NONE, json!({
                     "key":key, "code":code, "location":location, "repeat":event.repeat, "isComposing":self.composing,
                 }))?;
             }
@@ -300,6 +392,7 @@ impl Input {
                 self.send(
                     doc,
                     "ime",
+                    doc.focused_document()?,
                     NodeId::NONE,
                     json!({"kind":kind,"text":text,"selection":selection}),
                 )?;
@@ -320,7 +413,7 @@ impl Input {
         if request.target_tree != accesskit::TreeId::ROOT {
             return Ok(());
         }
-        let Some(id) = doc.bridge().accessibility_target(request.target_node) else {
+        let Some(id) = doc.bridge().accessibility_node(request.target_node) else {
             return Ok(());
         };
         let mut action = format!("{:?}", request.action);
@@ -333,13 +426,25 @@ impl Input {
                 let scale = doc.bridge().tick().viewport.scale;
                 json!([p.x / scale, p.y / scale])
             }
-            Some(ActionData::SetTextSelection(_) | ActionData::CustomAction(_)) => return Ok(()),
+            Some(ActionData::SetTextSelection(selection)) => {
+                let Some(offsets) = doc
+                    .bridge()
+                    .accessibility_selection(request.target_node, &selection)
+                else {
+                    return Ok(());
+                };
+                json!(offsets)
+            }
+            Some(ActionData::CustomAction(_)) => return Ok(()),
             _ => Value::Null,
         };
-        doc.eval(&format!(
-            "__oxreact.performAccessibility({}, {action:?}, performance.now(), {data})",
-            id.raw()
-        ))?;
+        doc.eval_in(
+            id.document,
+            &format!(
+                "__oxreact.performAccessibility({}, {action:?}, performance.now(), {data})",
+                id.node.raw()
+            ),
+        )?;
         doc.pump()
     }
 }

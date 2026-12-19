@@ -6,9 +6,10 @@ use oxreact_net::{Allowlist, Data, Event, Redirect, Request, Response, Transport
 use rquickjs::{Array, IntoJs};
 use std::collections::VecDeque;
 
-struct Net {
+pub(in crate::bridge) struct Net {
     pack: Arc<Pack>,
     url: Url,
+    opaque: bool,
     entry: String,
     blobs: Blobs,
     transport: Transport,
@@ -31,8 +32,14 @@ impl Net {
         let demand = s.signal.demand.clone();
         transport.set_waker(move || demand.request_frame());
         Self {
-            pack: s.engine.borrow_owner().clone(),
+            pack: s
+                .engine
+                .as_ref()
+                .expect("live document during install")
+                .borrow_owner()
+                .clone(),
             url: s.url.clone(),
+            opaque: s.frame.opaque,
             entry: s.manifest["entry_html"]
                 .as_str()
                 .unwrap_or("/index.html")
@@ -75,6 +82,7 @@ impl Net {
                 let (bytes, mime) = registry.get(url.as_str()).ok_or(())?;
                 Some((mime.clone(), bytes.to_vec()))
             }
+            _ if self.opaque => return Err(()),
             _ if url.origin() != self.url.origin() => {
                 self.transport.fetch(id, request);
                 return Ok(());
@@ -199,9 +207,21 @@ fn packet<'js>(ctx: &Ctx<'js>, (id, event): (u32, Event)) -> JsResult<Array<'js>
     Ok(a)
 }
 
+impl Bridge {
+    fn network<R>(&self, ctx: &Ctx<'_>, call: impl FnOnce(&mut Net) -> R) -> JsResult<R> {
+        let mut state = self.0.borrow_mut();
+        let net = state
+            .network
+            .as_mut()
+            .ok_or_else(|| js_error(ctx, "document has been removed"))?;
+        Ok(call(net))
+    }
+}
+
 pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) -> JsResult<()> {
-    let net = Rc::new(RefCell::new(Net::new(&bridge.0.borrow())));
-    let n = net.clone();
+    let net = Net::new(&bridge.0.borrow());
+    bridge.0.borrow_mut().network = Some(net);
+    let n = bridge.clone();
     host.set(
         "fetchStart",
         Function::new(
@@ -220,96 +240,102 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
                     })
                     .collect::<JsResult<_>>()?;
                 let body = body.as_ref().map(copy_bytes).transpose()?;
-                let mut net = n.borrow_mut();
-                let result = Url::parse(&url).map_err(|_| ()).and_then(|url| {
-                    let redirect = match redirect.as_str() {
-                        "manual" => Redirect::Manual,
-                        "follow" => Redirect::Follow,
-                        "error" => Redirect::Error,
-                        "same-origin" => Redirect::SameOrigin,
-                        _ => return Err(()),
-                    };
-                    net.start(
-                        id,
-                        Request {
-                            url,
-                            method,
-                            headers: pairs,
-                            body,
-                            redirect,
-                        },
-                    )
-                });
-                if result.is_err() {
-                    net.enqueue(id, Event::Error);
-                }
-                Ok::<_, rquickjs::Error>(())
+                n.network(headers.ctx(), |net| {
+                    let result = Url::parse(&url).map_err(|_| ()).and_then(|url| {
+                        let redirect = match redirect.as_str() {
+                            "manual" => Redirect::Manual,
+                            "follow" => Redirect::Follow,
+                            "error" => Redirect::Error,
+                            "same-origin" => Redirect::SameOrigin,
+                            _ => return Err(()),
+                        };
+                        net.start(
+                            id,
+                            Request {
+                                url,
+                                method,
+                                headers: pairs,
+                                body,
+                                redirect,
+                            },
+                        )
+                    });
+                    if result.is_err() {
+                        net.enqueue(id, Event::Error);
+                    }
+                })
             },
         )?,
     )?;
-    let n = net.clone();
+    let n = bridge.clone();
     host.set(
         "fetchCredit",
-        Function::new(ctx.clone(), move |id: u32, bytes: u32| {
-            n.borrow_mut().credit(id, bytes as usize)
+        Function::new(ctx.clone(), move |ctx: Ctx, id: u32, bytes: u32| {
+            n.network(&ctx, |net| net.credit(id, bytes as usize))
         })?,
     )?;
-    let n = net.clone();
+    let n = bridge.clone();
     host.set(
         "fetchCancel",
-        Function::new(ctx.clone(), move |id: u32| n.borrow_mut().cancel(id))?,
+        Function::new(ctx.clone(), move |ctx: Ctx, id: u32| {
+            n.network(&ctx, |net| net.cancel(id))
+        })?,
     )?;
-    let n = net.clone();
+    let n = bridge.clone();
     host.set(
         "socketOpen",
         Function::new(
             ctx.clone(),
-            move |id: u32, url: String, protocols: Vec<String>| {
-                let mut net = n.borrow_mut();
-                let origin = net.url.origin().ascii_serialization();
-                match Url::parse(&url) {
-                    Ok(url) if matches!(url.scheme(), "ws" | "wss") => {
-                        net.transport.socket(id, url, origin, protocols)
+            move |ctx: Ctx, id: u32, url: String, protocols: Vec<String>| {
+                n.network(&ctx, |net| {
+                    let origin = net.url.origin().ascii_serialization();
+                    match Url::parse(&url) {
+                        Ok(url) if !net.opaque && matches!(url.scheme(), "ws" | "wss") => {
+                            net.transport.socket(id, url, origin, protocols)
+                        }
+                        _ => {
+                            net.enqueue(id, Event::Error);
+                            net.enqueue(
+                                id,
+                                Event::Close {
+                                    code: 1006,
+                                    reason: String::new(),
+                                    clean: false,
+                                },
+                            );
+                        }
                     }
-                    _ => {
-                        net.enqueue(id, Event::Error);
-                        net.enqueue(
-                            id,
-                            Event::Close {
-                                code: 1006,
-                                reason: String::new(),
-                                clean: false,
-                            },
-                        );
-                    }
-                }
+                })
             },
         )?,
     )?;
-    let n = net.clone();
+    let n = bridge.clone();
     host.set(
         "socketSend",
-        Function::new(ctx.clone(), move |id: u32, v: Value<'js>| {
+        Function::new(ctx.clone(), move |ctx: Ctx, id: u32, v: Value<'js>| {
             let data = if let Some(text) = v.as_string() {
                 Data::Text(text.to_string()?)
             } else {
                 Data::Binary(copy_bytes(&TypedArray::from_value(v)?)?)
             };
-            n.borrow().transport.send(id, data);
-            Ok::<_, rquickjs::Error>(())
+            n.network(&ctx, |net| net.transport.send(id, data))
         })?,
     )?;
-    let n = net.clone();
+    let n = bridge.clone();
     host.set(
         "socketClose",
-        Function::new(ctx.clone(), move |id: u32, code: u16, reason: String| {
-            n.borrow().transport.close(id, code, reason)
-        })?,
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx, id: u32, code: u16, reason: String| {
+                n.network(&ctx, |net| net.transport.close(id, code, reason))
+            },
+        )?,
     )?;
+    let n = bridge.clone();
     host.set(
         "networkDrain",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-            let items = net.borrow_mut().drain();
+            let items = n.network(&ctx, Net::drain)?;
             items
                 .into_iter()
                 .map(|event| packet(&ctx, event))
