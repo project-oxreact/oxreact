@@ -42,15 +42,24 @@ pub(super) struct Scene {
 struct Resources(Arc<Mutex<mpsc::Receiver<ResourceMessage>>>);
 
 impl Resources {
-    fn apply(&self, gpu: &mut StaticRenderer, through: ResourceSeq) -> Result<ResourceSeq> {
+    fn apply(
+        &self,
+        gpu: &mut StaticRenderer,
+        through: ResourceSeq,
+        whole_frame: bool,
+    ) -> Result<ResourceSeq> {
         let count = through
             .0
             .checked_sub(gpu.applied_resources().0)
             .ok_or("stale resource prefix")?;
         let stream = self.0.lock().map_err(message)?;
-        let applied = gpu
-            .apply_resources(stream.try_iter().take(count as usize))
-            .map_err(message)?;
+        let batch = stream.try_iter().take(count as usize);
+        let applied = if whole_frame && count > 1 {
+            gpu.apply_frame_resources(batch)
+        } else {
+            gpu.apply_resources(batch)
+        }
+        .map_err(message)?;
         if applied != through {
             return Err("incomplete resource prefix".into());
         }
@@ -67,7 +76,7 @@ pub(super) struct Readback {
 
 impl Readback {
     pub fn execute(self, gpu: &mut StaticRenderer) -> Result<CanvasPixels> {
-        self.resources.apply(gpu, self.through)?;
+        self.resources.apply(gpu, self.through, false)?;
         gpu.read_canvas(self.id, self.through, self.region)
             .map_err(message)
     }
@@ -222,15 +231,29 @@ impl Document {
 impl Scene {
     /// DOM-only hit testing needs no GPU. Keep the resource queue intact
     /// until the first pixel request, which may happen many frames later.
-    pub fn adopt(&mut self, viewport: Viewport, gpu: Option<&mut StaticRenderer>) -> Result<()> {
+    pub fn adopt(
+        &mut self,
+        viewport: Viewport,
+        mut gpu: Option<&mut StaticRenderer>,
+    ) -> Result<()> {
         let prefix = self.compositor.latch_prefix(viewport, None);
-        let applied = match gpu {
-            Some(gpu) => self.resources.apply(gpu, prefix)?,
+        let applied = match gpu.as_deref_mut() {
+            Some(gpu) => {
+                self.resources
+                    .apply(gpu, prefix, self.compositor.can_batch_frame(prefix))?
+            }
             None => prefix,
         };
-        self.compositor
+        let adoption = self
+            .compositor
             .adopt_latest(viewport, applied)
             .ok_or("incomplete frame or resource stream")?;
+        // Readbacks can advance the GPU past the displayed frame. Only the
+        // adopted frame tells us which older canvas versions are unreachable.
+        if let Some(gpu) = gpu {
+            gpu.retire_resources(adoption.frame.frame.resource_updates)
+                .map_err(message)?;
+        }
         self.compositor.latch_scroll();
         self.animating = self.compositor.latch_animations(Instant::now()).running;
         Ok(())

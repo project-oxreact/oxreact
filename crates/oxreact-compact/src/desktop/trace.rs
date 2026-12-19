@@ -371,6 +371,58 @@ mod tests {
 
     #[test]
     #[ignore = "requires a GPU or software adapter"]
+    fn canvas_history_expires_only_after_the_replacement_frame_is_adopted() {
+        thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| {
+                let mut trace = Trace::open(
+                    Arc::new(appended(
+                        r#"<!doctype html><canvas width="4" height="4"></canvas>
+                    <script>
+                    const c = document.querySelector("canvas").getContext("2d");
+                    c.fillRect(0,0,4,4);
+                    </script>"#,
+                    )),
+                    Size::new(320, 240, 1.)?,
+                    AdapterPreference::Auto,
+                    true,
+                )?;
+                trace.frame()?;
+                let old = trace.scene.current()?.frame.resource_updates;
+                // Force a synchronous GPU read ahead of the next commit.
+                let sample = "Array.from(c.getImageData(0,0,1,1).data)";
+                trace
+                    .document
+                    .doc
+                    .eval("c.fillStyle='blue'; c.fillRect(0,0,4,4)")?;
+                assert_eq!(trace.eval(sample)?, json!([0, 0, 255, 255]));
+                {
+                    let mut gpu = trace.gpu.borrow_mut();
+                    let gpu = gpu.as_mut().unwrap();
+                    assert!(gpu.applied_resources() > old);
+                    gpu.render_cached(trace.scene.current()?).map_err(message)?;
+                }
+                trace.frame()?;
+                assert!(trace.scene.current()?.frame.resource_updates > old);
+                let error = trace
+                    .gpu
+                    .borrow_mut()
+                    .as_mut()
+                    .unwrap()
+                    .retire_resources(old)
+                    .unwrap_err();
+                assert!(error.to_string().contains("outside"), "{error}");
+                assert_eq!(trace.eval(sample)?, json!([0, 0, 255, 255]));
+                trace.document.finish(Ok(()))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a GPU or software adapter"]
     fn canvas_reads_before_and_after_frame_adoption_share_the_resource_stream() {
         let html = r#"<!doctype html><canvas width="4" height="3"></canvas>
             <script>
