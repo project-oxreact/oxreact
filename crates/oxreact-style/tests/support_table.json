@@ -65,6 +65,7 @@
     {"name":"-webkit-flex-shrink","kind":"alias","of":"flex-shrink","support":"supported","cssSupports":true},
     {"name":"-webkit-flex-wrap","kind":"alias","of":"flex-wrap","support":"supported","cssSupports":true},
     {"name":"-webkit-font-feature-settings","kind":"alias","of":"font-feature-settings","support":"supported","cssSupports":true},
+    {"name":"-webkit-font-smoothing","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"-webkit-justify-content","kind":"alias","of":"justify-content","support":"supported","cssSupports":true},
     {"name":"-webkit-mask","kind":"alias","of":"mask","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
     {"name":"-webkit-mask-clip","kind":"alias","of":"mask-clip","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
