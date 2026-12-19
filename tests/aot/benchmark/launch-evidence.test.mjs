@@ -98,26 +98,26 @@ test("a verified click requires a positive frame ID and finite presentation time
 });
 
 test("test-control returns frame evidence or rejects the interaction without a timing sample", posix, async (t) => {
-  for (const mode of ["presented", "unsupported", "malformed", "timeout"]) {
+  for (const mode of ["presented", "unsupported", "malformed", "timeout", "alreadyTrue", "retry"]) {
     const artifact = fixture(t, `
       import net from "node:net";
       import { createInterface } from "node:readline";
       const mode = ${JSON.stringify(mode)};
       const server = net.createServer(socket => {
-        let clicked = false;
+        let clicks = 0;
         const lines = createInterface({ input: socket });
         lines.on("line", line => {
           const { id, method, params } = JSON.parse(line);
           const reply = { jsonrpc: "2.0", id, result: {} };
           if (method === "dom.queryRect") reply.result.rect = { x: 0, y: 0, width: 24, height: 24 };
-          if (method === "input.pointer" && params.kind === "up") clicked = true;
-          if (method === "dom.eval") reply.result.value = clicked;
+          if (method === "input.pointer" && params.kind === "up") clicks += 1;
+          if (method === "dom.eval") reply.result.value = mode === "alreadyTrue" || clicks >= (mode === "retry" ? 2 : 1);
           if (method === "frame.nextPresented") {
             if (mode === "timeout") return;
             if (mode === "unsupported") {
               delete reply.result;
               reply.error = { code: -32601, message: "method not found" };
-            } else if (mode === "presented") reply.result = { frameId: 8, presentedAtMs: 12.5 };
+            } else if (mode === "presented" || mode === "retry") reply.result = { frameId: 8, presentedAtMs: 12.5 };
           }
           socket.write(JSON.stringify(reply) + "\\n");
           if (method === "app.quit") {
@@ -129,11 +129,29 @@ test("test-control returns frame evidence or rejects the interaction without a t
       server.listen(process.argv[process.argv.indexOf("--test-control") + 1]);
     `);
     const sample = await runFirstInteractionSample({ artifact, headless: true, timeoutMs: 5000 });
-    assert.equal(sample.valid, mode === "presented", sample.invalidReasons.join(", "));
+    const expected = mode === "presented" || mode === "retry";
+    assert.equal(sample.valid, expected, sample.invalidReasons.join(", "));
     assert.equal(sample.unsupportedControl, mode === "unsupported");
-    if (mode === "presented") {
+    if (mode === "alreadyTrue") {
+      assert.deepEqual(sample.attempts, []);
+      assert.equal(sample.firstWorkingInteractionMs, null);
+      assert.match(sample.invalidReasons.join(" "), /already truthy/);
+      continue;
+    }
+    assert.equal(sample.attempts.length, mode === "retry" ? 2 : 1);
+    const last = sample.attempts.at(-1);
+    assert.ok(last.clickStartedMs >= sample.mountReadyMs);
+    assert.ok(last.clickAcknowledgedMs >= last.clickStartedMs);
+    assert.ok(last.polls > 0);
+    assert.ok(last.verifiedMs >= last.clickAcknowledgedMs);
+    if (mode === "retry") {
+      const first = sample.attempts[0];
+      assert.equal(first.verifiedMs, null);
+      assert.ok(last.clickStartedMs - first.clickAcknowledgedMs >= 4000);
+    }
+    if (expected) {
       assert.deepEqual(sample.presentation, { frameId: 8, presentedAtMs: 12.5 });
-      assert.ok(sample.firstWorkingInteractionMs >= sample.mountReadyMs);
+      assert.ok(sample.firstWorkingInteractionMs >= last.verifiedMs);
     } else {
       assert.equal(sample.presentation, null);
       assert.equal(sample.firstWorkingInteractionMs, null);

@@ -947,6 +947,7 @@ export async function runFirstInteractionSample({
         cacheState,
         binaryPath: artifact.resolvedPath,
         mountReadyMs: summary.mountReadyMs ?? null,
+        attempts: summary.attempts ?? [],
         firstWorkingInteractionMs: summary.valid && reasons.length === 0 ? summary.firstWorkingInteractionMs : null,
         presentation: summary.presentation ?? null,
         peakProcessTreeRssBytes: summary.peakProcessTreeRssBytes ?? null,

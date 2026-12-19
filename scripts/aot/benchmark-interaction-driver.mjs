@@ -42,6 +42,8 @@ const loadAverage = () => os.loadavg().slice(0, 3).map((v) => Number(v.toFixed(2
 const loadStart = loadAverage();
 const started = performance.now();
 const reasons = [];
+const attempts = [];
+const elapsedMs = () => Number((performance.now() - started).toFixed(2));
 let driver;
 let sampler;
 let mountReadyMs = null;
@@ -71,7 +73,7 @@ try {
     sampler = startProcessTreeSampler(driver._child.pid, { intervalMs: 50 });
   }
   await driver.waitForSelector(selector, timeoutMs);
-  mountReadyMs = Number((performance.now() - started).toFixed(2));
+  mountReadyMs = elapsedMs();
 
   // Click the target and verify the observable DOM update + presented frame.
   const rect = await driver.queryRect(selector);
@@ -83,11 +85,22 @@ try {
       await driver.move(cx, cy);
       await new Promise((r) => setTimeout(r, 30));
     }
+    // A pre-existing success state is no evidence of a working click.
+    if (attempt === 0 && await driver.eval(verifyJs)) {
+      throw new Error("interaction verification expression was already truthy before clicking target");
+    }
+    const record = { clickStartedMs: elapsedMs(), clickAcknowledgedMs: null, polls: 0, verifiedMs: null };
+    attempts.push(record);
     await driver.click({ x: cx, y: cy });
+    record.clickAcknowledgedMs = elapsedMs();
     const deadline = performance.now() + 4000;
     while (performance.now() < deadline) {
+      record.polls += 1;
       verified = Boolean(await driver.eval(verifyJs));
-      if (verified) break;
+      if (verified) {
+        record.verifiedMs = elapsedMs();
+        break;
+      }
       await new Promise((r) => setTimeout(r, 25));
     }
   }
@@ -99,7 +112,8 @@ try {
     const receipt = await driver.request("frame.nextPresented", {}, 3000);
     if (!isPresentationReceipt(receipt)) throw new Error("invalid frame.nextPresented acknowledgement");
     presentation = { frameId: receipt.frameId, presentedAtMs: receipt.presentedAtMs };
-    firstWorkingInteractionMs = Number((performance.now() - started).toFixed(2));
+    // Always include earlier attempts, polling and the final acknowledgement.
+    firstWorkingInteractionMs = elapsedMs();
   }
   memory = sampler ? sampler.stop() : null;
   phases = parseStartupProfile(driver.stderrText());
@@ -126,6 +140,7 @@ const summary = {
   invalidReasons: reasons,
   verified,
   mountReadyMs,
+  attempts,
   firstWorkingInteractionMs,
   presentation,
   peakProcessTreeRssBytes: memory?.peakProcessTreeRssBytes ?? null,
