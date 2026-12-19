@@ -13,7 +13,7 @@ const work = fs.mkdtempSync(path.resolve("target/inline-geometry-"));
 const distDir = path.join(work, "dist");
 fs.mkdirSync(distDir);
 const families = ["system-ui", "ui-sans-serif, system-ui, sans-serif", "'Segoe UI'", "Arial", "'Times New Roman'", "Tahoma", "Calibri", "'Segoe UI Variable'"];
-const lines = families.flatMap(f => [400,450,499,500,501,550,600,700].map(w => '<span style="font-family:'+f+';font-size:12px;font-weight:'+w+'">Density Actions Save profile</span>'));
+const lines = families.flatMap(f => [400,450,499,500,501,525,549,550,551,599,600,601,649,650,651,700].map(w => '<span style="font-family:'+f+';font-size:12px;font-weight:'+w+'">Density Actions Save profile</span>'));
 fs.writeFileSync(path.join(distDir,"index.html"), '<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:0;font:14px/20px system-ui,sans-serif}p{width:438px;margin:0 0 6px}code{font-family:monospace;font-size:12px;padding:1px 4px}i{display:inline-block;width:1px;height:0}</style></head><body><div id="root">'+lines.map((line,i) => '<p id="row'+i+'">'+line+'<i></i></p>').join('')+'</div></body></html>');
 const expr = `(() => {
  const ctx = document.createElement('canvas').getContext('2d');
