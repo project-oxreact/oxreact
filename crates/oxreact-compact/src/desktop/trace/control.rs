@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Headless Linux test control. No window timing is recorded here.
+//! Headless test control. No window timing is recorded here.
 use super::super::control::{self, Server, Services};
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -119,8 +119,10 @@ pub(super) fn run(
         }
         Ok(vec![])
     })();
-    trace
+    let result = trace
         .document
         .finish(outcome)
-        .inspect_err(|error| server.fail(error))
+        .inspect_err(|error| server.fail(error))?;
+    server.finish()?;
+    Ok(result)
 }

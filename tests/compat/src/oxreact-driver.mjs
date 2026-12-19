@@ -3,6 +3,7 @@
 // `oxreact-runtime --test-control <socket>`, speaking its NDJSON test-control protocol.
 
 import { spawn } from "node:child_process";
+import { Duplex } from "node:stream";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -221,6 +222,7 @@ export class OxreactDriver extends AppDriver {
     binaryPath,
     args = [],
     socketPath = null,
+    stdioControl = process.env.OXREACT_CONTROL_STDIO === "1",
     width = null,
     height = null,
     dpr = null,
@@ -229,14 +231,19 @@ export class OxreactDriver extends AppDriver {
     env = {},
     timeoutMs = headless && gpuAdapter === "software" ? 60_000 : 15_000,
   }) {
-    const sock = socketPath ?? controlSocketPath("tc");
-    try {
-      fs.unlinkSync(sock);
-    } catch {
-      // Ignore if absent.
+    if (stdioControl && (!headless || socketPath !== null)) {
+      throw new Error("inherited test-control pipes require headless mode without a socket path");
+    }
+    const sock = stdioControl ? null : socketPath ?? controlSocketPath("tc");
+    if (sock) {
+      try {
+        fs.unlinkSync(sock);
+      } catch {
+        // Ignore if absent.
+      }
     }
 
-    const spawnArgs = [...args, "--test-control", sock];
+    const spawnArgs = [...args, "--test-control", sock ?? "-"];
     if (headless) spawnArgs.push("--headless");
     if (width !== null) spawnArgs.push("--width", String(width));
     if (height !== null) spawnArgs.push("--height", String(height));
@@ -258,7 +265,7 @@ export class OxreactDriver extends AppDriver {
     if (ownXdgDataHome) childEnv.XDG_DATA_HOME = ownXdgDataHome;
 
     const child = spawn(binaryPath, spawnArgs, {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [stdioControl ? "pipe" : "ignore", "pipe", "pipe"],
       env: childEnv,
     });
 
@@ -266,6 +273,18 @@ export class OxreactDriver extends AppDriver {
     child.stderr?.on("data", (chunk) => {
       stderr = (stderr + String(chunk)).slice(-64 * 1024);
     });
+    if (stdioControl) {
+      // Keep RPCs off the filesystem on platforms without Unix sockets.
+      // The child inherits its endpoints directly from this driver.
+      const socket = Duplex.from({ readable: child.stdout, writable: child.stdin });
+      const driver = new OxreactDriver({
+        socket, child, socketPath: null, ownSocket: false,
+        xdgDataHome: ownXdgDataHome, timeoutMs,
+      });
+      child.once("error", err => socket.destroy(err));
+      driver._stderrRef = () => stderr;
+      return driver;
+    }
     // Drain stdout so a chatty dev server cannot block on a full pipe.
     let stdout = "";
     child.stdout?.on("data", (chunk) => {

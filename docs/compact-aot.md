@@ -37,11 +37,16 @@ timeout 30s target/preview/counter
 
 Omit `--developer-hooks` to seal a normal app. With hooks enabled, the
 application accepts local evaluation, trace files and alternate packs.
-Use hooks only with trusted local inputs. The Linux headless test socket
-requires an explicit path and checks the connecting user's credentials.
-It implements a subset of the reference driver's requests. Windowed
-automation, V8 inspection, Fast Refresh and the complete source-map
-debugging workflow remain on the reference host.
+Use hooks only with trusted local inputs. Headless automation with
+`--headless --test-control -` reads newline-delimited JSON-RPC requests
+from the parent process over standard input and writes replies to standard
+output. Pass `stdioControl: true` to `OxreactDriver.launch`. The compact
+matrix requests this transport on macOS and Windows. On Linux, set
+`OXREACT_CONTROL_STDIO=1` when running the compact matrix to exercise it.
+The Linux socket transport requires an explicit path and verifies the
+connecting user's credentials. Both support a subset of the reference
+driver's requests. Windowed automation uses the Linux socket. V8
+inspection and Fast Refresh remain on the reference host.
 
 | Command or flag | Behavior |
 | --- | --- |

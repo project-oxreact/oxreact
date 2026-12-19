@@ -30,7 +30,7 @@ pub(super) struct Input {
     pub received: Option<std::time::Instant>,
     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
     pub samples: Vec<super::control::Sample>,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     pub menu: Option<std::rc::Rc<std::cell::RefCell<super::control::menu::Commands>>>,
 }
 
@@ -50,7 +50,7 @@ impl Input {
             received: None,
             #[cfg(all(feature = "developer-tools", target_os = "linux"))]
             samples: vec![],
-            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            #[cfg(feature = "developer-tools")]
             menu: None,
         }
     }
@@ -108,7 +108,7 @@ impl Input {
             .map_err(|_| format!("invalid {kind} dispatch result {result:?}"))?;
         // The focused frame gets first refusal. Only an uncancelled key
         // can select a command from this window's live template.
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         if !prevented
             && kind == "keydown"
             && !self.composing
@@ -123,7 +123,7 @@ impl Input {
         Ok(prevented)
     }
 
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     pub fn inject(&mut self, doc: &CompactDocument, method: &str, p: &Value) -> Result<()> {
         let bits = p["modifiers"].as_u64().unwrap_or(0);
         self.modifiers = ModifiersState::empty();
