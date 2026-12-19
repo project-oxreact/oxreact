@@ -11,7 +11,7 @@ import path from "node:path";
 
 import { OxreactDriver } from "../../tests/compat/src/oxreact-driver.mjs";
 import { parseStartupProfile } from "../../tests/excalidraw/src/measure.mjs";
-import { startProcessTreeSampler } from "./benchmark-workloads.mjs";
+import { isPresentationReceipt, startProcessTreeSampler } from "./benchmark-workloads.mjs";
 
 const [binary, output] = process.argv.slice(2);
 assert.ok(binary, "pass the binary path");
@@ -46,6 +46,7 @@ let driver;
 let sampler;
 let mountReadyMs = null;
 let firstWorkingInteractionMs = null;
+let presentation = null;
 let phases = {};
 let verified = false;
 let memory = null;
@@ -93,8 +94,11 @@ try {
   if (!verified) {
     reasons.push("interaction verification expression remained falsy after clicking target");
   } else {
-    // Wait for the frame presenting the updated DOM (short timeout in case the commit already presented).
-    await driver.request("frame.nextPresented", {}, 3000).catch(() => null);
+    // The DOM check alone cannot prove presentation. Keep the driver's
+    // elapsed time separate from the runtime's monotonic timestamp.
+    const receipt = await driver.request("frame.nextPresented", {}, 3000);
+    if (!isPresentationReceipt(receipt)) throw new Error("invalid frame.nextPresented acknowledgement");
+    presentation = { frameId: receipt.frameId, presentedAtMs: receipt.presentedAtMs };
     firstWorkingInteractionMs = Number((performance.now() - started).toFixed(2));
   }
   memory = sampler ? sampler.stop() : null;
@@ -123,6 +127,7 @@ const summary = {
   verified,
   mountReadyMs,
   firstWorkingInteractionMs,
+  presentation,
   peakProcessTreeRssBytes: memory?.peakProcessTreeRssBytes ?? null,
   rootVmHwmBytes: memory?.rootVmHwmBytes ?? null,
   observedChildPids: memory?.observedChildPids ?? [],

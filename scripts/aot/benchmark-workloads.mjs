@@ -41,6 +41,12 @@ export const TYPING_FIXTURE_DIR = path.join(REPO_ROOT, "tests/excalidraw/fixture
  */
 export function classifyControlSupportError(text) {
   const s = String(text ?? "");
+  if (/test-control RPC frame\.nextPresented failed \(-32601\)/i.test(s)) {
+    return "runtime does not implement frame.nextPresented";
+  }
+  if (/use --headless --test-control - on this platform/i.test(s)) {
+    return "runtime requires headless stdio test control on this platform";
+  }
   if (/--test-control requires --headless/i.test(s)) {
     return "runtime does not support windowed --test-control (requires --headless)";
   }
@@ -510,16 +516,16 @@ export async function runStartupSample({
         "--height",
         String(viewport.height),
       );
-      const effAdapter = lavapipe ? "software" : adapter;
-      if (effAdapter && effAdapter !== "auto") {
-        args.push("--gpu-adapter", effAdapter);
-      }
     } else {
       args.push("--width", String(viewport.width), "--height", String(viewport.height), "--exit-after-first-frame");
-      const effAdapter = lavapipe ? "software" : adapter;
-      if (!isCompact && effAdapter && effAdapter !== "auto") {
-        args.push("--gpu-adapter", effAdapter);
-      }
+    }
+    // Both windowed runtimes enforce the explicit selector. Compact's
+    // headless startup diagnostic can finish without initializing a GPU.
+    const requestedAdapter = isCompact && (headless || lavapipe)
+      ? null
+      : lavapipe ? "software" : adapter;
+    if (requestedAdapter && requestedAdapter !== "auto") {
+      args.push("--gpu-adapter", requestedAdapter);
     }
 
     let firstFrameMs = null;
@@ -561,7 +567,15 @@ export async function runStartupSample({
       phases,
     });
 
+    // Selection logs distinguish an actual device from the CLI request.
+    // Compact's direct window renderer does not emit this diagnostic.
+    const selection = /^oxreact-gpu: (?:selected|using fallback) .+? adapter ".*" \((DiscreteGpu|IntegratedGpu|VirtualGpu|Other|Cpu)\)/gm;
+    const observedAdapterType = [...res.stderr.matchAll(selection)].at(-1)?.[1] ?? null;
     const invalidReasons = [];
+    if (observedAdapterType && requestedAdapter && requestedAdapter !== "auto"
+        && (observedAdapterType === "Cpu") !== (requestedAdapter === "software")) {
+      invalidReasons.push(`requested ${requestedAdapter} adapter but runtime selected ${observedAdapterType}`);
+    }
     if (res.timedOut) invalidReasons.push(`startup timed out after ${timeoutMs} ms`);
     if (res.exitCode !== 0) invalidReasons.push(`process exited with code ${res.exitCode} (signal ${res.signal})`);
     if (!presented) invalidReasons.push("runtime did not report first presented frame");
@@ -572,6 +586,8 @@ export async function runStartupSample({
       cacheState,
       binaryPath: artifact.resolvedPath,
       args,
+      requestedAdapter,
+      observedAdapterType,
       firstPresentedFrameMs: presented ? Number((firstFrameMs ?? res.wallMs).toFixed(2)) : null,
       processMs: res.wallMs,
       presented,
@@ -785,6 +801,12 @@ export async function runInterleavedStartup({
   };
 }
 
+/** The shared windowed and headless test-control presentation response. */
+export function isPresentationReceipt(result) {
+  return Number.isSafeInteger(result?.frameId) && result.frameId > 0
+    && Number.isFinite(result.presentedAtMs) && result.presentedAtMs >= 0;
+}
+
 /**
  * Measures time from process start to first working interaction completing
  * and presenting a frame (e.g. selecting Excalidraw's rectangle tool and
@@ -865,6 +887,7 @@ export async function runFirstInteractionSample({
         binaryPath: artifact.resolvedPath,
         mountReadyMs: null,
         firstWorkingInteractionMs: reasons.length === 0 ? res.wallMs : null,
+        presentation: null, // Compact headless traces only check the DOM.
         peakProcessTreeRssBytes: res.memory?.peakProcessTreeRssBytes ?? null,
         loadStart,
         loadEnd,
@@ -916,12 +939,16 @@ export async function runFirstInteractionSample({
         phases: summary.phases ?? {},
       });
       const reasons = [...(summary.invalidReasons ?? []), ...launchCheck.reasons];
+      if (summary.valid && (summary.verified !== true || !isPresentationReceipt(summary.presentation))) {
+        reasons.push("missing verified interaction or frame.nextPresented acknowledgement");
+      }
       return {
         startedAt,
         cacheState,
         binaryPath: artifact.resolvedPath,
         mountReadyMs: summary.mountReadyMs ?? null,
-        firstWorkingInteractionMs: reasons.length === 0 ? summary.firstWorkingInteractionMs : null,
+        firstWorkingInteractionMs: summary.valid && reasons.length === 0 ? summary.firstWorkingInteractionMs : null,
+        presentation: summary.presentation ?? null,
         peakProcessTreeRssBytes: summary.peakProcessTreeRssBytes ?? null,
         rootVmHwmBytes: summary.rootVmHwmBytes ?? null,
         observedChildPids: summary.observedChildPids ?? [],
