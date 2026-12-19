@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkDesktopEvidence } from "./release-desktop.mjs";
 
 import {
   DEFAULT_PLATFORMS,
@@ -1352,6 +1353,12 @@ export async function evaluateReleaseGate({
     );
   }
   criteria.push(rollbackCriterion);
+  const comparisons = new Criterion("packaged-apps", "compatibility", "Six applications packaged in all three runtime modes");
+  const installation = new Criterion("offline-installation", "safety", "Native installation, damaged update, upgrade, rollback and reinstall");
+  for (const platform of requiredPlatforms) {
+    checkDesktopEvidence(platform, evidenceByPlatform.get(platform), comparisons, installation);
+  }
+  criteria.push(comparisons, installation);
 
   // 4. V8 exclusion audit.
   const auditCriterion = new Criterion("v8-exclusion", "safety", "V8 exclusion from graph, binary, map and runtime load trace");
