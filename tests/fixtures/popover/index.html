@@ -273,5 +273,6 @@ window.prepare = {
 };
 window.state = () => ["a", "b", "m"].filter(open).join(",") + "|" + (document.activeElement.id || document.activeElement.tagName);
 window.show = (...names) => names.forEach((name) => id(name).showPopover());
+window.sawToggle = (name, state) => log.includes(name + " " + state);
 window.take = () => { const rows = log; log = []; return rows; };
 </script></body></html>

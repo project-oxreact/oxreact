@@ -93,33 +93,54 @@ test("light dismiss and Escape match Chromium", gated, async () => {
     const runs = [];
     for (const driver of [chromium, native]) {
       const steps = [];
-      const note = async (label) => { await driver.waitForIdle(); steps.push([label, await driver.eval("state()"), await driver.eval("JSON.stringify(take())")]); };
+      // A show returns before its toggle task runs. Another input can close
+      // the popover and coalesce those events. These steps exercise distinct
+      // interactions, while the events scenario covers same-task changes.
+      const waitForToggle = async (name, state) => {
+        const deadline = Date.now() + 5_000;
+        while (!(await driver.eval(`sawToggle(${JSON.stringify(name)}, ${JSON.stringify(state)})`))) {
+          assert.ok(Date.now() < deadline, `missing toggle for ${name} ${state}`);
+          await driver.waitForIdle(1);
+        }
+      };
+      const show = async (name) => {
+        await driver.eval(`show(${JSON.stringify(name)})`);
+        await waitForToggle(name, "open");
+      };
+      const note = async (label, toggle) => {
+        if (toggle) await waitForToggle("a", toggle);
+        await driver.waitForIdle();
+        steps.push([label, await driver.eval("state()"), await driver.eval("JSON.stringify(take())")]);
+      };
       await driver.eval("prepare.light()");
-      await driver.eval("show('a')");
+      await show("a");
       await driver.waitForIdle();
       await driver.click(await center(driver, "ab"));
       await note("click inside");
       await driver.click(await center(driver, "out"));
-      await note("click outside");
-      await driver.eval("show('a')"); await driver.eval("show('b')");
+      await note("click outside", "closed");
+      await show("a");
+      await show("b");
       await note("b closed a? (siblings)");
-      await driver.eval("show('m')"); await driver.eval("show('a')");
+      await show("m");
+      await show("a");
       await driver.click({ x: 300, y: 390 });
-      await note("click empty page");
-      await driver.eval("show('a')");
+      await note("click empty page", "closed");
+      await show("a");
       await driver.click(await center(driver, "inv"));
-      await note("click the invoker of a showing popover");
+      await note("click the invoker of a showing popover", "closed");
       await driver.click(await center(driver, "inv"));
-      await note("click the invoker again");
+      await note("click the invoker again", "open");
       await driver.press("Escape");
-      await note("escape");
-      await driver.eval("show('m')"); await driver.eval("show('a')");
+      await note("escape", "closed");
+      await driver.eval("show('m')"); // Already open, so there is no new toggle.
+      await show("a");
       await driver.press("Escape");
-      await note("escape closes the topmost only");
+      await note("escape closes the topmost only", "closed");
       await driver.press("Escape");
       await note("escape again leaves the manual popover");
       await driver.eval("document.addEventListener('keydown', (e) => e.preventDefault(), { once: true })");
-      await driver.eval("show('a')");
+      await show("a");
       await driver.press("Escape");
       await note("a canceled escape keeps it");
       runs.push(steps);
