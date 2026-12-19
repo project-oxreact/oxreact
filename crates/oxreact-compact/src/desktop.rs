@@ -32,7 +32,7 @@ fn message(error: impl std::fmt::Display) -> String {
 const USAGE: &str = "oxreact-compact [--pack APP.oxpak] [--width CSS] [--height CSS]
     [--headless] [--scale DPR] [--trace steps.json] [--eval EXPR] [--screenshot FILE.png]
     [--exit-after-frames COUNT]
-    [--headless --test-control -]
+    [--test-control -]
     [--gpu-adapter auto|hardware|software]
 oxreact-compact --aot-descriptor
 oxreact-compact --third-party-notices";
@@ -134,14 +134,13 @@ fn parse_developer(args: Vec<OsString>) -> Result<Command> {
             _ => return Err(format!("unexpected argument {flag:?}\n{USAGE}")),
         }
     }
-    if let Some(path) = &options.control {
-        if path == std::path::Path::new("-") {
-            if !options.headless {
-                return Err("--test-control - requires --headless".into());
-            }
-        } else if !cfg!(target_os = "linux") {
-            return Err("use --headless --test-control - on this platform".into());
-        }
+    #[cfg(not(target_os = "linux"))]
+    if options
+        .control
+        .as_deref()
+        .is_some_and(|path| path != std::path::Path::new("-"))
+    {
+        return Err("use --test-control - on this platform".into());
     }
     if options.control.is_some()
         && (options.trace.is_some() || options.eval.is_some() || options.screenshot.is_some())
@@ -153,12 +152,8 @@ fn parse_developer(args: Vec<OsString>) -> Result<Command> {
     if options.frames == Some(0) || options.frames.is_some() && options.headless {
         return Err("--exit-after-frames requires a window and a positive frame count".into());
     }
-    #[cfg(target_os = "linux")]
-    let native_scale = !options.headless && options.control.is_none();
-    #[cfg(not(target_os = "linux"))]
-    let native_scale = !options.headless;
-    if options.scale.is_some() && native_scale {
-        return Err("a window uses the native scale factor, use --scale with --headless".into());
+    if options.scale.is_some() && !options.headless && options.control.is_none() {
+        return Err("a window uses the native scale factor unless under test control".into());
     }
     Ok(Command::Run(options))
 }
@@ -245,7 +240,7 @@ pub(super) fn run(policy: RuntimeHooks, args: impl Iterator<Item = OsString>) ->
         }
         Command::Run(options) => options,
     };
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     let startup = (!options.headless && policy != RuntimeHooks::Disabled)
         .then(|| oxreact_gpu::StartupSpan::new("pack-compact-and-event-loop"));
     let path = pack_path(match options.pack.take() {
@@ -287,7 +282,7 @@ pub(super) fn run(policy: RuntimeHooks, args: impl Iterator<Item = OsString>) ->
             .or(manifest.app_name)
             .unwrap_or_else(|| "Oxreact".into()),
         window.resizable.unwrap_or(true),
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         window::Automation::configure(policy, options.control.as_deref(), options.scale, startup)?,
         options.frames,
         options.adapter,
@@ -300,11 +295,32 @@ mod tests {
 
     #[test]
     #[cfg(feature = "developer-tools")]
-    fn requires_an_explicit_headless_developer_session_for_stdio() {
+    fn inherited_control_requires_developer_hooks_in_both_modes() {
         let args = ["--headless", "--test-control", "-"];
         assert!(command(RuntimeHooks::Enabled, &args).is_ok());
         assert!(command(RuntimeHooks::Disabled, &args).is_err());
-        assert!(command(RuntimeHooks::Enabled, &args[1..]).is_err());
+        assert!(command(RuntimeHooks::Disabled, &args[1..]).is_err());
+        for policy in [RuntimeHooks::Enabled, RuntimeHooks::Template] {
+            for headless in [false, true] {
+                let mut flags = vec!["--test-control", "-", "--dpr", "1.5"];
+                if headless {
+                    flags.push("--headless");
+                }
+                let Command::Run(options) = command(policy, &flags).unwrap() else {
+                    panic!("expected a controlled app");
+                };
+                assert_eq!(options.headless, headless);
+                assert_eq!(options.control, Some("-".into()));
+                assert_eq!(options.scale, Some(1.5));
+                flags.extend(["--eval", "1"]);
+                assert!(command(policy, &flags).is_err());
+            }
+        }
+        assert!(command(RuntimeHooks::Enabled, &["--scale", "1.5"]).is_err());
+        assert_eq!(
+            command(RuntimeHooks::Enabled, &["--test-control", "socket"]).is_ok(),
+            cfg!(target_os = "linux")
+        );
         assert!(
             command(
                 RuntimeHooks::Enabled,
@@ -320,7 +336,7 @@ mod tests {
 
     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
     #[test]
-    fn control_supports_windows_and_requires_developer_hooks() {
+    fn linux_socket_supports_windows_and_requires_developer_hooks() {
         let args = ["--headless", "--test-control", "path"];
         assert!(command(RuntimeHooks::Enabled, &args).is_ok());
         assert!(command(RuntimeHooks::Disabled, &args).is_err());
@@ -363,6 +379,8 @@ mod tests {
             &["--eval", "1"],
             &["--trace", "missing"],
             &["--headless"],
+            &["--test-control", "-"],
+            &["--headless", "--test-control", "-"],
             #[cfg(target_os = "linux")]
             &["--test-control", "sock"],
             &["--screenshot", "out"],

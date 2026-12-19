@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Linux control hooks. All state is owned by the event loop. Socket replies
+//! Window control hooks. All state is owned by the event loop. Replies
 //! that depend on presentation follow the commit through the document worker.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use oxreact_gpu::StaticRenderer;
@@ -11,7 +11,6 @@ use std::{
     env,
     fs::OpenOptions,
     io::{BufWriter, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -36,8 +35,9 @@ pub(in crate::desktop) struct Automation {
     path: Option<PathBuf>,
     pub(super) scale: Option<f64>,
     pub(super) startup: Option<oxreact_gpu::StartupSpan>,
-    socket: Option<PathBuf>,
+    control: Option<PathBuf>,
     server: Option<Server>,
+    pub(super) disconnected: bool,
     start: Instant,
     recording: Recording,
     pub(super) interval: Option<Duration>,
@@ -88,7 +88,7 @@ fn period(hz: &str) -> Result<Duration> {
 impl Automation {
     pub(in crate::desktop) fn configure(
         policy: RuntimeHooks,
-        socket: Option<&Path>,
+        control: Option<&Path>,
         scale: Option<f64>,
         startup: Option<oxreact_gpu::StartupSpan>,
     ) -> Result<Self> {
@@ -105,9 +105,10 @@ impl Automation {
         Ok(Self {
             path,
             startup,
-            scale: scale.filter(|_| enabled && socket.is_some()),
-            socket: socket.filter(|_| enabled).map(Path::to_owned),
+            scale: scale.filter(|_| enabled && control.is_some()),
+            control: control.filter(|_| enabled).map(Path::to_owned),
             server: None,
+            disconnected: false,
             start: Instant::now(),
             recording: Recording::default(),
             interval,
@@ -125,7 +126,7 @@ impl Automation {
         if self.recording() {
             self.recording.adapter = gpu.adapter_name().into();
         }
-        let Some(path) = self.socket.take() else {
+        let Some(path) = self.control.take() else {
             return Ok(false);
         };
         let close = proxy.clone();
@@ -262,19 +263,30 @@ impl Automation {
     }
 
     pub(super) fn finish(mut self) -> Result<()> {
-        drop(self.server.take());
+        // Disconnected is sent after EOF or the final reply has flushed.
+        // On an independent window close or fatal error the parent can still
+        // hold stdin open. Use Server's cancellation path instead of joining
+        // a reader that may still be blocked in the OS.
+        let transport = match self.server.take() {
+            Some(server) if self.disconnected => server.finish(),
+            _ => Ok(()),
+        };
         if let Some(path) = self.path {
-            let file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
+            let mut file = OpenOptions::new();
+            file.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                file.mode(0o600);
+            }
+            let file = file
                 .open(&path)
                 .map_err(|e| format!("frame timeline {}: {e}", path.display()))?;
             let mut writer = BufWriter::new(file);
             serde_json::to_writer(&mut writer, &self.recording).map_err(message)?;
             writer.flush().map_err(message)?;
         }
-        Ok(())
+        transport
     }
 }
 
@@ -305,7 +317,43 @@ mod tests {
         )
         .unwrap();
         assert!(!state.recording());
-        assert!(state.interval.is_none() && state.socket.is_none() && state.scale.is_none());
+        assert!(state.interval.is_none() && state.control.is_none() && state.scale.is_none());
+    }
+
+    #[test]
+    fn timeline_is_created_once_and_records_only_input_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timeline.json");
+        let create = || {
+            let mut state =
+                Automation::configure(RuntimeHooks::Disabled, None, None, None).unwrap();
+            state.path = Some(path.clone());
+            state
+        };
+        let mut state = create();
+        state.inputs(vec![Sample {
+            request: 7,
+            kind: "wheel",
+            received: state.start + Duration::from_millis(1),
+            dispatched: state.start + Duration::from_millis(2),
+            after_tick: 4,
+        }]);
+        state.finish().unwrap();
+        assert!(create().finish().is_err());
+        let recording: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(recording["wheelNs"], json!([1_000_000]));
+        assert_eq!(
+            recording["inputs"],
+            json!([{
+                "request":7, "kind":"wheel", "receivedNs":1_000_000,
+                "dispatchedNs":2_000_000, "afterTick":4
+            }])
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
     }
 
     #[test]

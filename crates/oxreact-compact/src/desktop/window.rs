@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-#[cfg(all(feature = "developer-tools", target_os = "linux"))]
+#[cfg(feature = "developer-tools")]
 mod automation;
 mod pipeline;
-#[cfg(all(feature = "developer-tools", target_os = "linux"))]
+#[cfg(feature = "developer-tools")]
 use super::control::{self, Call, Services};
-#[cfg(all(feature = "developer-tools", target_os = "linux"))]
+#[cfg(feature = "developer-tools")]
 pub(super) use automation::Automation;
 
 use std::{
@@ -47,9 +47,9 @@ enum Event {
     Wake,
     Frame(Box<Frame>),
     Stopped,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     Control(Call),
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     Disconnected,
 }
 
@@ -62,7 +62,7 @@ impl From<accesskit_winit::Event> for Event {
 enum Task {
     LeaveFullscreen,
     Input(WindowEvent, Instant),
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     Control(Call),
     Action(ActionRequest),
 }
@@ -79,7 +79,7 @@ impl Task {
                     | WindowEvent::KeyboardInput { .. }
                     | WindowEvent::Ime(_)
             ),
-            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            #[cfg(feature = "developer-tools")]
             Self::Control(call) => match call.method.as_str() {
                 "input.wheel" | "input.key" | "input.ime" => true,
                 "input.pointer" => call.params["kind"] != "move",
@@ -99,7 +99,7 @@ struct Tick {
 
 struct Batch {
     tick: Option<Tick>,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     recording: bool,
     size: Size,
     tasks: Vec<Task>,
@@ -141,11 +141,11 @@ struct Frame {
     size: Size,
     mouse: Option<oxreact_types::Point>,
     tick: FrameTick,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     waits: Vec<automation::Wait>,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     samples: Vec<control::Sample>,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     quiet: bool,
     next: Option<Instant>,
     tree: Option<TreeUpdate>,
@@ -154,9 +154,7 @@ struct Frame {
 fn process_batch(
     document: &mut Document,
     batch: Batch,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))] services: &std::cell::RefCell<
-        Services,
-    >,
+    #[cfg(feature = "developer-tools")] services: &std::cell::RefCell<Services>,
 ) -> Result<Option<Frame>> {
     debug_assert!(
         batch.tick.is_some() || matches!(&batch.tasks[..], [task] if task.can_start_early())
@@ -165,11 +163,11 @@ fn process_batch(
         document.sync_scroll(scroll)?;
     }
     document.resize(batch.size)?;
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     let mut waits = vec![];
     for task in batch.tasks {
         match task {
-            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            #[cfg(feature = "developer-tools")]
             Task::Control(call) => {
                 document.input.received = batch.recording.then_some(call.received);
                 match call.method.as_str() {
@@ -197,7 +195,7 @@ fn process_batch(
                 }
             }
             Task::Input(event, _received) => {
-                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                #[cfg(feature = "developer-tools")]
                 {
                     document.input.received = batch.recording.then_some(_received);
                 }
@@ -243,11 +241,11 @@ fn process_batch(
         size: batch.size,
         mouse: document.doc.mouse_target().map(|(point, _)| point),
         tick: frame_tick,
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         waits,
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         samples: std::mem::take(&mut document.input.samples),
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         quiet: !document.doc.bridge().has_running_animations()
             && !document.doc.next_wake().is_some_and(|d| d.is_zero()),
         next: document.next_frame(),
@@ -299,7 +297,7 @@ impl Worker {
                     .then(super::services::SystemServices::start)
                     .transpose()?;
                 let requests = proxy.clone();
-                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                #[cfg(feature = "developer-tools")]
                 let services = std::rc::Rc::new(std::cell::RefCell::new(Services::default()));
                 let mut bootstrap = Some(oxreact_gpu::StartupSpan::new(
                     "document-bootstrap-and-first-commit",
@@ -342,13 +340,13 @@ impl Worker {
                                 }
                             });
                         }
-                        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                        #[cfg(feature = "developer-tools")]
                         if controlled {
                             Services::install(services.clone(), _bridge);
                         }
                     },
                 )?;
-                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                #[cfg(feature = "developer-tools")]
                 if controlled {
                     document.input.menu = Some(services.borrow().menu.clone());
                 }
@@ -362,7 +360,7 @@ impl Worker {
                             let Some(frame) = process_batch(
                                 &mut document,
                                 batch,
-                                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                                #[cfg(feature = "developer-tools")]
                                 &services,
                             )?
                             else {
@@ -402,7 +400,7 @@ impl Worker {
 struct Native {
     zoom: f64,
     fullscreen: bool,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     automation: Automation,
     first: bool,
     adapter: Adapter,
@@ -422,10 +420,10 @@ fn viewport(
     window: &Window,
     physical: PhysicalSize<u32>,
     zoom: f64,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))] automation: &Automation,
+    #[cfg(feature = "developer-tools")] automation: &Automation,
 ) -> Result<Size> {
     let scale = window.scale_factor();
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     let scale = automation.scale.unwrap_or(scale);
     let scale = scale * zoom;
     let size = physical.to_logical::<u32>(scale);
@@ -439,7 +437,7 @@ impl Native {
         attributes: WindowAttributes,
         pack: Arc<Pack>,
         preference: AdapterPreference,
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))] mut automation: Automation,
+        #[cfg(feature = "developer-tools")] mut automation: Automation,
     ) -> Result<Self> {
         let window = {
             let _span = oxreact_gpu::StartupSpan::new("create-window");
@@ -455,26 +453,26 @@ impl Native {
                 preference,
             ))
             .map_err(message)?;
-            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            #[cfg(feature = "developer-tools")]
             let (gpu, controlled) = {
                 let mut gpu = gpu;
                 let controlled = automation.listen(proxy.clone(), gpu.renderer_mut())?;
                 (gpu, controlled)
             };
-            #[cfg(not(all(feature = "developer-tools", target_os = "linux")))]
+            #[cfg(not(feature = "developer-tools"))]
             let controlled = false;
             let size = viewport(
                 &window,
                 window.inner_size(),
                 1.,
-                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                #[cfg(feature = "developer-tools")]
                 &automation,
             )?;
             Ok((gpu, (size, controlled)))
         })?;
         window.set_visible(true);
         Ok(Self {
-            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            #[cfg(feature = "developer-tools")]
             automation,
             first: true,
             zoom: 1.,
@@ -532,7 +530,7 @@ impl Native {
             .filter(|hz| (1000..=1_000_000).contains(hz))
             .map_or(PERIOD, |hz| Duration::from_secs_f64(1000. / f64::from(hz)));
         let lead = Duration::from_millis(2);
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         let (interval, lead) = {
             let period = interval.max(self.automation.interval.unwrap_or_default());
             if self.automation.interval.is_some() {
@@ -578,7 +576,7 @@ impl Native {
             &self.window,
             physical,
             self.zoom,
-            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            #[cfg(feature = "developer-tools")]
             &self.automation,
         )
     }
@@ -589,7 +587,7 @@ impl Native {
             .send(Batch {
                 scroll: self.input_phase.take_scroll(tick.is_some()),
                 tick,
-                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                #[cfg(feature = "developer-tools")]
                 recording: self.automation.recording(),
                 size,
                 tasks: std::mem::take(&mut self.tasks),
@@ -613,21 +611,21 @@ impl Native {
     fn present(&mut self, frame: Frame) -> Result<bool> {
         self.pending = false;
         let scene = self.scene.as_mut().ok_or("render stream not connected")?;
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         self.automation.inputs(frame.samples);
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         let uploads = self
             .automation
             .recording()
             .then(oxreact_gpu::UploadScope::begin);
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         let latch = Instant::now();
         let span = self
             .first
             .then(|| oxreact_gpu::StartupSpan::new("first-resource-drain-and-latch"));
         scene.adopt(frame.tick.viewport, Some(self.gpu.renderer_mut()))?;
         drop(span);
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         let latched = Instant::now();
         let committed = scene.current()?;
         let area = committed.frame.window_ime_area();
@@ -649,7 +647,7 @@ impl Native {
             .then(|| oxreact_gpu::StartupSpan::new("first-render-encode"));
         self.gpu.render(committed).map_err(message)?;
         drop(span);
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         let encoded = Instant::now();
         let span = self
             .first
@@ -658,20 +656,20 @@ impl Native {
         let shown = self
             .gpu
             .present([size.width, size.height], || {
-                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                #[cfg(feature = "developer-tools")]
                 if self.automation.interval.is_some() {
                     return;
                 }
                 self.window.pre_present_notify()
             })
             .map_err(message)?;
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         let submitted = Instant::now();
         drop(span);
         if shown {
             self.first = false;
         }
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         {
             self.automation.record(
                 frame.tick,
@@ -716,7 +714,7 @@ impl Native {
 }
 
 struct App {
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     automation: Option<Automation>,
     pack: Arc<Pack>,
     attributes: WindowAttributes,
@@ -744,7 +742,7 @@ impl ApplicationHandler<Event> for App {
                 self.attributes.clone(),
                 self.pack.clone(),
                 self.preference,
-                #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+                #[cfg(feature = "developer-tools")]
                 self.automation.take().expect("one window"),
             ) {
                 Ok(native) => self.native = Some(native),
@@ -813,9 +811,12 @@ impl ApplicationHandler<Event> for App {
                 native.window.request_redraw();
             }
             Event::Stopped => events.exit(),
-            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
-            Event::Disconnected => events.exit(),
-            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            #[cfg(feature = "developer-tools")]
+            Event::Disconnected => {
+                native.automation.disconnected = true;
+                events.exit();
+            }
+            #[cfg(feature = "developer-tools")]
             Event::Control(call) => {
                 if call.method == "app.quit"
                     && (native.window.inner_size().width == 0
@@ -917,7 +918,7 @@ pub(super) fn run(
     size: Size,
     title: String,
     resizable: bool,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))] mut automation: Automation,
+    #[cfg(feature = "developer-tools")] mut automation: Automation,
     frames: Option<u32>,
     preference: AdapterPreference,
 ) -> Result<()> {
@@ -931,14 +932,14 @@ pub(super) fn run(
             let _ = proxy.send_event(Event::AppCommand(command));
         });
     }
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     drop(automation.startup.take());
     let attributes = Window::default_attributes()
         .with_visible(false)
         .with_title(title)
         .with_resizable(resizable)
         .with_inner_size(LogicalSize::new(size.width, size.height));
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     let attributes = if let Some(scale) = automation.scale {
         attributes
             .with_inner_size(LogicalSize::new(size.width, size.height).to_physical::<u32>(scale))
@@ -946,7 +947,7 @@ pub(super) fn run(
         attributes
     };
     let mut app = App {
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         automation: Some(automation),
         pack,
         attributes,
@@ -960,7 +961,7 @@ pub(super) fn run(
     let result = events.run_app(&mut app);
     if let Some(native) = app.native {
         let stopped = native.worker.stop();
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         native.automation.finish()?;
         stopped?;
     }
@@ -1015,7 +1016,7 @@ mod tests {
         assert!(matches!(phase, InputPhase::Waiting));
     }
 
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     #[test]
     fn early_wheel_dispatch_preserves_frame_order_and_cancellation() {
         thread::Builder::new()

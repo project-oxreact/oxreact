@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Controller-only services and RPCs for headless tests and Linux window automation.
+//! Controller-only services and RPCs for headless tests and window automation.
 pub(super) mod menu;
 mod socket;
 pub(super) use socket::{Call, Server};
@@ -249,7 +249,6 @@ pub(super) fn memory(gpu: &StaticRenderer) -> Value {
 
 /// Test transport records timing only. Key text, scripts, pointer coordinates,
 /// and clipboard data must never be written to the timeline.
-#[cfg(target_os = "linux")]
 pub(super) struct Sample {
     pub request: u32,
     pub kind: &'static str,
@@ -258,7 +257,6 @@ pub(super) struct Sample {
     pub after_tick: u64,
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn validate_input(method: &str, p: &Value) -> Result<()> {
     let kind = p["kind"].as_str().unwrap_or("");
     let valid = match method {

@@ -26,9 +26,9 @@ pub(super) struct Input {
     pointer_document: Option<DocumentId>,
     pointer_id: i32,
     request: u32,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     pub received: Option<std::time::Instant>,
-    #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+    #[cfg(feature = "developer-tools")]
     pub samples: Vec<super::control::Sample>,
     #[cfg(feature = "developer-tools")]
     pub menu: Option<std::rc::Rc<std::cell::RefCell<super::control::menu::Commands>>>,
@@ -46,9 +46,9 @@ impl Input {
             pointer_document: None,
             pointer_id: 1,
             request: 0,
-            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            #[cfg(feature = "developer-tools")]
             received: None,
-            #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+            #[cfg(feature = "developer-tools")]
             samples: vec![],
             #[cfg(feature = "developer-tools")]
             menu: None,
@@ -88,7 +88,7 @@ impl Input {
             "id": self.request, "target": target.raw(), "related": 0, "type": kind,
             "cancelable": true, "fields": fields,
         });
-        #[cfg(all(feature = "developer-tools", target_os = "linux"))]
+        #[cfg(feature = "developer-tools")]
         if let Some(received) = self.received {
             self.samples.push(super::control::Sample {
                 request: self.request,

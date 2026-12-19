@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! A single same-user controller. The UI and document threads never do socket I/O.
+//! Inherited pipes or a private same-user Linux socket. The UI and document
+//! threads never perform controller I/O.
 #[cfg(target_os = "linux")]
 use std::{
     fs::{self, DirBuilder, Permissions},
@@ -10,14 +11,13 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::PathBuf,
-    time::Instant,
 };
 use std::{
     io::{self, BufRead, Read, Write},
     path::Path,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -83,7 +83,6 @@ impl Drop for Bound {
 pub(in crate::desktop) struct Call {
     pub method: String,
     pub params: Value,
-    #[cfg(target_os = "linux")]
     pub received: Instant,
     reply: Option<mpsc::Sender<Result<Value>>>,
 }
@@ -95,7 +94,6 @@ impl Call {
         }
     }
 
-    #[cfg(target_os = "linux")]
     pub fn acknowledge(&mut self) {
         if let Some(reply) = self.reply.take() {
             let _ = reply.send(Ok(Value::Null));
@@ -245,7 +243,6 @@ fn serve_io(
         {
             return Ok(());
         }
-        #[cfg(target_os = "linux")]
         let received = Instant::now();
         if line.last() != Some(&b'\n') {
             return Err(io::Error::other("truncated or oversized request"));
@@ -284,7 +281,6 @@ fn serve_io(
         }
         let quit = rpc["method"] == "app.quit";
         let call = Call {
-            #[cfg(target_os = "linux")]
             received,
             method: rpc["method"].as_str().unwrap().into(),
             params: rpc["params"].take(),
@@ -396,5 +392,60 @@ mod tests {
         }
         let response: Value = serde_json::from_str(&replies.next().unwrap().unwrap()).unwrap();
         assert_eq!(response, json!({"jsonrpc":"2.0","id":2,"result":null}));
+    }
+}
+
+#[cfg(test)]
+mod pipe_tests {
+    use super::*;
+
+    #[test]
+    fn inherited_protocol_timestamps_before_dispatch_and_flushes_quit_once() {
+        let input = concat!(
+            "invalid\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"input.key\",\"windowId\":2}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"input.wheel\"}\r\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":\"end\",\"method\":\"app.quit\"}\n",
+            "must not be read\n"
+        );
+        let start = Instant::now();
+        let state = Mutex::new(Connection::default());
+        let mut out = Vec::new();
+        serve_io(input.as_bytes(), &mut out, &state, |mut call| {
+            assert!((start..=Instant::now()).contains(&call.received));
+            match call.method.as_str() {
+                "input.wheel" => {
+                    call.acknowledge();
+                    call.respond(Err("already acknowledged".into()));
+                }
+                "app.quit" => call.respond(Ok(Value::Null)),
+                method => panic!("unexpected request {method}"),
+            }
+            true
+        })
+        .unwrap();
+        let replies: Vec<Value> = out
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 4);
+        assert_eq!(replies[0]["error"]["code"], -32700);
+        assert_eq!(replies[1]["error"]["code"], -32600);
+        assert_eq!(replies[2], json!({"jsonrpc":"2.0","id":2,"result":null}));
+        assert_eq!(
+            replies[3],
+            json!({"jsonrpc":"2.0","id":"end","result":null})
+        );
+        assert!(state.lock().unwrap().pending.is_none());
+    }
+
+    #[test]
+    fn eof_and_truncated_input_never_enqueue_a_partial_call() {
+        let state = Mutex::new(Connection::default());
+        let unexpected = |_| panic!("unexpected control call");
+        serve_io(&b""[..], io::sink(), &state, unexpected).unwrap();
+        let err = serve_io(&b"{\"id\":1"[..], io::sink(), &state, unexpected).unwrap_err();
+        assert!(err.to_string().contains("truncated"));
+        assert!(state.lock().unwrap().pending.is_none());
     }
 }

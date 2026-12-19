@@ -231,8 +231,8 @@ export class OxreactDriver extends AppDriver {
     env = {},
     timeoutMs = headless && gpuAdapter === "software" ? 60_000 : 15_000,
   }) {
-    if (stdioControl && (!headless || socketPath !== null)) {
-      throw new Error("inherited test-control pipes require headless mode without a socket path");
+    if (stdioControl && socketPath !== null) {
+      throw new Error("inherited test-control pipes cannot be combined with a socket path");
     }
     const sock = stdioControl ? null : socketPath ?? controlSocketPath("tc");
     if (sock) {
