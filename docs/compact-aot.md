@@ -109,6 +109,22 @@ the VM may safely deserialize an arbitrary byte stream. Rebuild packages
 after engine changes. Do not copy bytecode from another target. The
 source path helps distinguish bytecode failures from engine differences.
 
+### Map packaged stack frames back to source
+
+Enable external source maps in the web bundler and retain the exact web
+output and matching `--explain` report for each release. Capture the stack
+from an application error, then run this command with those local files.
+
+```sh
+node scripts/aot/symbolicate.mjs apps/counter/dist \
+  apps/counter/target/oxreact/build-report.json stack.txt
+```
+
+The tool checks each bundle and its adjacent `.map` against the report's
+SHA-256 digests. It accepts ordinary version 3 maps, leaves unknown frames
+unchanged and never downloads files. Compact precalculation preserves
+source positions. Use the V8 development build for interactive debugging.
+
 ## Packaging and exclusion checks
 
 The optional catalog is a trusted, local JSON file. It has schema 1,
