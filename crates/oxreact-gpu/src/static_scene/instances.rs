@@ -284,7 +284,7 @@ impl Prepared {
         let full = [0, 0, viewport.device[0], viewport.device[1]];
         let order = depth::paint_order(list, props, &scene.matrices, warned_3d);
         let scrolls = &props.scrolls;
-        for index in order {
+        for (position, &index) in order.iter().enumerate() {
             let item = &list[index];
             let props_ref = item.properties;
             let stop = clip_stop(
@@ -372,7 +372,33 @@ impl Prepared {
                 Primitive::Shadow { shape, shadow } => {
                     draw.flags[2] = 2;
                     draw.flags[3] = shadow.inset as u32;
-                    draw.inner(*shape);
+                    // Knocking out the full rounded box and then painting its
+                    // opaque background antialiases the same edge twice. Keep
+                    // one device pixel of overlap only when the next draw covers
+                    // that exact box in the same paint space.
+                    let world = scene.matrices[props.transform.0 as usize];
+                    let knockout = if !shadow.inset
+                        && pixel_aligned(world, scale)
+                        && let Some(&next) = order.get(position + 1)
+                        && let fill = &list[next]
+                        && fill.document == item.document
+                        && fill.id.0 == item.id.0
+                        && fill.properties == item.properties
+                        && let Primitive::RoundedRect {
+                            shape: background,
+                            color,
+                        } = &fill.primitive
+                        && background == shape
+                        && color.rgba[3] == 1.0
+                        && let snapped = snap_shape(*shape, world, scale)
+                        && snapped.radii.iter().any(|radius| radius.width > 0.0)
+                        && snapped.rect.size.width.min(snapped.rect.size.height) * scale > 2.0
+                    {
+                        snapped.inset([1.0 / scale; 4])
+                    } else {
+                        *shape
+                    };
+                    draw.inner(knockout);
                     let mut shifted = shape.inset(
                         [if shadow.inset {
                             shadow.spread

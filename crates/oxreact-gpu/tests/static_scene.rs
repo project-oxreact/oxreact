@@ -3110,3 +3110,34 @@ fn svg_hairlines_follow_the_device_diagonal_and_round_caps() {
     pixels.near(1, 4, [152, 152, 152, 255], 2);
     pixels.near(14, 4, [156, 156, 156, 255], 2);
 }
+
+#[test]
+fn outer_shadow_meets_an_opaque_rounded_background_without_a_dark_seam() {
+    let Some(mut gpu) = gpu() else { return };
+    let dark = 18. / 255.;
+    let mut scene = Scene::new([128, 64], 1.0, solid(color(dark, dark, dark)));
+    for (x, alpha) in [(16., 1.), (80., 0.8)] {
+        let light = 236. / 255.;
+        let mut style = solid(PaintColor::srgb(light, light, light, alpha));
+        style.box_paint.radii = [Position2D {
+            x: length(8.),
+            y: length(8.),
+        }; 4];
+        style.art.box_shadows = Box::new([Shadow {
+            offset: point(0., 0.),
+            blur: 0.,
+            spread: 1.,
+            color: color(1., 1., 1.),
+            inset: false,
+        }]);
+        scene.add(ROOT, Rect::new(x, 16., 36., 36.), style);
+    }
+    let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+    // The edge of the opaque fill mixes its light gray with the white
+    // shadow. Separately antialiasing the knockout reveals the dark canvas.
+    assert!((236..=255).contains(&pixels.at(21, 16)[0]));
+    assert_eq!(pixels.at(30, 15), WHITE);
+    // A translucent fill must still knock the shadow out underneath it.
+    assert!(pixels.at(85, 16)[0] < 192);
+    pixels.near(94, 16, [192, 192, 192, 255], 1);
+}
