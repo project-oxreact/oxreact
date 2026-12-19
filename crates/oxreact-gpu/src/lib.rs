@@ -39,7 +39,14 @@ pub const TEXT_COVERAGE_WGSL: &str = if cfg!(target_os = "macos") {
         "const text_srgb = false; const text_luma_scale = 0.5; const text_gamma = 140.0 / 64.0; const text_contrast = 0.0;\n",
         include_str!("../shaders/text_coverage.wgsl")
     )
-} else if cfg!(target_os = "windows") {
+} else {
+    CANVAS_TEXT_COVERAGE_WGSL
+};
+
+/// Canvas draws glyph outlines into a white mask with Vello. On macOS
+/// those outlines have no Core Graphics smoothing, so use the portable
+/// preblend. On Windows both linear and DirectWrite masks use sRGB.
+const CANVAS_TEXT_COVERAGE_WGSL: &str = if cfg!(target_os = "windows") {
     concat!(
         "const text_srgb = true; const text_luma_scale = 1.0; const text_gamma = 1.0; const text_contrast = 1.0;\n",
         include_str!("../shaders/text_coverage.wgsl")

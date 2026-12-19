@@ -112,7 +112,7 @@ impl Effects {
             source: wgpu::ShaderSource::Wgsl(
                 format!(
                     "{}\n{}",
-                    crate::TEXT_COVERAGE_WGSL,
+                    crate::CANVAS_TEXT_COVERAGE_WGSL,
                     include_str!("../../shaders/effects.wgsl")
                 )
                 .into(),
@@ -460,9 +460,7 @@ mod tests {
             mask.clone(),
             TextPaint::Solid([0.0, 0.0, 0.0, 1.0]),
         );
-        let (dark, light) = if cfg!(target_os = "macos") {
-            (70, 59)
-        } else if cfg!(target_os = "windows") {
+        let (dark, light) = if cfg!(target_os = "windows") {
             (119, 94)
         } else {
             (125, 72)
