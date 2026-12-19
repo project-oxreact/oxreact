@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: MIT
+name: Verify canvas stroke and glyph coverage
+on:
+  push:
+    branches: [ci/compact-aot-cross-scenes-phase]
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: "2"
+  OXREACT_CONTROL_STDIO: "1"
+jobs:
+  probe:
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: darwin-arm64, runner: blacksmith-6vcpu-macos-15 }
+          - { id: win32-x64, runner: blacksmith-4vcpu-windows-2025 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: npm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
+        with:
+          toolchain: "1.98.1"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: aot-release-${{ matrix.id }}
+
+      # A Rust cache can contain partial .app directories after stripping
+      # executables. Never reuse a previous run's fixtures or evidence.
+      - name: Refetch the V8 static library after a cache restore
+        shell: bash
+        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
+
+      - name: Install and build npm workspaces
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then NPM=npm.cmd; else NPM=npm; fi
+          node scripts/with-timeout.mjs 300 "$NPM" ci
+          node scripts/with-timeout.mjs 300 "$NPM" run build --workspaces --if-present
+
+      - name: Build V8 reference runtime (dist, paired)
+        shell: bash
+        run: node scripts/with-timeout.mjs 2700 cargo build --locked --profile dist -p oxreact-host --bin oxreact-runtime
+
+      - name: Build experimental compact runtime (dist, paired)
+        shell: bash
+        run: node scripts/with-timeout.mjs 2700 cargo build --locked --profile dist -p oxreact-compact --bin oxreact-compact
+
+      - name: Build CLI for fixture packing and signing rehearsal
+        id: build_cli
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            node scripts/with-timeout.mjs 2100 bash scripts/build-linux-tools.sh
+          else
+            node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-cli --bin oxreact
+          fi
+
+      - name: Select the pinned Windows software adapter for headless comparisons
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build_cli.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          node scripts/with-timeout.mjs 600 node node_modules/playwright-core/cli.js install chromium --no-shell
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          ./scripts/aot/windows-adapter.ps1
+
+      - name: Run the unchanged compact scene checks and capture host Chromium
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then NPX=npx.cmd; else NPX=npx; fi
+          node scripts/with-timeout.mjs 480 "$NPX" --yes yarn@1.22.22 --cwd vendor/excalidraw install --ignore-engines --frozen-lockfile
+          node scripts/with-timeout.mjs 600 node node_modules/playwright-core/cli.js install chromium
+          export OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs --path)
+          result=0
+          node scripts/with-timeout.mjs 120 node scripts/aot/canvas-scenes/phase-browser.mjs || result=1
+          node scripts/with-timeout.mjs 3500 bash scripts/aot/canvas-scenes/probe.sh verified || result=1
+          git -C vendor/excalidraw diff --exit-code
+          exit "$result"
+
+      - name: Test canvas geometry and native GPU coverage
+        if: always() && steps.build_cli.outcome == 'success'
+        shell: bash
+        env:
+          OXREACT_GPU_TESTS: "1"
+        run: |
+          node scripts/with-timeout.mjs 1400 cargo test --locked --profile dist -p oxreact-canvas --lib
+          node scripts/with-timeout.mjs 1400 cargo test --locked --profile dist -p oxreact-gpu --lib canvas_fills_and_strokes_glyphs_from_a_published_font
+          node scripts/with-timeout.mjs 1400 cargo test --locked --profile dist -p oxreact-gpu --test static_scene canvas_compound_stroke
+
+      - name: Remove temporary Windows software adapter registration
+        if: ${{ always() && runner.os == 'Windows' && env.OXREACT_REGISTERED_ICD != '' }}
+        shell: pwsh
+        run: ./scripts/aot/windows-adapter.ps1 -Cleanup
+
+      - name: Retain measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: canvas-scenes-${{ matrix.id }}
+          path: |
+            target/canvas-scenes/**/*.json
+            target/canvas-scenes/**/*.png
+            target/canvas-scenes/**/*.txt
+            target/canvas-scenes/**/*.log
+            target/canvas-scenes/**/*.status
