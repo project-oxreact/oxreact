@@ -12,51 +12,10 @@ use oxreact_bytecode::{
     Extras,
     transform::{Candidate, specialize},
 };
-use oxreact_compiler::precalculate::{self, Options, RewriteMode, Rewritten};
+use oxreact_compiler::precalculate::{self, Layout, Options, RewriteMode};
 use serde_json::{Value, json};
 
 use super::{CliError, PackBuilder, sha256};
-
-/// Retain source-map positions and stack locations without needing to edit
-/// the bundler's map. Skip the module if padding could affect line breaks
-/// or change UTF-16 column positions. No padding is inserted inside a token.
-fn preserve_positions(source: &str, rewritten: &Rewritten) -> Option<Vec<u8>> {
-    let mut result = Vec::with_capacity(source.len());
-    let mut previous = 0;
-    let mut next = 0;
-    let mut applied = 0;
-    for fold in rewritten.report.folds.iter().filter(|f| f.rewritable) {
-        let start = fold.start as usize;
-        let end = fold.end as usize;
-        let unchanged = source.get(previous..start)?;
-        let original = source.get(start..end)?;
-        let replacement_start = next + unchanged.len();
-        if rewritten.source.get(next..replacement_start)? != unchanged {
-            return None;
-        }
-        next = replacement_start + fold.literal_bytes;
-        let literal = rewritten.source.get(replacement_start..next)?;
-        if !original.is_ascii()
-            || !literal.is_ascii()
-            || original.contains(['\r', '\n'])
-            || literal.contains(['\r', '\n'])
-            || literal.len() > original.len()
-        {
-            return None;
-        }
-        result.extend_from_slice(unchanged.as_bytes());
-        result.extend_from_slice(literal.as_bytes());
-        result.resize(end, b' ');
-        previous = end;
-        applied += 1;
-    }
-    let tail = source.get(previous..)?;
-    if rewritten.source.get(next..)? != tail || applied != rewritten.applied {
-        return None;
-    }
-    result.extend_from_slice(tail.as_bytes());
-    Some(result)
-}
 
 fn candidate(bytes: &[u8]) -> Result<(usize, Vec<u8>), &'static str> {
     let text = std::str::from_utf8(bytes).map_err(|_| "encoding")?;
@@ -64,6 +23,7 @@ fn candidate(bytes: &[u8]) -> Result<(usize, Vec<u8>), &'static str> {
         text,
         &Options {
             rewrite: RewriteMode::Experimental,
+            layout: Layout::Preserve,
             ..Default::default()
         },
     )
@@ -74,7 +34,7 @@ fn candidate(bytes: &[u8]) -> Result<(usize, Vec<u8>), &'static str> {
     if !rewritten.report.budget_exhausted.is_empty() {
         return Err("budget-exhausted");
     }
-    let output = preserve_positions(text, &rewritten).ok_or("preserve-source-positions")?;
+    let output = rewritten.source.into_bytes();
     if output == bytes {
         return Err("unchanged");
     }
@@ -268,6 +228,10 @@ mod tests {
             (
                 r#"<script type="module" src="entry.js"></script>"#,
                 "export const x = 6 *\n 7;",
+            ),
+            (
+                r#"<script type="module" src="entry.js"></script>"#,
+                "export function f() { return 1 +\n       10000; }",
             ),
         ] {
             let (out, report) = rewrite(html, source);
