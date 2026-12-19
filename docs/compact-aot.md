@@ -117,12 +117,19 @@ includes planning and bytecode preparation, excluding the web bundler.
 The manifest in `/__oxreact_aot/` binds each module URL to source,
 imports, artifact bytes and engine identity. Classic and inline scripts
 can still run from source. The VM retains the parser and original
-sources. Before loading a bytecode record, it checks the target, ABI,
+sources. Before loading an app bytecode record, it checks the target, ABI,
 bounds and digests and compares the bytes with a fresh local compilation.
 This extra work is intentional. A checksum alone cannot establish that
 the VM may safely deserialize an arbitrary byte stream. Rebuild packages
 after engine changes. Do not copy bytecode from another target. The
 source path helps distinguish bytecode failures from engine differences.
+
+The native build compiles built-in DOM modules once and embeds their
+sources and bytecode in the executable. Only this private, immutable
+table can skip recompilation. The loader checks the compiler descriptor
+and validates the full table on first use. A cross build without a
+matching native compiler supports source mode only. Application modules,
+including lazy imports and workers, still require local verification.
 
 ### Map packaged stack frames back to source
 

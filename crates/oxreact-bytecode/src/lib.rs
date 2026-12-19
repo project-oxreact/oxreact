@@ -4,6 +4,7 @@
 #[path = "../../oxreact-compact/src/bytecode/format.rs"]
 mod format;
 pub use format::{abi_marker, descriptor};
+pub mod dom;
 
 /// Compile an embedded module without evaluating its code or imports.
 pub fn compile_module(name: &str, source: &[u8]) -> Result<Vec<u8>, String> {

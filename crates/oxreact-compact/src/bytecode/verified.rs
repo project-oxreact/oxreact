@@ -55,7 +55,6 @@ impl Verified {
         Ok(Self(image.clone()))
     }
 
-    #[allow(unsafe_code)]
     pub(super) fn load<'js>(
         &self,
         ctx: &Ctx<'js>,
@@ -68,12 +67,33 @@ impl Verified {
                 "module changed after bytecode verification",
             ));
         }
-        // SAFETY: Only compare() constructs Verified. Both callers used
-        // Module::write in a fresh local compiler for this exact name and
-        // source on this linked VM. Every output byte matched. The checked
-        // immutable image is retained across joins and loads, with no
-        // further file read. Shared objects are disabled, and QuickJS-ng
-        // 0.18 copies its input (JS_READ_OBJ_ROM_DATA is 0).
-        unsafe { Module::load(ctx.clone(), &self.0.bytes) }
+        Trusted::Compared(self).load(ctx)
+    }
+}
+
+// No constructor takes raw bytes. Both proofs are sealed inside the modules
+// that establish their provenance.
+pub(super) enum Trusted<'a> {
+    Compared(&'a Verified),
+    #[cfg(oxreact_dom_table)]
+    Native(super::embedded::Native),
+}
+
+impl Trusted<'_> {
+    #[allow(unsafe_code)]
+    pub(super) fn load<'js>(self, ctx: &Ctx<'js>) -> rquickjs::Result<Module<'js>> {
+        let bytes = match self {
+            Self::Compared(module) => &module.0.bytes[..],
+            #[cfg(oxreact_dom_table)]
+            Self::Native(module) => module.bytes(),
+        };
+        // SAFETY: Compared holds a Verified constructed only after exact
+        // comparison with a fresh local Module::write for this name and
+        // source. Native can only refer to an immutable include_bytes!
+        // entry produced from source by this runtime's native build script.
+        // It has passed the compiler, target, descriptor and binding checks.
+        // Neither route rereads mutable storage. Both use the pinned VM,
+        // no shared objects, and JS_READ_OBJ_ROM_DATA == 0 (input copied).
+        unsafe { Module::load(ctx.clone(), bytes) }
     }
 }

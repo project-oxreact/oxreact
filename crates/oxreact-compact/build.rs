@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Compile the same TypeScript entry points as the reference host. Keep all
 //! generated files private to this build, including the bytecode sidecars.
+use oxreact_bytecode::dom;
 use std::{
     env,
     fmt::Write,
@@ -49,11 +50,18 @@ fn main() {
     };
     let mut files = Vec::new();
     sources(&src, &mut files);
-    files.sort();
-    let mut table = String::from(
-        "// SPDX-License-Identifier: MIT\nfn builtin(name: &str) -> Option<(&'static [u8], &'static [u8])> { match name {\n",
-    );
-    let native = env::var("HOST").unwrap() == env::var("TARGET").unwrap();
+    let host = env::var("HOST").unwrap();
+    let target = env::var("TARGET").unwrap();
+    let native = dom::native(&host, &target);
+    println!("cargo:rustc-check-cfg=cfg(oxreact_dom_table)");
+    println!("cargo:rustc-cfg=oxreact_dom_table");
+    println!("cargo:rustc-env=OXREACT_DOM_HOST={host}");
+    println!("cargo:rustc-env=OXREACT_DOM_TARGET={target}");
+    println!("cargo:rerun-if-changed=../../Cargo.lock");
+    if native {
+        dom::check_pins(&fs::read_to_string("../../Cargo.lock").expect("workspace lockfile"))
+            .expect("native DOM compiler pins");
+    }
     let modules = files.iter().map(|path| {
         let js = path.strip_prefix(&src).unwrap().with_extension("js");
         (js.to_str().unwrap().replace('\\', "/"), compiled.join(js))
@@ -65,23 +73,39 @@ fn main() {
             fs::canonicalize(Path::new("src").join(name)).unwrap(),
         )
     });
-    for (index, (path, file)) in modules.chain(bootstrap).enumerate() {
+    let mut inputs = modules.chain(bootstrap).collect::<Vec<_>>();
+    inputs.sort_by(|a, b| a.0.cmp(&b.0));
+    assert!(
+        inputs.windows(2).all(|pair| pair[0].0 != pair[1].0),
+        "duplicate runtime module"
+    );
+    let mut table = format!(
+        "// SPDX-License-Identifier: MIT\nconst COMPILER: &str = {:?};\nconst DESCRIPTOR: &str = {:?};\nstatic TABLE: &[Entry; {}] = &[\n",
+        dom::COMPILER_TARGET,
+        oxreact_bytecode::descriptor().to_string(),
+        inputs.len()
+    );
+    for (index, (path, file)) in inputs.into_iter().enumerate() {
         let name = format!("oxreact-runtime:///{path}");
-        let data = out.join(format!("dom-{index}.qbc"));
+        assert!(dom::canonical(&name), "invalid runtime module {name}");
+        // Snapshot once. Compile from this buffer without a cache or pack
+        // input, and bind the name and both include_bytes! files to it.
+        let source = fs::read(&file).unwrap_or_else(|err| panic!("{}: {err}", file.display()));
         let bytes = if native {
-            let source = fs::read(&file).unwrap_or_else(|err| panic!("{}: {err}", file.display()));
             oxreact_bytecode::compile_module(&name, &source)
                 .unwrap_or_else(|err| panic!("compiling {name}: {err}"))
         } else {
             Vec::new()
         };
-        fs::write(&data, bytes).unwrap();
+        let binding = dom::binding(&name, &source, &bytes);
+        fs::write(out.join(format!("dom-{index}.js")), source).unwrap();
+        fs::write(out.join(format!("dom-{index}.qbc")), bytes).unwrap();
         writeln!(
             table,
-            "{name:?} => Some((include_bytes!({file:?}), include_bytes!({data:?}))),"
+            "Entry {{ name: {name:?}, source: include_bytes!(\"dom-{index}.js\"), bytes: include_bytes!(\"dom-{index}.qbc\"), binding: {binding:?} }},"
         )
         .unwrap();
     }
-    table.push_str("_ => None, } }\n");
+    table.push_str("];\n");
     fs::write(out.join("dom.rs"), table).unwrap();
 }

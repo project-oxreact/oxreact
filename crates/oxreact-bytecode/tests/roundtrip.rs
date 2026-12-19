@@ -4,12 +4,9 @@
 #[path = "../../oxreact-compact/src/bytecode.rs"]
 mod runtime;
 
-use oxreact_assets::Pack;
+#[path = "../../oxreact-compact/src/bytecode/test_pack.rs"]
+mod test_pack;
 use oxreact_bytecode::{abi_marker, compile_module, descriptor, precompile, precompile_cached};
-use oxreact_types::pack::{
-    PACK_DATA_ALIGN, PACK_ENTRY_DATA_ALIGN, PACK_ENTRY_SIZE, PACK_HEADER_SIZE, PackEntry,
-    PackHeader, fnv1a_64,
-};
 use rquickjs::{
     CatchResultExt, Context, Ctx, Module, Runtime,
     loader::{BuiltinResolver, ImportAttributes, Loader},
@@ -17,56 +14,14 @@ use rquickjs::{
 use runtime::Bytecode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, io::Write};
+use std::fs;
 use tempfile::tempdir;
+use test_pack::Files;
 
-type Files = BTreeMap<String, Vec<u8>>;
 const MANIFEST: &str = "/__oxreact_aot/manifest.json";
 
-// A minimal standalone v1 pack lets negative tests deliberately encode
-// inconsistent manifests without depending on the CLI's packaging checks.
 fn open(files: &Files) -> Result<Bytecode, String> {
-    let mut index = Vec::new();
-    let mut paths = Vec::new();
-    let mut data = Vec::new();
-    for (name, bytes) in files {
-        data.resize(data.len().next_multiple_of(PACK_ENTRY_DATA_ALIGN), 0);
-        index.extend(
-            PackEntry {
-                path_hash: fnv1a_64(name.as_bytes()),
-                path_off: paths.len() as u32,
-                path_len: name.len() as u16,
-                mime_id: 0,
-                data_off: data.len() as u32,
-                data_len: bytes.len() as u32,
-                mime_off: 0,
-                mime_len: 0,
-                entry_flags: 0,
-            }
-            .encode(),
-        );
-        paths.extend_from_slice(name.as_bytes());
-        data.extend_from_slice(bytes);
-    }
-    let pool = PACK_HEADER_SIZE + PACK_ENTRY_SIZE * files.len();
-    let start = (pool + paths.len()).next_multiple_of(PACK_DATA_ALIGN);
-    let mut bytes = PackHeader {
-        entry_count: files.len() as u32,
-        index_offset: PACK_HEADER_SIZE as u32,
-        strings_offset: pool as u32,
-        strings_len: paths.len() as u32,
-        data_offset: start as u32,
-    }
-    .encode()
-    .to_vec();
-    bytes.extend(index);
-    bytes.extend(paths);
-    bytes.resize(start, 0);
-    bytes.extend(data);
-    let mut file = tempfile::tempfile().unwrap();
-    file.write_all(&bytes).unwrap();
-    let pack = Pack::open(&file).unwrap();
-    Bytecode::from_pack(&pack)
+    Bytecode::from_pack(&test_pack::pack(files))
 }
 
 fn fixture() -> Files {
@@ -519,6 +474,7 @@ fn untrusted_parallel_batch_rejects_valid_bytecode_for_other_source_or_name() {
         for bytes in [
             compile_module(name, b"globalThis.swapped = true").unwrap(),
             compile_module("/other.js", &files[name]).unwrap(),
+            compile_module("oxreact-runtime:///compact.js", &files[name]).unwrap(),
         ] {
             let mut broken = files.clone();
             edit(&mut broken, |manifest| {

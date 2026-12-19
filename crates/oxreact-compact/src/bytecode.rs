@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! Experimental compact packs. No artifact reaches the VM until *all*
-//! records, including lazy chunks, have passed local recompilation.
+//! Experimental compact packs. Every pack record, including lazy chunks,
+//! requires local recompilation. Only the native build can supply the DOM.
 
 #[path = "bytecode/batch.rs"]
 mod batch;
+#[cfg(oxreact_dom_table)]
+#[path = "bytecode/embedded.rs"]
+pub(crate) mod embedded;
 #[path = "bytecode/format.rs"]
 mod format;
 #[path = "bytecode/verified.rs"]
@@ -108,6 +111,8 @@ impl Bytecode {
             }
         }
         drop(names);
+        #[cfg(oxreact_dom_table)]
+        embedded::check_table()?;
         let modules = batch::verify(pack, manifest.modules, total)?;
         Ok(Self {
             modules: Arc::new(modules),
@@ -126,7 +131,7 @@ impl Bytecode {
         name: &str,
         source: &[u8],
     ) -> rquickjs::Result<Module<'js>> {
-        if reserved(name) {
+        if reserved(name) || name.starts_with("oxreact-runtime:") {
             return Err(Error::new_loading_message(
                 name,
                 "reserved compact namespace",
@@ -139,7 +144,12 @@ impl Bytecode {
     }
 }
 
-/// The embedded DOM takes the same verification path as packed app modules.
+/// Verify caller-supplied module bytes, even for a runtime URL and static
+/// input. This public API never selects the private build-time table.
+///
+/// ```compile_fail,E0603
+/// use oxreact_compact::bytecode::embedded::declare;
+/// ```
 pub fn declare_builtin<'js>(
     ctx: &Ctx<'js>,
     name: &str,
