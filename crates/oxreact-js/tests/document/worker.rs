@@ -310,6 +310,58 @@ fn blob_url_workers_run_classic_and_module_scripts() {
 }
 
 #[test]
+fn immediate_revocation_preserves_only_the_in_flight_worker_entry() {
+    for dev in [false, true] {
+        let source = sources(|path| {
+            (path == "/dep.js").then(|| (JS.into(), b"export const value = 42;".to_vec()))
+        });
+        let mut h = Harness::with_sources(if dev {
+            source.with_dev_server()
+        } else {
+            source
+        });
+        h.eval(
+            r##"
+            globalThis.log = {};
+            for (const [type, code] of [
+              ["classic", `
+                onmessage = ({data}) => {
+                  let status = "loaded";
+                  try { importScripts(location.href); } catch (e) { status = e.name; }
+                  postMessage([location.href === data, status]);
+                };
+              `],
+              ["module", `
+                import { value } from "http://oxreact.invalid/dep.js";
+                self.onmessage = ({data}) => postMessage([import.meta.url === data, value]);
+              `],
+            ]) {
+              const url = URL.createObjectURL(new Blob([code], {type: "text/javascript"}));
+              const entry = url + "#entry";
+              const worker = new Worker(entry, {type});
+              URL.revokeObjectURL(url);
+              worker.onmessage = e => { log[type] = e.data; worker.terminate(); };
+              worker.onerror = e => { log[type] = e.type; };
+              worker.postMessage(entry);
+
+              // A second constructor cannot borrow the first worker's bytes.
+              const late = new Worker(entry, {type});
+              late.onerror = e => { log[type + "Late"] = [e.constructor.name, e.type]; };
+              late.onmessage = () => { log[type + "Late"] = "loaded"; late.terminate(); };
+              late.postMessage(entry);
+            }
+            "##,
+        );
+        h.wait_for("Object.keys(log).length === 4");
+        assert_eq!(
+            h.eval("[log.classic,log.module,log.classicLate,log.moduleLate]"),
+            r#"[[true,"NetworkError"],[true,42],["Event","error"],["Event","error"]]"#,
+            "dev server enabled = {dev}"
+        );
+    }
+}
+
+#[test]
 fn uncaught_worker_errors_reach_the_worker_then_the_window() {
     let mut h = Harness::new(&[
         (
@@ -537,6 +589,7 @@ fn worker_construction_and_messages_validate_like_chromium() {
             catch (error) { errors.push([error.name, error.message]); }
           };
           attempt(() => new Worker("https://example.com/x.js"));
+          attempt(() => new Worker("blob:https://example.com/x"));
           attempt(() => new Worker("http://[bad"));
           attempt(() => new Worker("/clone.js", { type: "nope" }));
           attempt(() => new Worker());
@@ -558,6 +611,10 @@ fn worker_construction_and_messages_validate_like_chromium() {
             [
                 "SecurityError",
                 "Failed to construct 'Worker': Script at 'https://example.com/x.js' cannot be accessed from origin 'http://oxreact.invalid'."
+            ],
+            [
+                "SecurityError",
+                "Failed to construct 'Worker': Script at 'blob:https://example.com/x' cannot be accessed from origin 'http://oxreact.invalid'."
             ],
             [
                 "SyntaxError",

@@ -1005,6 +1005,21 @@ pub(crate) fn module_evaluated(scope: &PinScope<'_, '_>, url: &Url) -> bool {
         .is_some_and(|entry| entry.evaluation.is_some())
 }
 
+/// Precompile only a worker's captured entry under its original URL.
+/// Normal linking, including development-server imports, uses the module map.
+pub(crate) fn evaluate_worker_entry<'s>(
+    scope: &mut PinScope<'s, '_>,
+    url: Url,
+    entry_blob: Option<Arc<[u8]>>,
+) -> Option<Local<'s, v8::Promise>> {
+    if let Some(bytes) = entry_blob {
+        debug_assert_eq!(url.scheme(), "blob");
+        let code = v8::String::new(scope, &String::from_utf8_lossy(&bytes))?;
+        compile(scope, url.as_str(), url.clone(), code, None)?;
+    }
+    evaluate_entry(scope, url)
+}
+
 pub(crate) fn evaluate_entry<'s>(
     scope: &mut PinScope<'s, '_>,
     url: Url,

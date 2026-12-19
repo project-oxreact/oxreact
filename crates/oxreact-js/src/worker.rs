@@ -262,11 +262,22 @@ fn start(scope: &mut PinScope<'_, '_>, args: FunctionCallbackArguments<'_>, _: R
     };
     let module = args.get(2).is_true();
     let name = string(scope, args.get(3)).unwrap_or_default();
+    // Capture the entry using the creator's origin-scoped registry. The
+    // document may revoke it as soon as the Worker constructor returns.
+    // Keep only the immutable bytes. Imports must still use the live registry.
+    let entry_blob = if url.scheme() == "blob" {
+        data::registry(scope)
+            .resolve(url.as_str())
+            .map(|blob| blob.bytes)
+    } else {
+        None
+    };
     let state = workers(scope);
     let (commands, inbox) = mpsc::channel();
     let control = crate::DocumentShutdown::default();
     let worker = Spawn {
         url,
+        entry_blob,
         module,
         name,
         sources: state.sources.clone(),
@@ -332,6 +343,7 @@ fn terminate(
 /// Everything a worker thread starts from. It owns no V8 handles.
 struct Spawn {
     url: Url,
+    entry_blob: Option<Arc<[u8]>>,
     module: bool,
     name: String,
     sources: SharedSources,
@@ -358,6 +370,7 @@ impl Spawn {
     fn run(self) {
         let Spawn {
             url,
+            entry_blob,
             module,
             name,
             sources,
@@ -407,6 +420,7 @@ impl Spawn {
             };
             let setup = Setup {
                 url,
+                entry_blob,
                 module,
                 name,
                 sources,
@@ -438,6 +452,7 @@ impl Spawn {
 
 struct Setup {
     url: Url,
+    entry_blob: Option<Arc<[u8]>>,
     module: bool,
     name: String,
     sources: SharedSources,
@@ -468,6 +483,7 @@ impl Realm {
     fn new(isolate: &mut v8::OwnedIsolate, setup: Setup) -> Result<Self, String> {
         let Setup {
             url,
+            entry_blob,
             module,
             name,
             sources,
@@ -561,15 +577,25 @@ impl Realm {
             frame: None,
             network_queued,
         };
-        realm.start(scope, url, module);
+        realm.start(scope, url, module, entry_blob);
         Ok(realm)
     }
 
-    fn start(&mut self, scope: &mut PinScope<'_, '_>, url: Url, module: bool) {
+    fn start(
+        &mut self,
+        scope: &mut PinScope<'_, '_>,
+        url: Url,
+        module: bool,
+        entry_blob: Option<Arc<[u8]>>,
+    ) {
+        if url.scheme() == "blob" && entry_blob.is_none() {
+            // An already revoked or inaccessible URL fails asynchronously.
+            return fail(scope);
+        }
         if module {
             let entry = {
                 v8::tc_scope!(let scope, scope);
-                loader::evaluate_entry(scope, url.clone()).map(|promise| {
+                loader::evaluate_worker_entry(scope, url.clone(), entry_blob).map(|promise| {
                     // Its failure is reported as the worker's error, not
                     // again as an unhandled rejection.
                     promise.mark_as_handled();
@@ -585,7 +611,11 @@ impl Realm {
                 None => fail(scope),
             }
         } else {
-            match fetch_script(scope, &url, false) {
+            let script = match entry_blob {
+                Some(bytes) => Ok((url.to_string(), classic_text(&bytes))),
+                None => fetch_script(scope, &url, false),
+            };
+            match script {
                 Ok((name, source)) => {
                     run_classic(scope, &source, &name);
                     self.accepting = true;
@@ -1025,8 +1055,12 @@ fn fetch_script(
     {
         return Err(Unavailable);
     }
-    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-    Ok((name, String::from_utf8_lossy(bytes).into_owned()))
+    Ok((name, classic_text(&bytes)))
+}
+
+fn classic_text(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// importScripts needs a JavaScript MIME type. A classic worker script may
