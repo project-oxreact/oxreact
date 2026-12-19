@@ -1069,7 +1069,7 @@ mod tests {
     use crate::StaticRenderer;
     use std::sync::Arc;
 
-    fn shaped_draw(mode: u32) -> Arc<[u8]> {
+    fn shaped_draw(mode: u32, x: f64) -> Arc<[u8]> {
         let mut stream = Vec::from(b"JCV1");
         stream.extend(60u32.to_le_bytes());
         stream.extend(1u32.to_le_bytes());
@@ -1080,7 +1080,7 @@ mod tests {
         stream.extend(1u64.to_le_bytes());
         stream.extend(1u32.to_le_bytes());
         stream.extend(36u32.to_le_bytes()); // 'A' in Liberation Mono.
-        stream.extend(8.0f64.to_le_bytes());
+        stream.extend(x.to_le_bytes());
         stream.extend(32.0f64.to_le_bytes());
         stream.into()
     }
@@ -1218,7 +1218,7 @@ mod tests {
                 coords: Arc::new([]),
             })
             .unwrap();
-        let render = |gpu: &mut StaticRenderer, mode| {
+        let render = |gpu: &mut StaticRenderer, mode, x| {
             sender
                 .send(ResourceUpdate::ResizeCanvas {
                     id: canvas,
@@ -1228,14 +1228,22 @@ mod tests {
             let prefix = sender
                 .send(ResourceUpdate::SubmitCanvas {
                     id: canvas,
-                    stream: shaped_draw(mode),
+                    stream: shaped_draw(mode, x),
                 })
                 .unwrap();
             assert_eq!(gpu.drain_resources(&updates).unwrap(), prefix);
             gpu.read_canvas(canvas, prefix, None).unwrap().rgba
         };
-        let fill = render(&mut gpu, 0);
-        let stroke = render(&mut gpu, 1);
+        let fill = render(&mut gpu, 0, 8.0);
+        let stroke = render(&mut gpu, 1, 8.0);
+        // Chromium changes horizontal glyph coverage at each half-way
+        // point between quarter-pixel phases, for both fill and stroke.
+        for (mode, original) in [(0, &fill), (1, &stroke)] {
+            assert!(render(&mut gpu, mode, 8.109375) == *original);
+            let shifted = render(&mut gpu, mode, 8.125);
+            assert!(shifted != *original);
+            assert!(render(&mut gpu, mode, 8.25) == shifted);
+        }
         let interior = |pixels: &[u8]| {
             pixels
                 .as_chunks::<4>()
