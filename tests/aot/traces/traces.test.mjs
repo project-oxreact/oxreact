@@ -1400,7 +1400,7 @@ test("release-gate accessibility.json is fail-closed and integrates directly wit
     const commonArgs = {
       generatedAt: new Date().toISOString(),
       variant: "C",
-      environment: { platformId: "linux-x64", gitRevision: "8e838ce", chromium: { version: "159.0" } },
+      environment: { platformId: "linux-x64", gitRevision: "8".repeat(40), chromium: { version: "159.0" } },
       binaries: { compact: { path: "/tmp/oxreact-compact", sha256: "a".repeat(64), bytes: 1000 } },
       viewport: { width: 800, height: 600, dpr: 1 },
       pixelTolerance: { maxChannelDelta: 8, maxDiffRatio: 0.005 },
@@ -1474,7 +1474,8 @@ test("release-gate accessibility.json is fail-closed and integrates directly wit
     );
     const gatePass = JSON.parse(gatePassRaw);
     const a11yCritPass = gatePass.criteria.find((c) => c.id === "accessibility-and-input");
-    assert.equal(gatePass.criteria.find((c) => c.id === "paired-build-evidence").status, "pass");
+    const paired = gatePass.criteria.find((c) => c.id === "paired-build-evidence");
+    assert.equal(paired.status, "pass", JSON.stringify(paired.failures));
     assert.equal(a11yCritPass.status, "pass");
     assert.equal(
       a11yCritPass?.failures?.some((f) => f.includes("accessibility")),
