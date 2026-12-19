@@ -148,7 +148,16 @@ impl Trace {
 
     fn frame(&mut self) -> Result<()> {
         let viewport = self.document.commit()?;
-        self.scene.adopt(viewport, self.gpu.borrow_mut().as_mut())?;
+        {
+            let mut renderer = self.gpu.borrow_mut();
+            self.scene.adopt(viewport, renderer.as_mut())?;
+            // Submit every GPU-backed frame before acknowledging presentation.
+            // The renderer retires the previous submission here. Adopting
+            // canvas updates alone leaves them pending until a screenshot.
+            if let Some(gpu) = renderer.as_mut() {
+                gpu.render_cached(self.scene.current()?).map_err(message)?;
+            }
+        }
         self.document.sync_scroll(&self.scene.presented())
     }
 
@@ -327,6 +336,37 @@ mod tests {
                 .unwrap();
             assert_eq!(reader.info().size(), size);
         }
+    }
+
+    #[test]
+    #[ignore = "requires a GPU or software adapter"]
+    fn gpu_frames_rasterize_and_reuse_tiles_between_screenshots() {
+        thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| {
+                let mut trace = Trace::open(
+                    Arc::new(appended("<!doctype html><body style='background:red'>")),
+                    Size::new(320, 240, 1.)?,
+                    AdapterPreference::Auto,
+                    true,
+                )?;
+                trace.frame()?;
+                let rasterized = trace.gpu.borrow().as_ref().unwrap().tile_stats().rasterized;
+                assert!(
+                    rasterized > 0,
+                    "a GPU-backed frame must submit before a pixel read"
+                );
+                trace.frame()?;
+                assert_eq!(
+                    trace.gpu.borrow().as_ref().unwrap().tile_stats().reused,
+                    rasterized
+                );
+                trace.document.finish(Ok(()))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
     }
 
     #[test]
