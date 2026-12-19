@@ -17,9 +17,11 @@ evidence under the release criteria in `oxreact-aot.md`.
 - `full_compatibility` runs the pinned Chromium comparisons, React
   checkouts and all 12 M8 lanes for each platform. The default is off.
   It increases the job timeout from 100 to 260 minutes. The workflow
-  keeps intermediate binaries and screenshots outside the upload tree
-  and copies only the trace, accessibility and matrix reports. A failed
-  trace still allows the matrix to run and report its own failures.
+  uploads trace, accessibility and matrix reports, plus screenshots and
+  diffs from failed traces. Intermediate binaries stay local. A failed
+  trace still allows the matrix to run. The matrix stops after 85 minutes,
+  leaving five minutes for cleanup and a partial report before the outer
+  timeout.
 - `claimed_features` — optional comma-separated list of feature promotion
   claims (`precalculation`, `uiir`, `compiled-roots`). Empty evaluates the base
   compact runtime.
@@ -408,14 +410,16 @@ Criteria map to the M8 release checks:
 | `react-and-dom` | M8 compatibility matrix on the compact runtime matching each required platform digest: all required lanes pass, React 18.3.1 / 19.0.0 / 19.3.1 Node and runtime lanes executed and passing, tracked results unchanged. |
 | `existing-applications` | Same matrix: `react-apps`, `interactive-apps`, `library-apps`, `workbench`, `frames` passing. Unrelated matrix lane failures (for example `frames`) do not cascade into other criteria; non-frame app diagnostic counts remain visible. |
 | `excalidraw` | Same matrix: unmodified submodule clean at the pinned tag, packaging pass, 20/20 E2E status passing, 10/10 canonical scenes status passing. |
-| `accessibility-and-input` | An explicit `--accessibility` passing report, an `accessibility` field on the matrix report, or a passing attached-report `domains.accessibilityAndInput` entry. Missing evidence keeps the criterion blocked. |
+| `accessibility-and-input` | Platform-specific, artifact-bound passing evidence for every required platform: a bound `--accessibility` report (`platform`/`binary.sha256`/`gitRevision` matching that platform's evidence, source or bytecode compact variant, no failing categories or unsupported required checks), a platform matrix `accessibility` field, or a passing attached-report `domains.accessibilityAndInput` entry. Platform aliases such as `macos-arm64`/`windows-x64` normalize, but a report under one platform directory or bound to another platform cannot certify a different platform; missing platforms stay blocked and any failed/platform-mismatched report fails. |
+| `interaction-traces` | For every required platform, passing `traces-source.json` (variant B) and `traces-bytecode.json` (variant C) reports bound to that platform's compact/reference digests and git revision, with `pixelChecks: "enabled"`, `enginesRequested` covering Chromium/V8/compact, all four required fixtures (`counter`, `conditional-counter`, `virtual-list`, `interaction-a11y`) passing with comparisons and pack assertions, and `acceptancePassed: true`. Missing source/bytecode reports or fixtures block; stale, mislabeled-platform-directory, wrong-variant, skipped-pixel, failed-fixture or failed-report evidence fails. |
 | `matrix-negatives` | Same matrix: `negatives` lane passing and every AOT corruption negative executed against the live compact runtime. |
-| `performance` | Paired benchmark report (`schemaVersion: 1`, baseline variant A V8 vs compact variant) bound to a required platform and the release artifact runtime digests: `gates.verdict: "pass"`, `promotionAllowed: true`, all absolute budget entries (`startup`, `typing`, `pan`, `memoryWarm`, `packedSize`) pass, no blockers or missing evidence. |
-| `relative-changes` | Same benchmark report: paired `startupCold`, `startupWarm`, `typingP95`, `panOnTime`, `memoryWarm` relative gates all pass with no blockers/missing evidence. |
-| `size` | Same benchmark report: `gates.size.status: "pass"`, `wholeSmaller: true`, and `gates.size.fixtures.counter` / `virtual-list` showing a smaller complete distribution. `sizeObjective50Met` reflects `met50PctRuntimeObjective` separately. |
+| `performance` | Paired benchmark report (`schemaVersion: 1`, baseline variant A V8 vs compact variant) bound to a required platform and the release artifact runtime digests: global variant/pairing/validity/environment/binding failures propagate to every benchmark criterion, and all absolute budget entries (`startup`, `typing`, `pan`, `memoryWarm`, `packedSize`) must pass independently. A failing relative or size domain does not mark performance failed. |
+| `relative-changes` | Same benchmark report evaluated independently of the aggregate `gates.verdict`: paired `startupCold`, `startupWarm`, `typingP95`, `panOnTime`, `memoryWarm` relative entries pass; `fail` fails, while `inconclusive`/missing entries block pending rerun. Incomplete or invalid benchmark binding blocks/fails all benchmark criteria globally. |
+| `size` | Same benchmark report's size domain evaluated independently of absolute performance and relative failures: `gates.size.status: "pass"`, `wholeSmaller: true`, and the required `counter`, `virtual-list` and `excalidraw` complete distributions smaller than baseline (all reported fixture distributions are counted and noted, including the six-fixture hardware run). Unrelated performance/relative failures leave a passing size domain `pass`; incomplete/invalid binding blocks/fails it globally. `sizeObjective50Met` reflects `met50PctRuntimeObjective` separately. |
 | `safety-and-portability` | Smoke negatives, rollback rehearsal, matrix negatives, and at least one platform smoke run with `gpuAdapter: "software"`. Malformed artifact rejection, clean shutdown, software GPU fallback and previous-version recovery are required. |
 | `signed-artifacts` | A production signing report (`oxreact-aot-release-signing/1`) with `production: true`, `signed: true`, `verified: true`, `ephemeral` not true, and a verified ML-DSA-65 signature plus SHA-256 for every required platform. Missing => blocked. |
 | `feature-<id>` | For each claimed feature (`--claim` or `features.json` / `feature-claims.json` claims list), a report with schema `oxreact-aot-feature-evidence/1`, matching `feature`, `ok: true`, and any `criteria` all passing. Unknown claims fail closed. Unclaimed features are reported `not-claimed`. |
+| `release readiness (report field)` | `releaseReadiness` is distinct from the individual run verdict: it requires two consecutive clean runs (`--previous-run-dir`/`--run-dir` or multiple evidence dirs) whose required platforms, git revision, lockfiles and compact/reference artifact digests bind consistently. One clean run has `verdict: "pass"` but `releaseReadiness.ready: false`; non-consecutive, failing or stale-binding runs are not ready. `promotionAllowed` is true only when the current run passes and release readiness is met; `replacesDefault` is always false. |
 
 The `compact-runtime` feature is the base compact runtime and its status is the
 aggregate of the required criteria. `promotionAllowed` is true only when the

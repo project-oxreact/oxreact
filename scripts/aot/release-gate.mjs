@@ -37,10 +37,14 @@ const CLI_SPEC = {
   matrix: { type: "string", multiple: true },
   benchmark: { type: "string", multiple: true },
   accessibility: { type: "string", multiple: true },
+  traces: { type: "string", multiple: true },
   signing: { type: "string", multiple: true },
   feature: { type: "string", multiple: true },
   claim: { type: "string", multiple: true },
   platforms: { type: "string" },
+  "run-dir": { type: "string", multiple: true },
+  "previous-run-dir": { type: "string", multiple: true },
+  "required-clean-runs": { type: "number" },
   out: { type: "string" },
   mode: { type: "string" },
   json: { type: "boolean" },
@@ -94,6 +98,68 @@ const REACT_VERSIONS = ["18.3.1", "19.0.0", "19.3.1"];
 const KNOWN_FEATURES = ["precalculation", "uiir", "compiled-roots"];
 const BENCHMARK_ABSOLUTE_KEYS = ["startup", "typing", "pan", "memoryWarm", "packedSize"];
 const BENCHMARK_RELATIVE_KEYS = ["startupCold", "startupWarm", "typingP95", "panOnTime", "memoryWarm"];
+const BENCHMARK_REQUIRED_SIZE_FIXTURES = ["counter", "virtual-list", "excalidraw"];
+const TRACE_REQUIRED_FIXTURES = ["counter", "conditional-counter", "virtual-list", "interaction-a11y"];
+const REQUIRED_CLEAN_RUNS = 2;
+
+/** Canonicalize platform labels from harnesses (`macos-arm64` -> `darwin-arm64`). */
+export function normalizePlatformId(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed) return null;
+  const dash = trimmed.lastIndexOf("-");
+  if (dash <= 0 || dash === trimmed.length - 1) return null;
+  const rawOs = trimmed.slice(0, dash);
+  const rawArch = trimmed.slice(dash + 1);
+  const os = { macos: "darwin", osx: "darwin", darwin: "darwin", windows: "win32", win: "win32", win32: "win32", linux: "linux" }[rawOs];
+  const arch = { x64: "x64", x86_64: "x64", amd64: "x64", arm64: "arm64", aarch64: "arm64", x86: "x86", ia32: "x86" }[rawArch];
+  return os && arch ? `${os}-${arch}` : null;
+}
+
+function normalizeRequiredPlatforms(platforms) {
+  if (!platforms) return [...DEFAULT_PLATFORMS];
+  const values = Array.isArray(platforms)
+    ? platforms
+    : String(platforms).split(",").map((value) => value.trim()).filter(Boolean);
+  const normalized = [];
+  for (const value of values) {
+    const id = normalizePlatformId(value);
+    if (!id) throw new Error(`unrecognized required platform ${JSON.stringify(value)}`);
+    if (!normalized.includes(id)) normalized.push(id);
+  }
+  if (normalized.length === 0) throw new Error("at least one platform must be required");
+  return normalized;
+}
+
+function reportPlatformId(report) {
+  return normalizePlatformId(report?.platform) ??
+    normalizePlatformId(report?.environment?.platformId) ??
+    null;
+}
+
+function failingReportStatus(report) {
+  if (!report || typeof report !== "object") return { positive: false, fail: false, blocked: false };
+  const status = typeof report.status === "string" ? report.status.toLowerCase() : null;
+  const verdict = typeof report.verdict === "string" ? report.verdict.toLowerCase() : null;
+  const ok = report.ok;
+  const fail = ok === false ||
+    ["fail", "failing", "invalid", "error"].includes(status) ||
+    ["fail", "failing", "invalid", "error"].includes(verdict);
+  const blocked = !fail && (
+    ["blocked", "missing-evidence", "inconclusive", "skipped", "pending"].includes(status) ||
+    ["blocked", "missing-evidence", "inconclusive", "skipped", "pending"].includes(verdict)
+  );
+  const positive = ok === true || ["pass", "passing", "passed"].includes(status) || ["pass", "passing", "passed"].includes(verdict);
+  return { positive, fail, blocked };
+}
+
+function gateStatusOutcome(status, label) {
+  const normalized = typeof status === "string" ? status.toLowerCase() : "";
+  if (["pass", "passed", "passing"].includes(normalized)) return "pass";
+  if (["fail", "failed", "failing", "invalid", "error"].includes(normalized)) return "fail";
+  if (["missing", "missing-evidence", "blocked", "inconclusive", "skipped", "pending"].includes(normalized)) return "blocked";
+  return "fail";
+}
 
 function statusRank(status) {
   return { pass: 0, "not-claimed": 0, blocked: 1, fail: 2 }[status] ?? 2;
@@ -293,6 +359,13 @@ function resolveEvidenceInputs(options) {
     standaloneNames: ["accessibility.json", "accessibility-report.json"],
     label: "accessibility",
   }).files;
+  const traces = collectReportSet({
+    explicit: options.traces,
+    dir,
+    platformDirs,
+    standaloneNames: ["traces-source.json", "traces-bytecode.json", "traces.json", "traces-*.json"],
+    label: "traces",
+  }).files;
   const signing = collectReportSet({
     explicit: options.signing,
     dir,
@@ -307,7 +380,7 @@ function resolveEvidenceInputs(options) {
     standaloneNames: ["feature-*.json", "features/*.json", "features/*/*.json"],
     label: "feature",
   }).files;
-  return { dir, platformDirs, byPlatform, audits, matrices, benchmarks, accessibility, signing, features, errors };
+  return { dir, platformDirs, byPlatform, audits, matrices, benchmarks, accessibility, traces, signing, features, errors };
 }
 
 function validateEvidencePlatform(criterion, platform, entry) {
@@ -387,6 +460,7 @@ function validateEvidencePlatform(criterion, platform, entry) {
     gitRevision: revision ?? null,
     cargoLockSha: report.source?.lockfiles?.["Cargo.lock"]?.sha256 ?? null,
     packageLockSha: report.source?.lockfiles?.["package-lock.json"]?.sha256 ?? null,
+    rustToolchainSha: report.source?.lockfiles?.["rust-toolchain.toml"]?.sha256 ?? null,
     descriptor: compact?.descriptor?.descriptor ?? null,
   };
 }
@@ -630,7 +704,138 @@ function matrixGatePrefix(text) {
   return null;
 }
 
-function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlatform, accessibilityFiles) {
+function evidenceStatusDetail(report) {
+  const parts = [];
+  for (const item of report?.firstDivergences ?? []) {
+    if (typeof item === "string") parts.push(item);
+    else if (item && typeof item === "object") {
+      parts.push([item.fixtureId, item.comparison, item.kind, item.checkpoint, item.detail].filter(Boolean).join("/"));
+    }
+  }
+  for (const item of report?.failures ?? []) if (typeof item === "string") parts.push(item);
+  return parts.filter(Boolean).slice(0, 4).join("; ");
+}
+
+function validateAccessibilityReport(a11y, state, {
+  file,
+  report,
+  platformHint = null,
+  locationPlatform = null,
+  evidenceByPlatform,
+  requiredPlatforms,
+  embedded = false,
+}) {
+  if (!report || typeof report !== "object" || Array.isArray(report)) {
+    a11y.fail(`${file}: accessibility evidence is not a JSON object`);
+    state.failed = true;
+    return;
+  }
+  const rawPlatform = report.platform ?? report.environment?.platformId ?? platformHint;
+  const platform = normalizePlatformId(rawPlatform) ?? normalizePlatformId(platformHint);
+  if (!platform) {
+    a11y.block(`${file}: accessibility evidence has no recognized platform identifier`);
+    return;
+  }
+  if (locationPlatform && normalizePlatformId(locationPlatform) !== platform) {
+    a11y.fail(`${file}: accessibility evidence platform ${JSON.stringify(rawPlatform ?? platform)} is in the ${locationPlatform} evidence directory`);
+    state.failed = true;
+    return;
+  }
+  if (platformHint && normalizePlatformId(platformHint) !== platform) {
+    a11y.fail(`${file}: accessibility evidence platform ${JSON.stringify(rawPlatform ?? platform)} does not match ${JSON.stringify(platformHint)}`);
+    state.failed = true;
+    return;
+  }
+  if (!requiredPlatforms.includes(platform)) {
+    a11y.fail(`${file}: accessibility evidence platform ${JSON.stringify(rawPlatform ?? platform)} is not a required platform`);
+    state.failed = true;
+    return;
+  }
+  state.attempted?.add(platform);
+  let bindingBlocked = false;
+  let bindingFailed = false;
+  const expected = evidenceByPlatform.get(platform) ?? null;
+  const compactSha = report.binary?.sha256 ?? report.runtime?.sha256 ?? report.binaries?.compact?.sha256 ?? null;
+  if (compactSha) {
+    if (!expected?.compactSha) {
+      a11y.block(`${file}: accessibility evidence for ${platform} cannot be bound without paired build evidence`);
+      bindingBlocked = true;
+    } else if (compactSha !== expected.compactSha) {
+      a11y.fail(`${file}: accessibility compact digest ${compactSha} does not match release compact ${expected.compactSha} for ${platform}`);
+      state.failed = true;
+      bindingFailed = true;
+    }
+  } else if (!embedded) {
+    a11y.block(`${file}: accessibility evidence for ${platform} lacks compact artifact digest binding`);
+    bindingBlocked = true;
+  }
+  const gitRevision = report.gitRevision ?? report.environment?.gitRevision ?? null;
+  if (gitRevision) {
+    if (expected?.gitRevision && gitRevision !== expected.gitRevision) {
+      a11y.fail(`${file}: accessibility git revision ${gitRevision} differs from release evidence ${expected.gitRevision} for ${platform}`);
+      state.failed = true;
+      bindingFailed = true;
+    }
+  } else if (!embedded) {
+    a11y.block(`${file}: accessibility evidence for ${platform} lacks git revision binding`);
+    bindingBlocked = true;
+  }
+  if (report.variant !== undefined && !["B", "C"].includes(report.variant)) {
+    a11y.fail(`${file}: accessibility variant ${JSON.stringify(report.variant)} is not compact source/bytecode for ${platform}`);
+    state.failed = true;
+    bindingFailed = true;
+  }
+  if (report.targetEngine !== undefined && report.targetEngine !== "compact") {
+    a11y.fail(`${file}: accessibility targetEngine ${JSON.stringify(report.targetEngine)} is not compact for ${platform}`);
+    state.failed = true;
+    bindingFailed = true;
+  }
+  if (report.categories && typeof report.categories === "object") {
+    for (const [name, category] of Object.entries(report.categories)) {
+      if (!category || typeof category !== "object") continue;
+      const categoryStatus = typeof category.status === "string" ? category.status.toLowerCase() : "";
+      if (["fail", "failing"].includes(categoryStatus) || (Number.isFinite(category.failed) && category.failed > 0)) {
+        a11y.fail(`${file}: accessibility category ${name} failed for ${platform}${Array.isArray(category.failures) && category.failures.length ? `: ${category.failures.slice(0, 2).join("; ")}` : ""}`);
+        state.failed = true;
+      } else if (["blocked", "missing-evidence"].includes(categoryStatus)) {
+        a11y.block(`${file}: accessibility category ${name} is ${categoryStatus} for ${platform}`);
+        bindingBlocked = true;
+      }
+      if (Number.isFinite(category.unsupported) && category.unsupported > 0) {
+        a11y.block(`${file}: accessibility category ${name} has ${category.unsupported} unsupported required check(s) for ${platform}`);
+        bindingBlocked = true;
+      }
+    }
+  }
+  if (Array.isArray(report.unsupportedCapabilities) && report.unsupportedCapabilities.length > 0) {
+    a11y.block(`${file}: accessibility evidence for ${platform} reports unsupported required capabilities: ${report.unsupportedCapabilities.slice(0, 3).join("; ")}`);
+    bindingBlocked = true;
+  }
+  if (Array.isArray(report.firstDivergences) && report.firstDivergences.length > 0) {
+    a11y.fail(`${file}: accessibility evidence for ${platform} has divergences: ${evidenceStatusDetail(report)}`);
+    state.failed = true;
+  }
+  if (Array.isArray(report.missingEvidence) && report.missingEvidence.length > 0) {
+    a11y.block(`${file}: accessibility evidence for ${platform} has missing evidence: ${report.missingEvidence.slice(0, 3).join("; ")}`);
+    bindingBlocked = true;
+  }
+  const status = failingReportStatus(report);
+  const detail = evidenceStatusDetail(report);
+  if (status.fail) {
+    a11y.fail(`${file}: accessibility/input evidence for ${platform} did not pass${detail ? `: ${detail}` : ""}`);
+    state.failed = true;
+    return;
+  }
+  if (status.blocked || !status.positive) {
+    a11y.block(`${file}: accessibility/input evidence for ${platform} is incomplete or blocked${detail ? `: ${detail}` : ""}`);
+    return;
+  }
+  if (bindingFailed || bindingBlocked) return;
+  state.passed.add(platform);
+  a11y.pass(`${platform}: accessibility/input evidence passed from ${file}`);
+}
+
+function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlatform, accessibilityFiles, accessibilityState) {
   const { react, apps, excal, a11y, negatives } = criteria;
   const all = [react, apps, excal, a11y, negatives];
   if (matrixFiles.length === 0) {
@@ -640,7 +845,7 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
   }
   let best = null;
   const coveredPlatforms = new Set();
-  const accessibilityEvidence = { explicit: false, matrix: false, failed: false };
+  const accessibilityEvidence = accessibilityState;
   for (const file of matrixFiles) {
     let loaded;
     try {
@@ -775,25 +980,29 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
       }
     }
 
-    // Accessibility/input evidence can be attached to the matrix report.
+    // Accessibility/input evidence attached to a platform-specific matrix
+    // report certifies only that reporting platform.
     const a11yField = report.accessibility ?? report.accessibilityAndInput ?? null;
     if (a11yField) {
-      const passing = a11yField.ok === true || a11yField.status === "passing" || a11yField.verdict === "pass";
-      if (passing) {
-        accessibilityEvidence.matrix = true;
-        a11y.pass(`accessibility/input evidence passed in matrix report ${file}`);
-      } else {
-        accessibilityEvidence.failed = true;
-        a11y.fail(`${file}: accessibility/input evidence in matrix report did not pass`);
-      }
+      validateAccessibilityReport(a11y, accessibilityEvidence, {
+        file,
+        report: a11yField,
+        platformHint: platform,
+        evidenceByPlatform,
+        requiredPlatforms,
+        embedded: true,
+      });
     } else if (domains.accessibilityAndInput) {
       const domain = domains.accessibilityAndInput;
+      accessibilityEvidence.attempted?.add(platform);
       if (domain.status === "pass" && domain.source && domain.source !== "not-supplied") {
-        accessibilityEvidence.matrix = true;
-        a11y.pass(`accessibility/input domain passed in matrix report ${file} (${domain.source})`);
+        accessibilityEvidence.passed.add(platform);
+        a11y.pass(`${platform}: accessibility/input domain passed in matrix report ${file} (${domain.source})`);
       } else if (["fail", "failing"].includes(domain.status)) {
         accessibilityEvidence.failed = true;
-        a11y.fail(`${file}: accessibility/input domain in matrix report failed`);
+        a11y.fail(`${file}: accessibility/input domain in matrix report failed for ${platform}`);
+      } else if (["blocked", "missing-evidence"].includes(domain.status)) {
+        a11y.block(`${file}: accessibility/input domain in matrix report is ${domain.status} for ${platform}`);
       }
     }
 
@@ -864,22 +1073,209 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
       report = readJsonFile(file);
     } catch (error) {
       a11y.fail(`accessibility report ${file}: ${error.message}`);
+      accessibilityEvidence.failed = true;
       continue;
     }
     a11y.evidence.push(info);
-    const passing = report.ok === true || report.status === "passing" || report.verdict === "pass";
-    if (passing) {
-      accessibilityEvidence.explicit = true;
-      a11y.pass(`accessibility/input evidence passed from ${file}`);
-    } else {
-      accessibilityEvidence.failed = true;
-      a11y.fail(`${file}: accessibility/input comparison evidence did not pass`);
+    const parentName = path.basename(path.dirname(path.resolve(file)));
+    const locationPlatform = requiredPlatforms.includes(parentName) ? parentName : null;
+    validateAccessibilityReport(a11y, accessibilityEvidence, {
+      file,
+      report,
+      locationPlatform,
+      evidenceByPlatform,
+      requiredPlatforms,
+      embedded: false,
+    });
+  }
+  for (const platform of requiredPlatforms) {
+    if (!accessibilityEvidence.passed.has(platform) && !accessibilityEvidence.attempted?.has(platform)) {
+      a11y.block(`no passing platform-bound accessibility/input evidence covers required platform ${platform}`);
     }
   }
-  if (!accessibilityEvidence.failed && !accessibilityEvidence.explicit && !accessibilityEvidence.matrix) {
-    a11y.block("no accessibility/input comparison evidence supplied (matrix report has no accessibility field and no --accessibility report was given)");
-  }
+  if (accessibilityEvidence.failed) a11y.fail("one or more platform accessibility/input evidence reports failed");
   return best;
+}
+
+function traceReportKind(file, report) {
+  const base = path.basename(file).toLowerCase();
+  if (base.includes("source")) return { kind: "source", expectedVariant: "B" };
+  if (base.includes("bytecode")) return { kind: "bytecode", expectedVariant: "C" };
+  if (report?.variant === "B") return { kind: "source", expectedVariant: "B" };
+  if (report?.variant === "C") return { kind: "bytecode", expectedVariant: "C" };
+  return { kind: null, expectedVariant: null };
+}
+
+function validateTraces(criterion, traceFiles, requiredPlatforms, evidenceByPlatform) {
+  if (traceFiles.length === 0) {
+    criterion.block("no interaction trace reports supplied (expected traces-source.json and traces-bytecode.json per required platform)");
+    return;
+  }
+  const covered = new Set();
+  const attempted = new Set();
+  for (const file of traceFiles) {
+    let info;
+    let report;
+    try {
+      info = fileInfo(file);
+      report = readJsonFile(file);
+    } catch (error) {
+      criterion.fail(`trace report ${file}: ${error.message}`);
+      continue;
+    }
+    criterion.evidence.push(info);
+    if (!report || typeof report !== "object" || Array.isArray(report)) {
+      criterion.fail(`${file}: trace report is not a JSON object`);
+      continue;
+    }
+    if (report.schemaVersion !== 1) {
+      criterion.fail(`${file}: unexpected trace report schemaVersion ${JSON.stringify(report.schemaVersion)}, expected 1`);
+      continue;
+    }
+    const rawPlatform = report.platform ?? report.environment?.platformId ?? null;
+    const platform = normalizePlatformId(rawPlatform);
+    if (!platform) {
+      criterion.fail(`${file}: trace report has no recognized platform identifier (${JSON.stringify(rawPlatform)})`);
+      continue;
+    }
+    if (report.platform && report.environment?.platformId &&
+      normalizePlatformId(report.environment.platformId) !== platform) {
+      criterion.fail(`${file}: trace report platform ${JSON.stringify(report.platform)} disagrees with environment ${JSON.stringify(report.environment.platformId)}`);
+      continue;
+    }
+    if (!requiredPlatforms.includes(platform)) {
+      criterion.fail(`${file}: trace report platform ${JSON.stringify(rawPlatform)} is not a required platform`);
+      continue;
+    }
+    const parentName = path.basename(path.dirname(path.resolve(file)));
+    if (requiredPlatforms.includes(parentName) && parentName !== platform) {
+      criterion.fail(`${file}: trace report platform ${JSON.stringify(rawPlatform)} is in the ${parentName} evidence directory`);
+      continue;
+    }
+    const { kind, expectedVariant } = traceReportKind(file, report);
+    if (!kind || !expectedVariant) {
+      criterion.fail(`${file}: trace report variant ${JSON.stringify(report.variant)} is not compact source (B) or bytecode (C)`);
+      continue;
+    }
+    if (report.variant !== expectedVariant) {
+      criterion.fail(`${file}: ${kind} trace report has variant ${JSON.stringify(report.variant)}, expected ${expectedVariant}`);
+      continue;
+    }
+    attempted.add(`${kind}:${platform}`);
+    let bindingBlocked = false;
+    let bindingFailed = false;
+    const expected = evidenceByPlatform.get(platform) ?? null;
+    const compactSha = report.binaries?.compact?.sha256 ?? null;
+    if (!compactSha) {
+      criterion.block(`${file}: ${kind} trace report for ${platform} lacks compact artifact digest binding`);
+      bindingBlocked = true;
+    } else if (!expected?.compactSha) {
+      criterion.block(`${file}: ${kind} trace report for ${platform} cannot be bound without paired build evidence`);
+      bindingBlocked = true;
+    } else if (compactSha !== expected.compactSha) {
+      criterion.fail(`${file}: ${kind} trace compact digest ${compactSha} does not match release compact ${expected.compactSha} for ${platform}`);
+      bindingFailed = true;
+    }
+    if (report.binaries?.v8?.sha256 && expected?.referenceSha &&
+      report.binaries.v8.sha256 !== expected.referenceSha) {
+      criterion.fail(`${file}: ${kind} trace reference digest ${report.binaries.v8.sha256} does not match release reference ${expected.referenceSha} for ${platform}`);
+      bindingFailed = true;
+    }
+    const gitRevision = report.gitRevision ?? report.environment?.gitRevision ?? null;
+    if (!gitRevision) {
+      criterion.block(`${file}: ${kind} trace report for ${platform} lacks git revision binding`);
+      bindingBlocked = true;
+    } else if (expected?.gitRevision && gitRevision !== expected.gitRevision) {
+      criterion.fail(`${file}: ${kind} trace git revision ${gitRevision} differs from release evidence ${expected.gitRevision} for ${platform}`);
+      bindingFailed = true;
+    }
+    if (report.gitRevision && report.environment?.gitRevision && report.gitRevision !== report.environment.gitRevision) {
+      criterion.fail(`${file}: trace report gitRevision disagrees with environment.gitRevision`);
+      bindingFailed = true;
+    }
+    if (report.pixelChecks !== undefined && report.pixelChecks !== "enabled") {
+      if (report.pixelChecks === "skipped" || report.pixelChecks === null) {
+        criterion.block(`${file}: ${kind} trace report pixel checks are ${report.pixelChecks}`);
+        bindingBlocked = true;
+      } else {
+        criterion.fail(`${file}: ${kind} trace report pixel checks are ${JSON.stringify(report.pixelChecks)}`);
+        bindingFailed = true;
+      }
+    }
+    if (Array.isArray(report.blockers) && report.blockers.length > 0) {
+      criterion.fail(`${file}: trace report has blockers: ${report.blockers.slice(0, 3).join("; ")}`);
+      bindingFailed = true;
+    }
+    if (report.summary && typeof report.summary === "object" && report.summary.acceptancePassed === false) {
+      criterion.fail(`${file}: ${kind} trace acceptancePassed is false for ${platform}`);
+      bindingFailed = true;
+    }
+    if (report.summary?.enginesRequested && Array.isArray(report.summary.enginesRequested)) {
+      for (const engine of ["chromium", "v8", "compact"]) {
+        if (!report.summary.enginesRequested.includes(engine)) {
+          criterion.fail(`${file}: ${kind} trace enginesRequested omits ${engine} for ${platform}`);
+          bindingFailed = true;
+        }
+      }
+    }
+    if (report.fixtures && typeof report.fixtures === "object" && !Array.isArray(report.fixtures)) {
+      for (const fixture of TRACE_REQUIRED_FIXTURES) {
+        const entry = report.fixtures[fixture];
+        if (!entry) {
+          criterion.block(`${file}: ${kind} trace report for ${platform} is missing required ${fixture} fixture evidence`);
+          bindingBlocked = true;
+          continue;
+        }
+        if (entry.pass !== true) {
+          const reason = entry.comparisons && typeof entry.comparisons === "object"
+            ? Object.entries(entry.comparisons)
+              .filter(([, value]) => value && typeof value === "object" && value.pass === false)
+              .map(([name]) => name)
+              .join(", ")
+            : "";
+          criterion.fail(`${file}: ${kind} trace ${fixture} failed for ${platform}${reason ? ` (${reason})` : ""}`);
+          bindingFailed = true;
+        }
+        for (const assertion of Array.isArray(entry.packAssertions) ? entry.packAssertions : []) {
+          if (assertion && assertion.pass === false) {
+            criterion.fail(`${file}: ${kind} trace ${fixture} pack assertion ${assertion.name ?? "?"} failed for ${platform}`);
+            bindingFailed = true;
+          }
+        }
+        if (entry.comparisons && typeof entry.comparisons === "object") {
+          for (const [comparison, value] of Object.entries(entry.comparisons)) {
+            if (value && typeof value === "object" && value.pass === false) {
+              criterion.fail(`${file}: ${kind} trace ${fixture} comparison ${comparison} failed for ${platform}`);
+              bindingFailed = true;
+            }
+          }
+        }
+      }
+    } else {
+      criterion.block(`${file}: ${kind} trace report for ${platform} lacks fixture coverage evidence`);
+      bindingBlocked = true;
+    }
+    const status = failingReportStatus(report);
+    const detail = evidenceStatusDetail(report);
+    if (status.fail) {
+      criterion.fail(`${file}: ${kind} trace report for ${platform} did not pass${detail ? `: ${detail}` : ""}`);
+      continue;
+    }
+    if (status.blocked || !status.positive) {
+      criterion.block(`${file}: ${kind} trace report for ${platform} is incomplete or blocked${detail ? `: ${detail}` : ""}`);
+      continue;
+    }
+    if (bindingFailed || bindingBlocked) continue;
+    covered.add(`${kind}:${platform}`);
+    criterion.pass(`${platform}: ${kind} interaction traces passed from ${file}`);
+  }
+  for (const platform of requiredPlatforms) {
+    for (const kind of ["source", "bytecode"]) {
+      if (!covered.has(`${kind}:${platform}`) && !attempted.has(`${kind}:${platform}`)) {
+        criterion.block(`no passing platform-bound ${kind} interaction trace report covers required platform ${platform}`);
+      }
+    }
+  }
 }
 
 function validateBenchmark(criteria, benchmarkFiles, requiredPlatforms, evidenceByPlatform) {
@@ -890,7 +1286,8 @@ function validateBenchmark(criteria, benchmarkFiles, requiredPlatforms, evidence
     return { sizeObjective50Met: null, fixtureSizeVerdict: null, candidateReport: null };
   }
   let sizeObjective50Met = null;
-  let fixtureSizeVerdict = null;
+  let fixtureSizeFailed = false;
+  let fixtureSizeBlocked = false;
   let candidateReport = null;
   const coveredPlatforms = new Set();
   for (const file of benchmarkFiles) {
@@ -922,9 +1319,9 @@ function validateBenchmark(criteria, benchmarkFiles, requiredPlatforms, evidence
       for (const criterion of all) criterion.block(message);
       continue;
     }
-    const reportPlatform = report.releaseBinding?.platform ??
-      report.environment?.host?.platformId ??
-      (report.environment?.host?.platform && report.environment?.host?.arch
+    const reportPlatform = normalizePlatformId(report.releaseBinding?.platform) ??
+      normalizePlatformId(report.environment?.host?.platformId) ??
+      normalizePlatformId(report.environment?.host?.platform && report.environment?.host?.arch
         ? `${report.environment.host.platform}-${report.environment.host.arch}`
         : null);
     if (!reportPlatform || !requiredPlatforms.includes(reportPlatform)) {
@@ -934,186 +1331,312 @@ function validateBenchmark(criteria, benchmarkFiles, requiredPlatforms, evidence
     }
     coveredPlatforms.add(reportPlatform);
     const expectedEvidence = evidenceByPlatform.get(reportPlatform) ?? null;
-    const bindingFailures = [];
-    const bindingMissing = [];
+    const globalFailures = [];
+    const globalMissing = [];
+
+    // Variant, pairing, environment validity and artifact binding are global:
+    // incomplete or invalid binding invalidates every benchmark criterion.
+    if (baseline.variant !== "A") globalFailures.push(`baseline variant is ${baseline.variant}, expected A`);
+    if (candidate.variant === "A") globalFailures.push("candidate is variant A, not a compact variant");
+    if (baseline.engineId !== "v8") globalFailures.push(`baseline engine is ${baseline.engineId}, expected v8`);
+    if (candidate.engineId === "v8" || candidate.engineId === "unknown") {
+      globalFailures.push(`candidate engine is ${JSON.stringify(candidate.engineId)}, expected a non-V8 compact engine`);
+    }
+    if (report.pairVerification?.passed !== true) globalFailures.push("pair verification did not pass");
+
+    if (!expectedEvidence?.compactSha || !expectedEvidence?.referenceSha) {
+      globalMissing.push(`no paired release evidence digests for ${reportPlatform} to bind the benchmark`);
+    }
     if (baseline.runtimeSha256) {
       if (expectedEvidence?.referenceSha && baseline.runtimeSha256 !== expectedEvidence.referenceSha) {
-        bindingFailures.push(`baseline runtime SHA-256 ${baseline.runtimeSha256} does not match release reference ${expectedEvidence.referenceSha}`);
+        globalFailures.push(`baseline runtime SHA-256 ${baseline.runtimeSha256} does not match release reference ${expectedEvidence.referenceSha}`);
       }
     } else {
-      bindingMissing.push("baseline artifact lacks runtimeSha256");
+      globalMissing.push("baseline artifact lacks runtimeSha256");
     }
     if (candidate.runtimeSha256) {
       if (expectedEvidence?.compactSha && candidate.runtimeSha256 !== expectedEvidence.compactSha) {
-        bindingFailures.push(`candidate runtime SHA-256 ${candidate.runtimeSha256} does not match release compact ${expectedEvidence.compactSha}`);
+        globalFailures.push(`candidate runtime SHA-256 ${candidate.runtimeSha256} does not match release compact ${expectedEvidence.compactSha}`);
       }
     } else {
-      bindingMissing.push("candidate artifact lacks runtimeSha256");
+      globalMissing.push("candidate artifact lacks runtimeSha256");
     }
     const releaseBinding = report.releaseBinding ?? null;
-    if (releaseBinding) {
+    if (releaseBinding && typeof releaseBinding === "object" && !Array.isArray(releaseBinding)) {
       if (Array.isArray(releaseBinding.errors) && releaseBinding.errors.length > 0) {
-        bindingFailures.push(`release binding errors: ${releaseBinding.errors.join("; ")}`);
+        globalFailures.push(`release binding errors: ${releaseBinding.errors.join("; ")}`);
       }
-      if (releaseBinding.platform && releaseBinding.platform !== reportPlatform) {
-        bindingFailures.push(`release binding platform ${JSON.stringify(releaseBinding.platform)} differs from report platform ${JSON.stringify(reportPlatform)}`);
+      if (typeof releaseBinding.status === "string") {
+        const bindingStatus = releaseBinding.status.toLowerCase();
+        if (["fail", "failed", "failing", "invalid", "error"].includes(bindingStatus)) {
+          globalFailures.push(`release binding status is ${releaseBinding.status}`);
+        } else if (["blocked", "missing-evidence", "unverified", "unbound", "pending"].includes(bindingStatus)) {
+          globalMissing.push(`release binding status is ${releaseBinding.status}`);
+        }
+      }
+      const bindingPlatform = normalizePlatformId(releaseBinding.platform);
+      if (releaseBinding.platform && bindingPlatform !== reportPlatform) {
+        globalFailures.push(`release binding platform ${JSON.stringify(releaseBinding.platform)} differs from report platform ${JSON.stringify(reportPlatform)}`);
       }
       if (releaseBinding.bound !== true) {
-        if (releaseBinding.evidenceProvided === true || releaseBinding.evidenceFile) {
-          bindingFailures.push("release evidence binding did not pass");
+        if (releaseBinding.evidenceProvided === true || releaseBinding.evidenceFile || releaseBinding.status === "invalid") {
+          globalFailures.push("release evidence binding did not pass");
         } else {
-          bindingMissing.push("benchmark report release binding is unverified");
+          globalMissing.push("benchmark report release binding is unverified");
+        }
+      }
+      if (releaseBinding.evidenceProvided === false) {
+        globalMissing.push("benchmark report release binding has no release evidence provenance");
+      }
+      if (releaseBinding.passed === false) globalFailures.push("release binding self-check did not pass");
+      for (const check of Array.isArray(releaseBinding.checks) ? releaseBinding.checks : []) {
+        if (check && (check.passed === false || check.ok === false)) {
+          globalFailures.push(`release binding check ${check.id ?? "?"} failed${check.detail ? `: ${check.detail}` : ""}`);
         }
       }
       if (releaseBinding.compact?.runtimeSha256 && expectedEvidence?.compactSha &&
         releaseBinding.compact.runtimeSha256 !== expectedEvidence.compactSha) {
-        bindingFailures.push("release binding compact runtime digest differs from release evidence");
+        globalFailures.push("release binding compact runtime digest differs from release evidence");
       }
       if (releaseBinding.reference?.runtimeSha256 && expectedEvidence?.referenceSha &&
         releaseBinding.reference.runtimeSha256 !== expectedEvidence.referenceSha) {
-        bindingFailures.push("release binding reference runtime digest differs from release evidence");
+        globalFailures.push("release binding reference runtime digest differs from release evidence");
       }
+      if (typeof releaseBinding.gitRevision === "string" && expectedEvidence?.gitRevision &&
+        releaseBinding.gitRevision !== expectedEvidence.gitRevision) {
+        globalFailures.push(`release binding git revision ${releaseBinding.gitRevision} differs from release evidence ${expectedEvidence.gitRevision}`);
+      }
+      const bindingLocks = releaseBinding.lockfiles ?? {};
+      if (typeof bindingLocks["Cargo.lock"] === "string" && expectedEvidence?.cargoLockSha &&
+        bindingLocks["Cargo.lock"] !== expectedEvidence.cargoLockSha) {
+        globalFailures.push("release binding Cargo.lock digest differs from release evidence");
+      }
+      if (typeof bindingLocks["package-lock.json"] === "string" && expectedEvidence?.packageLockSha &&
+        bindingLocks["package-lock.json"] !== expectedEvidence.packageLockSha) {
+        globalFailures.push("release binding package-lock.json digest differs from release evidence");
+      }
+    } else if (releaseBinding !== null && releaseBinding !== undefined) {
+      globalFailures.push("benchmark releaseBinding is not an object");
     } else {
       perf.note(`benchmark report ${file} has no releaseBinding object; bound directly by runtime digests and platform`);
     }
     if (typeof report.environment?.git?.head === "string" && expectedEvidence?.gitRevision &&
       report.environment.git.head !== expectedEvidence.gitRevision) {
-      bindingFailures.push(`benchmark git revision ${report.environment.git.head} differs from release evidence ${expectedEvidence.gitRevision}`);
+      globalFailures.push(`benchmark git revision ${report.environment.git.head} differs from release evidence ${expectedEvidence.gitRevision}`);
     }
-    if (bindingFailures.length > 0) {
-      const message = `${file}: ${bindingFailures.join("; ")}`;
-      for (const criterion of all) criterion.fail(message);
-      continue;
-    }
-    if (bindingMissing.length > 0) {
-      const message = `${file}: ${bindingMissing.join("; ")}`;
-      for (const criterion of all) criterion.block(message);
-      continue;
-    }
-    const variantFailures = [];
-    if (baseline.variant !== "A") variantFailures.push(`baseline variant is ${baseline.variant}, expected A`);
-    if (candidate.variant === "A") variantFailures.push("candidate is variant A, not a compact variant");
-    if (baseline.engineId !== "v8") variantFailures.push(`baseline engine is ${baseline.engineId}, expected v8`);
-    if (candidate.engineId === "v8" || candidate.engineId === "unknown") {
-      variantFailures.push(`candidate engine is ${JSON.stringify(candidate.engineId)}, expected a non-V8 compact engine`);
-    }
-    if (report.pairVerification?.passed !== true) variantFailures.push("pair verification did not pass");
-    if (variantFailures.length > 0) {
-      const message = `${file}: ${variantFailures.join("; ")}`;
-      for (const criterion of all) criterion.fail(message);
-      continue;
-    }
+
     const gates = report.gates ?? {};
-    if (gates.verdict !== "pass" || gates.promotionAllowed !== true) {
-      const detail = [...(gates.blockers ?? []), ...(gates.missingEvidence ?? [])].join("; ");
-      const failing = gates.verdict === "fail" || gates.verdict === "invalid" ||
-        gates.promotionVerdict === "fail" || (gates.blockers ?? []).length > 0;
-      const message = `${file}: benchmark gates did not pass (verdict=${gates.verdict}, promotionAllowed=${gates.promotionAllowed}): ${detail}`;
-      for (const criterion of all) {
-        if (failing) criterion.fail(message);
-        else criterion.block(message);
+    if (typeof gates.verdict === "string" && gates.verdict.toLowerCase() === "invalid") {
+      globalFailures.push(`benchmark aggregate verdict is invalid${(gates.blockers ?? []).length ? `: ${(gates.blockers ?? []).join("; ")}` : ""}`);
+    }
+    if (gates.validity && typeof gates.validity === "object") {
+      const outcome = gateStatusOutcome(gates.validity.status, "validity");
+      if (outcome === "fail") globalFailures.push(`benchmark validity gate failed${(gates.validity.errors ?? []).length ? `: ${(gates.validity.errors ?? []).join("; ")}` : ""}`);
+      else if (outcome === "blocked") globalMissing.push(`benchmark validity gate is ${gates.validity.status ?? "missing"}`);
+    }
+    if (gates.variant && typeof gates.variant === "object") {
+      const outcome = gateStatusOutcome(gates.variant.status, "variant");
+      if (outcome === "fail") globalFailures.push(`benchmark variant gate failed${(gates.variant.errors ?? []).length ? `: ${(gates.variant.errors ?? []).join("; ")}` : ""}`);
+      else if (outcome === "blocked") globalMissing.push(`benchmark variant gate is ${gates.variant.status ?? "missing"}`);
+    }
+    if (gates.environment && typeof gates.environment === "object") {
+      const status = typeof gates.environment.status === "string" ? gates.environment.status.toLowerCase() : "";
+      if (["fail", "failed", "failing", "invalid", "error"].includes(status)) {
+        globalFailures.push(`benchmark environment is ${gates.environment.status}: ${(gates.environment.errors ?? []).join("; ")}`);
+      } else if (["blocked", "missing", "missing-evidence", "inconclusive"].includes(status)) {
+        globalMissing.push(`benchmark environment is ${gates.environment.status}`);
+      }
+    }
+    const gateBinding = gates.releaseBinding;
+    if (gateBinding && typeof gateBinding === "object") {
+      if (Array.isArray(gateBinding.errors) && gateBinding.errors.length > 0) {
+        globalFailures.push(`benchmark gates.releaseBinding errors: ${gateBinding.errors.join("; ")}`);
+      }
+      if (typeof gateBinding.status === "string" && gateBinding.status.toLowerCase() !== "pass") {
+        const status = gateBinding.status.toLowerCase();
+        if (["blocked", "missing-evidence", "unverified", "unbound", "pending"].includes(status)) {
+          globalMissing.push(`benchmark gates.releaseBinding status is ${gateBinding.status}`);
+        } else {
+          globalFailures.push(`benchmark gates.releaseBinding status is ${gateBinding.status}`);
+        }
+      }
+      if (gateBinding.bound === false) {
+        globalFailures.push("benchmark gates.releaseBinding is not bound");
+      }
+      const bindingPlatform = normalizePlatformId(gateBinding.platform);
+      if (gateBinding.platform && bindingPlatform !== reportPlatform) {
+        globalFailures.push(`benchmark gates.releaseBinding platform ${JSON.stringify(gateBinding.platform)} differs from ${JSON.stringify(reportPlatform)}`);
+      }
+    }
+    const globalBlockerPattern = /release[\s_-]*binding|evidence[\s_-]*binding|embedded[_\s-]?runtime|runtime\s+template|pair[_\s-]?verification|validity\s+gate|invalid\s+artifact|platform\s+mismatch|git\s+revision|lockfile|sha-?256|descriptor/i;
+    for (const item of Array.isArray(gates.blockers) ? gates.blockers : []) {
+      if (typeof item === "string" && globalBlockerPattern.test(item)) {
+        globalFailures.push(`benchmark aggregate blocker: ${item}`);
+      }
+    }
+    for (const item of Array.isArray(gates.missingEvidence) ? gates.missingEvidence : []) {
+      if (typeof item === "string" && globalBlockerPattern.test(item)) {
+        globalMissing.push(`benchmark aggregate missing evidence: ${item}`);
+      }
+    }
+    if (globalFailures.length > 0 || globalMissing.length > 0) {
+      if (globalFailures.length > 0) {
+        const message = `${file}: ${globalFailures.join("; ")}`;
+        for (const criterion of all) criterion.fail(message);
+        if (globalMissing.length > 0) {
+          for (const criterion of all) criterion.note(`${file}: additional incomplete binding: ${globalMissing.join("; ")}`);
+        }
+      } else {
+        const message = `${file}: ${globalMissing.join("; ")}`;
+        for (const criterion of all) criterion.block(message);
       }
       continue;
     }
-    if ((gates.blockers ?? []).length > 0) {
-      const message = `${file}: benchmark has blockers: ${gates.blockers.join("; ")}`;
-      for (const criterion of all) criterion.fail(message);
-      continue;
-    }
-    if ((gates.missingEvidence ?? []).length > 0) {
-      const message = `${file}: benchmark has missing evidence: ${gates.missingEvidence.join("; ")}`;
-      for (const criterion of all) criterion.block(message);
-      continue;
-    }
-    if (gates.variant?.status !== "pass") {
-      const message = `${file}: benchmark variant gate is ${gates.variant?.status ?? "missing"}`;
-      for (const criterion of all) criterion.fail(message);
-      continue;
-    }
-    if (gates.validity?.status !== "pass") {
-      const message = `${file}: benchmark validity gate is ${gates.validity?.status ?? "missing"}`;
-      for (const criterion of all) criterion.fail(message);
-      continue;
-    }
-    if (gates.environment?.status === "invalid") {
-      const message = `${file}: benchmark environment is invalid: ${(gates.environment.errors ?? []).join("; ")}`;
-      for (const criterion of all) criterion.fail(message);
-      continue;
+
+    // The aggregate gates.verdict / promotionAllowed / blockers are an
+    // aggregate across independent domains. Evaluate absolute performance,
+    // relative changes and size directly so an unrelated failure (for example
+    // relative startup latency) cannot mark a passing size gate as failed.
+    for (const criterion of all) {
+      criterion.note(`benchmark report ${file}: aggregate verdict=${gates.verdict ?? "unknown"} promotionAllowed=${gates.promotionAllowed === true}; independent gates evaluated directly`);
     }
 
-    // Performance: independent inspection of explicit absolute budget statuses.
-    let perfOk = true;
+    let perfIssues = 0;
     for (const key of BENCHMARK_ABSOLUTE_KEYS) {
       const entry = gates.absolute?.[key];
       if (!entry) {
         perf.block(`${file}: benchmark absolute budget ${key} is missing`);
-        perfOk = false;
-      } else if (entry.status !== "pass") {
-        perf.fail(`${file}: benchmark absolute budget ${key} is ${entry.status}`);
-        perfOk = false;
+        perfIssues += 1;
+        continue;
       }
+      const outcome = gateStatusOutcome(entry.status, key);
+      if (outcome === "pass") continue;
+      if (outcome === "fail") {
+        perf.fail(`${file}: benchmark absolute budget ${key} is ${entry.status}${entry.reason ? `: ${entry.reason}` : ""}`);
+      } else {
+        perf.block(`${file}: benchmark absolute budget ${key} is ${entry.status ?? "missing"}${entry.reason ? `: ${entry.reason}` : ""}`);
+      }
+      perfIssues += 1;
     }
-    if (perfOk) {
+    if (perfIssues === 0) {
       perf.pass(`${file}: performance budgets passed (startup ${gates.absolute?.startup?.medianMs ?? "?"} ms, typing p95 ${gates.absolute?.typing?.targets?.excalidraw?.p95Ms ?? "?"} ms, pan on-time ${gates.absolute?.pan?.minDeadlineRatio ?? "?"}, memory ${gates.absolute?.memoryWarm?.medianPeakMiB ?? "?"} MiB, packed ${gates.absolute?.packedSize?.wholeMiB ?? "?"} MiB)`);
     }
 
-    // Relative changes.
-    let relativeOk = true;
+    let relativeIssues = 0;
     for (const key of BENCHMARK_RELATIVE_KEYS) {
       const entry = gates.relative?.[key];
       if (!entry) {
         relative.block(`${file}: benchmark relative gate ${key} is missing`);
-        relativeOk = false;
-      } else if (entry.status !== "pass") {
-        relative.fail(`${file}: benchmark relative gate ${key} is ${entry.status}`);
-        relativeOk = false;
+        relativeIssues += 1;
+        continue;
       }
+      const outcome = gateStatusOutcome(entry.status, key);
+      if (outcome === "pass") continue;
+      const reason = entry.reason ? `: ${entry.reason}` : "";
+      if (outcome === "fail") relative.fail(`${file}: benchmark relative gate ${key} is ${entry.status}${reason}`);
+      else relative.block(`${file}: benchmark relative gate ${key} is ${entry.status ?? "missing"}${reason}`);
+      relativeIssues += 1;
     }
-    if (relativeOk) relative.pass(`${file}: relative startup/typing/pan/memory regression gates passed`);
+    if (relativeIssues === 0) {
+      relative.pass(`${file}: relative startup/typing/pan/memory regression gates passed`);
+    }
 
-    // Size deltas on Excalidraw plus counter and virtual-list fixtures.
-    const sizeGates = gates.size ?? {};
-    if (sizeGates.status !== "pass") {
-      if (sizeGates.status === "fail") size.fail(`${file}: benchmark size gate is fail: ${(sizeGates.reasons ?? []).join("; ")}`);
-      else size.block(`${file}: benchmark size gate is ${sizeGates.status ?? "missing"}`);
-    } else if (sizeGates.wholeSmaller !== true) {
-      size.fail(`${file}: Excalidraw complete distribution is not smaller than baseline`);
+    const sizeGates = gates.size ?? null;
+    if (!sizeGates || typeof sizeGates !== "object" || Array.isArray(sizeGates)) {
+      size.block(`${file}: benchmark size gate is missing`);
+      fixtureSizeBlocked = true;
     } else {
-      size.pass(`${file}: Excalidraw whole distribution smaller (${sizeGates.wholeDeltaBytes} bytes; runtime ${sizeGates.runtimeReductionPct}% reduction)`);
-    }
-    if (sizeObjective50Met === null && typeof sizeGates.met50PctRuntimeObjective === "boolean") {
-      sizeObjective50Met = sizeGates.met50PctRuntimeObjective;
-      size.note(`50% stripped runtime size objective met: ${sizeGates.met50PctRuntimeObjective} (reported separately)`);
-    }
-    const fixtures = sizeGates.fixtures ?? report.fixtures?.sizes ?? report.sizeFixtures ?? null;
-    if (fixtures && typeof fixtures === "object") {
-      const required = ["counter", "virtual-list"];
-      const missingFixtures = [];
-      const failedFixtures = [];
-      for (const fixture of required) {
-        const entry = fixtures[fixture] ?? fixtures[fixture.replace("-", "")] ?? null;
-        if (!entry) {
-          missingFixtures.push(fixture);
-          continue;
-        }
-        const wholeSmaller = entry.wholeSmaller === true ||
-          (typeof entry.wholeDeltaBytes === "number" && entry.wholeDeltaBytes < 0);
-        if (!wholeSmaller) failedFixtures.push(fixture);
-      }
-      if (failedFixtures.length > 0) {
-        size.fail(`${file}: complete distribution is not smaller for fixture(s) ${failedFixtures.join(", ")}`);
-        fixtureSizeVerdict = false;
-      } else if (missingFixtures.length > 0) {
-        size.block(`${file}: size evidence for fixture(s) ${missingFixtures.join(", ")} is missing`);
+      const sizeOutcome = gateStatusOutcome(sizeGates.status, "size");
+      if (sizeOutcome === "fail") {
+        size.fail(`${file}: benchmark size gate is ${sizeGates.status}${(sizeGates.reasons ?? []).length ? `: ${(sizeGates.reasons ?? []).join("; ")}` : ""}`);
+        fixtureSizeFailed = true;
+      } else if (sizeOutcome === "blocked") {
+        size.block(`${file}: benchmark size gate is ${sizeGates.status ?? "missing"}${(sizeGates.reasons ?? []).length ? `: ${(sizeGates.reasons ?? []).join("; ")}` : ""}`);
+        fixtureSizeBlocked = true;
+      } else if (sizeGates.wholeSmaller !== true) {
+        size.fail(`${file}: Excalidraw complete distribution is not smaller than baseline`);
+        fixtureSizeFailed = true;
       } else {
-        size.pass(`${file}: counter and virtual-list complete distributions are smaller than baseline`);
-        fixtureSizeVerdict = true;
+        size.pass(`${file}: Excalidraw whole distribution smaller (${sizeGates.wholeDeltaBytes} bytes; runtime ${sizeGates.runtimeReductionPct}% reduction)`);
       }
-    } else if (fixtureSizeVerdict === null) {
-      size.block(`${file}: counter and virtual-list size deltas are missing from the benchmark report`);
+      if (sizeGates.installedSmaller === false) {
+        size.fail(`${file}: installed distribution is not smaller than baseline`);
+      }
+      if (Array.isArray(sizeGates.failedFixtures) && sizeGates.failedFixtures.length > 0) {
+        size.fail(`${file}: benchmark reports failed size fixture(s) ${sizeGates.failedFixtures.join(", ")}`);
+        fixtureSizeFailed = true;
+      }
+      if (Array.isArray(sizeGates.missingFixtures) && sizeGates.missingFixtures.length > 0) {
+        size.block(`${file}: benchmark reports missing size fixture(s) ${sizeGates.missingFixtures.join(", ")}`);
+        fixtureSizeBlocked = true;
+      }
+      if (sizeGates.allThreeFixturesSmaller === false) {
+        size.fail(`${file}: benchmark size gate reports allThreeFixturesSmaller=false`);
+        fixtureSizeFailed = true;
+      }
+      if (Array.isArray(sizeGates.requiredFixtures)) {
+        const absentRequired = BENCHMARK_REQUIRED_SIZE_FIXTURES.filter((fixture) => !sizeGates.requiredFixtures.includes(fixture));
+        if (absentRequired.length > 0) {
+          size.block(`${file}: benchmark size gate does not require fixture(s) ${absentRequired.join(", ")}`);
+          fixtureSizeBlocked = true;
+        }
+      }
+      if (sizeObjective50Met === null && typeof sizeGates.met50PctRuntimeObjective === "boolean") {
+        sizeObjective50Met = sizeGates.met50PctRuntimeObjective;
+        size.note(`50% stripped runtime size objective met: ${sizeGates.met50PctRuntimeObjective} (reported separately)`);
+      }
+      const fixtures = sizeGates.fixtures ?? report.fixtures?.sizes ?? report.sizeFixtures ?? null;
+      if (fixtures && typeof fixtures === "object" && !Array.isArray(fixtures) && sizeOutcome === "pass") {
+        const missingFixtures = [];
+        const failedFixtures = [];
+        for (const fixture of BENCHMARK_REQUIRED_SIZE_FIXTURES) {
+          const entry = fixtures[fixture] ?? fixtures[fixture.replace("-", "")] ?? null;
+          if (!entry) {
+            if (fixture === "excalidraw" && sizeGates.wholeSmaller === true) continue;
+            missingFixtures.push(fixture);
+            continue;
+          }
+          if (entry.status !== undefined) {
+            const entryOutcome = gateStatusOutcome(entry.status, fixture);
+            if (entryOutcome === "fail") {
+              failedFixtures.push(fixture);
+              continue;
+            }
+            if (entryOutcome === "blocked") {
+              missingFixtures.push(fixture);
+              continue;
+            }
+          }
+          const wholeSmaller = entry.wholeSmaller === true ||
+            (typeof entry.wholeDeltaBytes === "number" && entry.wholeDeltaBytes < 0);
+          if (!wholeSmaller) failedFixtures.push(fixture);
+          if (entry.installedSmaller === false) failedFixtures.push(`${fixture} installed`);
+        }
+        if (failedFixtures.length > 0) {
+          size.fail(`${file}: complete distribution is not smaller for fixture(s) ${failedFixtures.join(", ")}`);
+          fixtureSizeFailed = true;
+        }
+        if (missingFixtures.length > 0) {
+          size.block(`${file}: size evidence for fixture(s) ${missingFixtures.join(", ")} is missing`);
+          fixtureSizeBlocked = true;
+        }
+        if (failedFixtures.length === 0 && missingFixtures.length === 0) {
+          size.pass(`${file}: required counter, virtual-list and Excalidraw complete distributions are smaller than baseline`);
+        }
+        const allFixtures = Object.entries(fixtures).filter(([, entry]) => entry && typeof entry === "object");
+        if (allFixtures.length > 0) {
+          const smaller = allFixtures.filter(([, entry]) =>
+            entry.wholeSmaller === true || (typeof entry.wholeDeltaBytes === "number" && entry.wholeDeltaBytes < 0)
+          ).length;
+          const names = allFixtures.map(([name]) => name).join(", ");
+          size.note(`${file}: ${smaller}/${allFixtures.length} reported fixture distributions are smaller than baseline (${names})`);
+        }
+      } else if (sizeOutcome === "pass") {
+        size.block(`${file}: counter, virtual-list and Excalidraw size deltas are missing from the benchmark report`);
+        fixtureSizeBlocked = true;
+      }
     }
-
-    perf.pass(`${file}: candidate variant ${candidate.variant} paired against baseline variant A on ${reportPlatform} (${report.environment?.host?.platform ?? "unknown host"})`);
+    perf.note(`${file}: candidate variant ${candidate.variant} paired against baseline variant A on ${reportPlatform} (${report.environment?.host?.platform ?? "unknown host"})`);
     if (!candidateReport) candidateReport = { file, report };
   }
   for (const platform of requiredPlatforms) {
@@ -1122,6 +1645,9 @@ function validateBenchmark(criteria, benchmarkFiles, requiredPlatforms, evidence
       for (const criterion of all) criterion.block(message);
     }
   }
+  const fixtureSizeVerdict = fixtureSizeFailed
+    ? false
+    : (fixtureSizeBlocked || coveredPlatforms.size < requiredPlatforms.length ? null : true);
   return { sizeObjective50Met, fixtureSizeVerdict, candidateReport };
 }
 
@@ -1230,7 +1756,7 @@ function validateFeatures(featureFiles, claims, claimsErrors) {
   return features;
 }
 
-export async function evaluateReleaseGate({
+async function evaluateGateRun({
   "evidence-dir": evidenceDir,
   evidence,
   smoke,
@@ -1239,11 +1765,12 @@ export async function evaluateReleaseGate({
   matrix,
   benchmark,
   accessibility,
+  traces,
   signing,
   feature,
   claim,
   platforms,
-  out,
+  out: _out,
   generatedAt = new Date().toISOString(),
 }) {
   const options = {
@@ -1255,14 +1782,12 @@ export async function evaluateReleaseGate({
     matrix,
     benchmark,
     accessibility,
+    traces,
     signing,
     feature,
     claim,
   };
-  const requiredPlatforms = platforms
-    ? String(platforms).split(",").map((value) => value.trim()).filter(Boolean)
-    : [...DEFAULT_PLATFORMS];
-  if (requiredPlatforms.length === 0) throw new Error("at least one platform must be required");
+  const requiredPlatforms = normalizeRequiredPlatforms(platforms);
 
   const inputs = resolveEvidenceInputs(options);
   const criteria = [];
@@ -1315,10 +1840,12 @@ export async function evaluateReleaseGate({
   const revisions = new Set([...evidenceByPlatform.values()].map((entry) => entry.gitRevision).filter(Boolean));
   const cargoLocks = new Set([...evidenceByPlatform.values()].map((entry) => entry.cargoLockSha).filter(Boolean));
   const packageLocks = new Set([...evidenceByPlatform.values()].map((entry) => entry.packageLockSha).filter(Boolean));
+  const toolchains = new Set([...evidenceByPlatform.values()].map((entry) => entry.rustToolchainSha).filter(Boolean));
   if (evidenceByPlatform.size > 0) {
     if (revisions.size > 1) evidenceCriterion.fail(`platform evidence reports disagree on git revision (${[...revisions].join(", ")})`);
     if (cargoLocks.size > 1) evidenceCriterion.fail(`platform evidence reports disagree on Cargo.lock digest`);
     if (packageLocks.size > 1) evidenceCriterion.fail(`platform evidence reports disagree on package-lock.json digest`);
+    if (toolchains.size > 1) evidenceCriterion.fail(`platform evidence reports disagree on rust-toolchain.toml digest`);
   }
   criteria.push(evidenceCriterion);
 
@@ -1371,6 +1898,7 @@ export async function evaluateReleaseGate({
   const matrixExcal = new Criterion("excalidraw", "compatibility", "Unmodified Excalidraw 20/20 checkpoints and 10/10 scenes");
   const matrixA11y = new Criterion("accessibility-and-input", "compatibility", "Accessibility names, roles, state, keyboard, pointer and IME comparisons");
   const matrixNegatives = new Criterion("matrix-negatives", "safety", "Wrong-runtime and corruption negatives from the compatibility matrix");
+  const accessibilityState = { passed: new Set(), attempted: new Set(), failed: false };
   validateMatrix(
     {
       react: matrixReact,
@@ -1383,8 +1911,13 @@ export async function evaluateReleaseGate({
     requiredPlatforms,
     evidenceByPlatform,
     inputs.accessibility,
+    accessibilityState,
   );
   criteria.push(matrixReact, matrixApps, matrixExcal, matrixA11y, matrixNegatives);
+
+  const tracesCriterion = new Criterion("interaction-traces", "compatibility", "Platform source and bytecode interaction traces with Chromium/V8 parity");
+  validateTraces(tracesCriterion, inputs.traces, requiredPlatforms, evidenceByPlatform);
+  criteria.push(tracesCriterion);
 
   // 6. Performance and relative changes and size from the paired benchmark.
   const perfCriterion = new Criterion("performance", "performance", "Existing M0/Excalidraw absolute performance budgets");
@@ -1496,6 +2029,7 @@ export async function evaluateReleaseGate({
             gitRevision: data.gitRevision,
             cargoLockSha256: data.cargoLockSha,
             packageLockSha256: data.packageLockSha,
+            rustToolchainSha256: data.rustToolchainSha,
             descriptor: data.descriptor,
           },
         ]),
@@ -1504,18 +2038,290 @@ export async function evaluateReleaseGate({
       matrixReports: inputs.matrices.map((file) => ({ path: file, sha256: sha256File(file) })),
       benchmarkReports: inputs.benchmarks.map((file) => ({ path: file, sha256: sha256File(file) })),
       accessibilityReports: inputs.accessibility.map((file) => ({ path: file, sha256: sha256File(file) })),
+      traceReports: inputs.traces.map((file) => ({ path: file, sha256: sha256File(file) })),
       signingReports: inputs.signing.map((file) => ({ path: file, sha256: sha256File(file) })),
     },
     errors,
     limitations,
   };
-  if (out) writeJsonAtomic(assertOutputFile(out), report);
   return report;
+}
+
+function extractRunBinding(report) {
+  const platforms = Array.isArray(report?.requiredPlatforms) ? [...report.requiredPlatforms].sort() : [];
+  const byPlatform = {};
+  for (const platform of platforms) {
+    const entry = report?.evidence?.platformEvidence?.[platform] ?? null;
+    byPlatform[platform] = {
+      compactSha256: entry?.compactSha256 ?? null,
+      referenceSha256: entry?.referenceSha256 ?? null,
+      gitRevision: entry?.gitRevision ?? null,
+      cargoLockSha256: entry?.cargoLockSha256 ?? null,
+      packageLockSha256: entry?.packageLockSha256 ?? null,
+      rustToolchainSha256: entry?.rustToolchainSha256 ?? null,
+    };
+  }
+  return { platforms, byPlatform };
+}
+
+function reportIsClean(report) {
+  if (!report || report.verdict !== "pass") return false;
+  if (Array.isArray(report.errors) && report.errors.length > 0) return false;
+  if (!Array.isArray(report.requiredPlatforms) || report.requiredPlatforms.length === 0) return false;
+  if (!Array.isArray(report.criteria) || report.criteria.length === 0) return false;
+  if (!report.criteria.every((criterion) => criterion?.status === "pass")) return false;
+  const binding = extractRunBinding(report);
+  for (const platform of binding.platforms) {
+    const entry = binding.byPlatform[platform];
+    if (!entry?.compactSha256 || !entry?.referenceSha256 || !entry?.gitRevision) return false;
+  }
+  return true;
+}
+
+function bindingDifferences(left, right) {
+  const differences = [];
+  const platforms = new Set([...(left.platforms ?? []), ...(right.platforms ?? [])]);
+  if (JSON.stringify(left.platforms ?? []) !== JSON.stringify(right.platforms ?? [])) {
+    differences.push(`required platforms differ (${(left.platforms ?? []).join(",")} vs ${(right.platforms ?? []).join(",")})`);
+  }
+  for (const platform of [...platforms].sort()) {
+    const a = left.byPlatform?.[platform];
+    const b = right.byPlatform?.[platform];
+    if (!a || !b) {
+      differences.push(`${platform} binding is missing in one run`);
+      continue;
+    }
+    for (const field of ["compactSha256", "referenceSha256", "gitRevision", "cargoLockSha256", "packageLockSha256", "rustToolchainSha256"]) {
+      if ((a[field] ?? null) !== (b[field] ?? null)) {
+        differences.push(`${platform} ${field} differs (${a[field] ?? "missing"} vs ${b[field] ?? "missing"})`);
+      }
+    }
+  }
+  return differences;
+}
+
+function summarizeRunForReadiness(entry) {
+  if (!entry.report) {
+    return {
+      label: entry.label,
+      path: entry.path,
+      verdict: "fail",
+      clean: false,
+      cleanReason: `run evaluation failed: ${entry.error ?? "no report"}`,
+      error: entry.error ?? "no report",
+      requiredPlatforms: [],
+      binding: { platforms: [], byPlatform: {} },
+      nonPassCriteria: [],
+      errors: [entry.error ?? "run evaluation failed"],
+    };
+  }
+  const report = entry.report;
+  const clean = reportIsClean(report);
+  const nonPassCriteria = (report.criteria ?? [])
+    .filter((criterion) => criterion.status !== "pass")
+    .map((criterion) => ({ id: criterion.id, status: criterion.status }));
+  let cleanReason;
+  if (clean) {
+    cleanReason = "all required criteria and per-platform artifact bindings passed";
+  } else if (report.verdict !== "pass") {
+    cleanReason = `run verdict is ${report.verdict}`;
+  } else if (nonPassCriteria.length > 0) {
+    cleanReason = `criteria not passing: ${nonPassCriteria.map((criterion) => `${criterion.id}=${criterion.status}`).join(", ")}`;
+  } else {
+    cleanReason = "run lacks complete per-platform artifact bindings";
+  }
+  return {
+    label: entry.label,
+    path: entry.path,
+    verdict: report.verdict,
+    promotionAllowed: report.promotionAllowed === true,
+    clean,
+    cleanReason,
+    requiredPlatforms: report.requiredPlatforms ?? [],
+    binding: extractRunBinding(report),
+    nonPassCriteria,
+    errors: Array.isArray(report.errors) ? report.errors : [],
+  };
+}
+
+function computeReleaseReadiness(runEntries, { requiredCleanRuns = REQUIRED_CLEAN_RUNS } = {}) {
+  const runs = runEntries.map(summarizeRunForReadiness);
+  let consecutiveCleanRuns = 0;
+  for (let index = runEntries.length - 1; index >= 0; index -= 1) {
+    if (reportIsClean(runEntries[index].report)) consecutiveCleanRuns += 1;
+    else break;
+  }
+  const blockers = [];
+  let bindingConsistent = true;
+  if (consecutiveCleanRuns >= requiredCleanRuns) {
+    const baseline = extractRunBinding(runEntries[runEntries.length - 1].report);
+    for (let offset = 2; offset <= requiredCleanRuns; offset += 1) {
+      const prior = extractRunBinding(runEntries[runEntries.length - offset].report);
+      const differences = bindingDifferences(baseline, prior);
+      if (differences.length > 0) {
+        bindingConsistent = false;
+        blockers.push(`latest ${requiredCleanRuns} clean runs do not bind the same source/artifacts: ${differences.slice(0, 6).join("; ")}`);
+      }
+    }
+  }
+  if (runEntries.length < requiredCleanRuns) {
+    blockers.push(`requires ${requiredCleanRuns} consecutive clean runs; only ${runEntries.length} supplied`);
+  } else if (consecutiveCleanRuns < requiredCleanRuns) {
+    const latest = runEntries[runEntries.length - 1];
+    if (!reportIsClean(latest?.report)) {
+      blockers.push(`latest run is not clean (verdict=${latest?.report?.verdict ?? "failed"}, ${runs[runs.length - 1]?.cleanReason ?? "no report"})`);
+    } else {
+      blockers.push(`only ${consecutiveCleanRuns} consecutive clean run(s) ending at the current run; need ${requiredCleanRuns}`);
+    }
+  }
+  const ready = consecutiveCleanRuns >= requiredCleanRuns && bindingConsistent;
+  const latestReport = runEntries[runEntries.length - 1]?.report ?? null;
+  let status;
+  if (ready) status = "ready";
+  else if (latestReport?.verdict === "fail") status = "fail";
+  else status = "blocked";
+  return {
+    requiredCleanRuns,
+    totalRuns: runEntries.length,
+    cleanRunCount: consecutiveCleanRuns,
+    consecutiveCleanRuns,
+    totalCleanRuns: runs.filter((run) => run.clean).length,
+    ready,
+    status,
+    bindingConsistent,
+    blockers,
+    runs,
+  };
+}
+
+function listRunDirs(value) {
+  if (value === undefined || value === null) return [];
+  if (Array.isArray(value)) return value.filter((item) => typeof item === "string" && item.length > 0).flatMap(listRunDirs);
+  if (typeof value === "string") return value.split(",").map((item) => item.trim()).filter(Boolean);
+  return [];
+}
+
+export async function evaluateReleaseGate(inputOptions = {}) {
+  const generatedAt = inputOptions.generatedAt ?? new Date().toISOString();
+  const rawEvidenceDir = inputOptions["evidence-dir"] ?? inputOptions.evidenceDir ?? null;
+  let evidenceDirs;
+  if (Array.isArray(rawEvidenceDir)) {
+    evidenceDirs = rawEvidenceDir;
+  } else if (rawEvidenceDir) {
+    if (typeof rawEvidenceDir === "string" && rawEvidenceDir.includes(",") && !fs.existsSync(rawEvidenceDir)) {
+      evidenceDirs = listRunDirs(rawEvidenceDir);
+    } else {
+      evidenceDirs = [rawEvidenceDir];
+    }
+  } else {
+    evidenceDirs = listRunDirs(inputOptions.evidenceDirs);
+  }
+  const extraDirs = [
+    ...listRunDirs(inputOptions["run-dir"] ?? inputOptions.runDirs ?? inputOptions.runs),
+    ...listRunDirs(inputOptions["previous-run-dir"] ?? inputOptions.previousRunDirs),
+  ];
+  let orderedDirs;
+  if (evidenceDirs.length > 1) orderedDirs = [...evidenceDirs, ...extraDirs];
+  else if (evidenceDirs.length === 1) orderedDirs = [...extraDirs, evidenceDirs[0]];
+  else if (extraDirs.length > 0) orderedDirs = [...extraDirs];
+  else orderedDirs = [];
+  const currentDir = orderedDirs.length > 0 ? orderedDirs[orderedDirs.length - 1] : rawEvidenceDir;
+  const priorDirs = orderedDirs.length > 0 ? orderedDirs.slice(0, -1) : [];
+  const requiredCleanRuns = Number.isInteger(inputOptions["required-clean-runs"])
+    ? Math.max(REQUIRED_CLEAN_RUNS, inputOptions["required-clean-runs"])
+    : (Number.isInteger(inputOptions.requiredCleanRuns)
+      ? Math.max(REQUIRED_CLEAN_RUNS, inputOptions.requiredCleanRuns)
+      : REQUIRED_CLEAN_RUNS);
+  const currentOptions = {
+    ...inputOptions,
+    "evidence-dir": currentDir,
+    generatedAt,
+  };
+  const currentReport = await evaluateGateRun(currentOptions, generatedAt);
+  const runEntries = [];
+  for (const [index, priorDir] of priorDirs.entries()) {
+    const resolvedPrior = path.resolve(priorDir);
+    let priorStat = null;
+    try {
+      priorStat = fs.statSync(resolvedPrior);
+    } catch {
+      priorStat = null;
+    }
+    if (priorStat?.isFile() && resolvedPrior.toLowerCase().endsWith(".json")) {
+      try {
+        const priorReport = readJsonFile(resolvedPrior);
+        if (priorReport?.schema !== SCHEMA.gate) {
+          throw new Error(`expected gate report schema ${SCHEMA.gate}, got ${JSON.stringify(priorReport?.schema)}`);
+        }
+        runEntries.push({ label: `previous-${index + 1}`, path: resolvedPrior, report: priorReport });
+      } catch (error) {
+        runEntries.push({ label: `previous-${index + 1}`, path: resolvedPrior, error: error.message, report: null });
+      }
+      continue;
+    }
+    const priorOptions = {
+      ...inputOptions,
+      "evidence-dir": priorDir,
+      evidence: [],
+      smoke: [],
+      rollback: [],
+      audit: [],
+      matrix: [],
+      benchmark: [],
+      accessibility: [],
+      traces: [],
+      signing: [],
+      feature: [],
+      out: undefined,
+      generatedAt,
+    };
+    try {
+      const priorReport = await evaluateGateRun(priorOptions, generatedAt);
+      runEntries.push({ label: `previous-${index + 1}`, path: resolvedPrior, report: priorReport });
+    } catch (error) {
+      runEntries.push({ label: `previous-${index + 1}`, path: resolvedPrior, error: error.message, report: null });
+    }
+  }
+  runEntries.push({
+    label: "current",
+    path: currentDir ? path.resolve(currentDir) : null,
+    report: currentReport,
+  });
+  const readiness = computeReleaseReadiness(runEntries, { requiredCleanRuns });
+  const seenRunPaths = new Set();
+  const duplicateRunPaths = [];
+  for (const entry of runEntries) {
+    if (!entry.path) continue;
+    if (seenRunPaths.has(entry.path)) duplicateRunPaths.push(entry.path);
+    seenRunPaths.add(entry.path);
+  }
+  if (duplicateRunPaths.length > 0) {
+    readiness.ready = false;
+    readiness.status = "blocked";
+    readiness.blockers.push(`duplicate run path(s) ${[...new Set(duplicateRunPaths)].join(", ")}; two clean runs must be distinct run directories`);
+  }
+  currentReport.releaseReadiness = readiness;
+  currentReport.readiness = readiness;
+  currentReport.releaseReady = readiness.ready;
+  currentReport.requiredCleanRuns = readiness.requiredCleanRuns;
+  currentReport.cleanRunCount = readiness.consecutiveCleanRuns;
+  currentReport.promotionAllowed = currentReport.verdict === "pass" && readiness.ready;
+  currentReport.limitations = [
+    ...(currentReport.limitations ?? []),
+    `Release readiness requires ${requiredCleanRuns} consecutive clean runs binding the same required platforms, git revision and artifact digests; this evaluation has ${readiness.consecutiveCleanRuns} consecutive clean run(s).`,
+  ];
+  if (inputOptions.out) writeJsonAtomic(assertOutputFile(inputOptions.out), currentReport);
+  return currentReport;
 }
 
 function printSummary(report, destination) {
   const lines = [];
   lines.push(`release gate: ${report.verdict.toUpperCase()} (promotionAllowed=${report.promotionAllowed}, platforms=${report.requiredPlatforms.join(",")})`);
+  if (report.releaseReadiness) {
+    const readiness = report.releaseReadiness;
+    lines.push(`  release readiness: ${String(readiness.status).toUpperCase()} (ready=${readiness.ready}, consecutiveCleanRuns=${readiness.consecutiveCleanRuns}/${readiness.requiredCleanRuns}, bindingConsistent=${readiness.bindingConsistent})`);
+    for (const blocker of readiness.blockers.slice(0, 4)) lines.push(`      readiness: ${blocker}`);
+  }
   for (const criterion of report.criteria) {
     lines.push(`  [${criterion.status}] ${criterion.id}: ${criterion.title}`);
     for (const failure of criterion.failures.slice(0, 3)) lines.push(`      fail: ${failure}`);
@@ -1533,10 +2339,30 @@ function printSummary(report, destination) {
   process.stdout.write(`${lines.join("\n")}\n`);
 }
 
+function normalizeRepeatedEvidenceDirs(argv) {
+  const occurrences = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "--evidence-dir") {
+      occurrences.push({ index, kind: "separate", valueIndex: index + 1 });
+      index += 1;
+    } else if (token.startsWith("--evidence-dir=")) {
+      occurrences.push({ index, kind: "equals" });
+    }
+  }
+  if (occurrences.length <= 1) return argv;
+  const rewritten = [...argv];
+  for (const occurrence of occurrences.slice(0, -1)) {
+    if (occurrence.kind === "separate") rewritten[occurrence.index] = "--previous-run-dir";
+    else rewritten[occurrence.index] = rewritten[occurrence.index].replace("--evidence-dir=", "--previous-run-dir=");
+  }
+  return rewritten;
+}
+
 async function main(argv) {
   let args;
   try {
-    args = parseArgs(argv, CLI_SPEC);
+    args = parseArgs(normalizeRepeatedEvidenceDirs(argv), CLI_SPEC);
   } catch (error) {
     console.error(`release-gate: ${error.message}\n${usageLine("release-gate.mjs", "--evidence-dir <dir> [--evidence <json>] [--smoke <json>] [--rollback <json>] [--audit <json>] [--matrix <json>] [--benchmark <json>] [--accessibility <json>] [--signing <json>] [--feature <json>] [--claim <csv>] [--platforms <csv>] [--out <gate.json>] [--mode <enforce|report>] [--json]")}`);
     return 2;
@@ -1551,8 +2377,9 @@ async function main(argv) {
     if (args.json) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     else printSummary(report, args.out ? assertOutputFile(args.out) : null);
     if (mode === "report") return 0;
-    if (report.verdict === "pass") return 0;
-    return report.verdict === "blocked" ? 2 : 1;
+    if (report.verdict === "fail") return 1;
+    if (report.verdict === "blocked") return 2;
+    return report.releaseReadiness?.ready === true ? 0 : 2;
   } catch (error) {
     console.error(`release-gate: ${error.message}`);
     return 1;
