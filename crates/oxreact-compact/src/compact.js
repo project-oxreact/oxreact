@@ -296,10 +296,13 @@ export function start(id, quirks, batches, url, links, frame, raw = globalThis) 
   };
   function attach(node, element, base, url, quirks, opaque, reuse) {
     if (!live) throw new TypeError("Detached frame owner");
-    let slot = slots.get(node);
-    if (!slot) slots.set(node, slot = browsingContext(view));
+    const slot = slots.get(node) ?? browsingContext(view);
     flushParents();
-    return createFrame(node, {element, base, url, quirks, opaque, reuse, slot, group, parent: view, flushParents});
+    const content = createFrame(node, {element, base, url, quirks, opaque, reuse, slot, group, parent: view, flushParents});
+    // A refused attachment never reaches detach. Publish only after the
+    // child acquired a slot and bootstrapped successfully.
+    slots.set(node, slot);
+    return content;
   }
   function detach(node) {
     slots.delete(node);
@@ -309,9 +312,13 @@ export function start(id, quirks, batches, url, links, frame, raw = globalThis) 
   if (!opaque) {
     const dispatch = dom.installFrameMessaging(view, document, host, (target, origin, data, transfers) => {
       const receiver = group.windows.get(target);
-      if (!receiver) throw new TypeError("postMessage requires a Window receiver");
+      if (receiver === undefined) throw new TypeError("postMessage requires a Window receiver");
       const source = group.active;
-      if (group.windows.get(source)?.live()) receiver.enqueue(source, origin, data, transfers);
+      if (!group.windows.get(source)?.live()) return;
+      // A saved WindowProxy remains a valid target after removal. Serialize
+      // the message and transfers synchronously, but never deliver them.
+      if (receiver === null) cloneMessage(data, transfers);
+      else receiver.enqueue(source, origin, data, transfers);
     });
     // Serialize synchronously into the receiving realm. Getters may cause a
     // navigation. Delivery belongs to this generation, never its successor.
@@ -336,12 +343,13 @@ export function start(id, quirks, batches, url, links, frame, raw = globalThis) 
   function close() {
     if (!live) return;
     live = false;
+    if (!opaque) group.windows.set(view, null);
     group.reporters.delete(prototype);
+    tasks.length = 0;
+    slots.clear();
     host.workerShutdown?.();
     drainIndexedDB?.();
     if (network && host.storageFlush && !network.flushLocalStorage()) throw new Error("localStorage flush failed");
-    tasks.length = 0;
-    slots.clear();
   }
   let lastWorker = false;
   return {
@@ -357,19 +365,19 @@ export function start(id, quirks, batches, url, links, frame, raw = globalThis) 
     focused: () => dom.focusedFrameDocument(document),
     retire() {
       try {
-        dom.retireFrameDocument(document);
-        close();
+        try { dom.retireFrameDocument(document); }
+        finally { close(); }
       } finally {
         retired = true;
-      }
-      // Pending async continuations can still reference their old global.
-      // Sever its links to the parent and any replacement inner window.
-      for (const key of ["window", "self", "globalThis", "top", "parent", "frameElement"]) {
-        if (Object.getOwnPropertyDescriptor(raw, key)?.configurable) {
-          Object.defineProperty(raw, key, {
-            value: key === "frameElement" ? null : raw,
-            writable: true, configurable: true, enumerable: true,
-          });
+        // Pending async continuations can still reference their old global.
+        // Sever its links to the parent and any replacement inner window.
+        for (const key of ["window", "self", "globalThis", "top", "parent", "frameElement"]) {
+          if (Object.getOwnPropertyDescriptor(raw, key)?.configurable) {
+            Object.defineProperty(raw, key, {
+              value: key === "frameElement" ? null : raw,
+              writable: true, configurable: true, enumerable: true,
+            });
+          }
         }
       }
     },

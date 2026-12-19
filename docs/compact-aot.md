@@ -543,8 +543,11 @@ missed the worker and stack checks. That shell comparison does not
 establish embedding, distribution cost or platform support.
 
 The compact runtime supports related iframe realms, native calls and
-preludes. It reserves a bounded pool of 16 contexts for synchronous frame
-creation in one host turn. It still lacks full structured clone parity,
+preludes. It allocates frame contexts on demand under the runtime lock.
+Each document tree supports up to 64 live or pending frames. The next
+creation throws a RangeError until a frame detaches. The private QuickJS
+constructor requires review when upgrading rquickjs. The compact runtime
+still lacks full structured clone parity,
 multi-window support, native fault monitoring and the production updater.
 Keep V8 for applications requiring these features. Recover by reinstalling the
 last known-good signed release and rebuilding incompatible packages.

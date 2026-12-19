@@ -11,21 +11,40 @@ use super::{
 use oxreact_assets::Pack;
 use oxreact_types::{DocumentId, DocumentNode, NodeId, pack::QuirksMode};
 use rquickjs::{
-    Array, Context, Ctx, Exception, Function, Object, Persistent, Result, Runtime, loader::Loader,
+    Array, CatchResultExt, Context, Ctx, Exception, Function, Object, Persistent, Result,
+    loader::Loader,
 };
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
 
 mod pointer;
+mod realm;
 pub(super) use pointer::Mouse;
+use realm::Realm;
 
 type Handle = Persistent<Object<'static>>;
 
-// Context::full locks the runtime, so never call it recursively from a JS
-// host function. Keep fresh globals ready for synchronous appendChild and
-// replenish outside Context::with. No retired realm is ever recycled.
-struct Realm {
-    global: Handle,
-    _context: Context,
+// Each live frame owns a DOM, layout engine and module graph. Bound
+// simultaneous occupants of a window, including opaque and nested frames.
+// Navigation replaces one occupant. A detach immediately returns its slot.
+pub(super) const MAX_FRAMES: usize = 64;
+
+// A bootstrap can re-enter via JS. Count its reservation without holding
+// a map borrow across a callback and unwind it on every error path.
+struct Attaching<'a> {
+    owner: DocumentNode,
+    pending: &'a RefCell<BTreeSet<DocumentNode>>,
+}
+
+impl Drop for Attaching<'_> {
+    fn drop(&mut self) {
+        self.pending.borrow_mut().remove(&self.owner);
+    }
 }
 
 struct Child {
@@ -38,7 +57,8 @@ struct Child {
 
 pub(super) struct Frames {
     children: RefCell<BTreeMap<DocumentId, Child>>,
-    fresh: RefCell<Vec<Realm>>,
+    pending: RefCell<BTreeSet<DocumentNode>>,
+    root: Context,
     tables: Handle,
     pack: Arc<Pack>,
     bytecode: Bytecode,
@@ -59,32 +79,15 @@ impl Frames {
         let tables = context.with(|ctx| {
             Ok::<_, rquickjs::Error>(Persistent::save(&ctx, Object::new(ctx.clone())?))
         })?;
-        let frames = Rc::new(Self {
+        Ok(Rc::new(Self {
             children: RefCell::default(),
-            fresh: RefCell::default(),
+            pending: RefCell::default(),
+            root: context.clone(),
             tables,
             pack,
             bytecode,
             origin,
-        });
-        frames.reserve(context.runtime())?;
-        Ok(frames)
-    }
-
-    pub fn reserve(&self, runtime: &Runtime) -> Result<()> {
-        let mut pool = self.fresh.borrow_mut();
-        // Context::with holds the runtime lock while scripts run. Preallocate
-        // a bounded burst for synchronous navigation and replenish on reentry.
-        const BURST: usize = 16;
-        for _ in pool.len()..BURST {
-            let context = Context::full(runtime)?;
-            let global = context.with(|ctx| Persistent::save(&ctx, ctx.globals()));
-            pool.push(Realm {
-                global,
-                _context: context,
-            });
-        }
-        Ok(())
+        }))
     }
 
     fn loader(&self) -> PackLoader {
@@ -190,13 +193,28 @@ impl Frames {
             .filter(|c| c.owner.document == id)
             .map(|c| c.owner.node)
             .collect();
+        // A shutdown hook (for example a failed storage flush) can throw.
+        // Take the pending exception before entering any other JS and
+        // finish releasing the entire subtree before propagating it.
+        let mut failure = None;
         for node in nested {
-            self.retire(ctx, &child.bridge, node)?;
+            if let Err(error) = self.retire(ctx, &child.bridge, node).catch(ctx) {
+                failure.get_or_insert(error);
+            }
         }
-        let hooks = child.hooks.clone().restore(ctx)?;
-        let retired = hook(&hooks, "retire")?.call::<_, ()>(());
-        parent.detach_frame(node);
-        retired?;
+        let retired = child
+            .hooks
+            .clone()
+            .restore(ctx)
+            .and_then(|hooks| hook(&hooks, "retire")?.call::<_, ()>(()))
+            .catch(ctx);
+        // Reentrant insertion may already have replaced this generation.
+        if child.bridge.is_live() {
+            parent.detach_frame(node);
+        }
+        if let Some(error) = failure.or_else(|| retired.err()) {
+            return Err(error.throw(ctx));
+        }
         Ok(Some(child))
     }
 
@@ -223,19 +241,37 @@ impl Frames {
         {
             return Err(invalid());
         }
-        let old = self
-            .retire(ctx, parent, node)?
-            .filter(|c| reuse && !opaque && !c.opaque);
-        let (realm, restart) = if let Some(child) = old {
+        let owner = parent.document_id().node(node);
+        let current = {
+            let children = self.children.borrow();
+            if owner.document != DocumentId::ROOT && !children.contains_key(&owner.document) {
+                return Err(invalid());
+            }
+            let current = children.values().find(|child| child.owner == owner);
+            let mut pending = self.pending.borrow_mut();
+            if current.is_none() && children.len() + pending.len() >= MAX_FRAMES {
+                return Err(Exception::throw_range(ctx, "window iframe limit reached"));
+            }
+            if !pending.insert(owner) {
+                return Err(invalid());
+            }
+            current.map(|child| child.opaque)
+        };
+        let _reservation = Attaching {
+            owner,
+            pending: &self.pending,
+        };
+        let (realm, restart) = if reuse && !opaque && current == Some(false) {
+            let child = self.retire(ctx, parent, node)?.ok_or_else(invalid)?;
             let hooks = child.hooks.restore(ctx)?;
             (child.realm, Some(hook(&hooks, "restart")?))
         } else {
-            let realm = self.fresh.borrow_mut().pop().ok_or_else(|| {
-                Exception::throw_range(
-                    ctx,
-                    "too many synchronous iframe navigations in one host turn",
-                )
-            })?;
+            // Allocate first. A failed allocation must not retire a working
+            // generation, and a retired global must never serve a new owner.
+            let realm = Realm::new(ctx, &self.root)?;
+            if current.is_some() {
+                self.retire(ctx, parent, node)?;
+            }
             (realm, None)
         };
         let global = realm.global.clone().restore(ctx)?;
@@ -262,7 +298,7 @@ impl Frames {
         self.children.borrow_mut().insert(
             bridge.document_id(),
             Child {
-                owner: parent.document_id().node(node),
+                owner,
                 bridge,
                 hooks,
                 realm,
