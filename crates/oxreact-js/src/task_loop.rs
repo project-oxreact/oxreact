@@ -271,6 +271,7 @@ impl TaskLoop {
                 scope,
                 fire_timer: &self.fire_timer,
                 invoke,
+                attached: None,
             },
             deadline_ms,
             max_tasks,
@@ -324,19 +325,28 @@ struct V8Turn<'a, 's, 'i, 'f> {
     scope: &'a mut PinScope<'s, 'i>,
     fire_timer: &'a Global<Function>,
     invoke: &'a mut Invoke<'f>,
+    /// Whether the context was attached when last asked. Only script detaches
+    /// a context, and a turn runs script only through `invoke` and its
+    /// checkpoint, which forget the answer. The turn asks after every task;
+    /// this saves the second V8 read before the next one.
+    attached: Option<bool>,
 }
 
 impl Jobs for V8Turn<'_, '_, '_, '_> {
     fn run_jobs(&mut self) -> bool {
+        self.attached = None;
         crate::v8_realm::run_jobs(self.scope)
     }
 
     fn notify_rejections(&mut self) -> bool {
+        self.attached = None;
         crate::rejections::notify(self.scope)
     }
 
     fn is_attached(&mut self) -> bool {
-        crate::v8_realm::is_attached(self.scope)
+        *self
+            .attached
+            .get_or_insert_with(|| crate::v8_realm::is_attached(self.scope))
     }
 }
 
@@ -349,6 +359,7 @@ impl TurnRealm for V8Turn<'_, '_, '_, '_> {
     }
 
     fn invoke(&mut self, invocation: Invocation<Global<Function>>) -> bool {
+        self.attached = None;
         let callback = match invocation {
             Invocation::FireTimer => Local::new(self.scope, self.fire_timer),
             Invocation::Callback(callback) => Local::new(self.scope, callback),
@@ -394,4 +405,55 @@ pub(crate) fn call<'s>(
             |exception| exception.to_rust_string_lossy(scope),
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noop(
+        _: &mut PinScope<'_, '_>,
+        _: v8::FunctionCallbackArguments<'_>,
+        _: v8::ReturnValue<'_>,
+    ) {
+    }
+
+    #[test]
+    fn a_turn_reads_attachment_again_after_each_call_into_script() {
+        crate::initialize_test_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+        v8::scope!(let scope, &mut isolate);
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let fire_timer = Function::new(scope, noop).unwrap();
+        let fire_timer = Global::new(scope, fire_timer);
+        let mut calls = 0;
+        let mut invoke =
+            |_: &mut PinScope<'_, '_>, _: Local<'_, Function>, _: &[Local<'_, Value>]| {
+                calls += 1;
+                true
+            };
+        let mut turn = V8Turn {
+            scope,
+            fire_timer: &fire_timer,
+            invoke: &mut invoke,
+            attached: None,
+        };
+        assert!(turn.is_attached());
+        // Detached while the turn runs no script, which a real turn never
+        // sees: the answer it read stands until script runs.
+        context.detach_global();
+        assert!(turn.is_attached());
+        assert!(turn.invoke(Invocation::FireTimer));
+        assert!(!turn.is_attached());
+        turn.attached = Some(true);
+        assert!(turn.run_jobs());
+        assert!(!turn.is_attached());
+        turn.attached = Some(true);
+        // No rejection state is installed, so there is nothing to notify.
+        assert!(!turn.notify_rejections());
+        assert!(!turn.is_attached());
+        assert_eq!(calls, 1);
+    }
 }
