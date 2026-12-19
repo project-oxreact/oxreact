@@ -16,16 +16,12 @@ jobs:
       - shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -qq -y --no-install-recommends libfontconfig1-dev fonts-dejavu-core fonts-liberation2
-          command -v fc-match || echo 'fc-match absent'
-          sudo apt-get install -qq -y --no-install-recommends fontconfig
-          base=tests/aot/platform/fonts-linux.conf
-          sed -e '/<include>/d' -e '/<match target="font">/i\  <include>/etc/fonts/fonts.conf</include>' "$base" >target-early.conf
-          for config in "$base" target-early.conf; do
-            export FONTCONFIG_FILE="$PWD/$config"
-            echo "$config"
-            for name in sans-serif system-ui 'Liberation Sans' serif monospace; do
-              echo -n "$name => "
-              fc-match -f '%{family} %{hintstyle} %{file}\n' "$name"
-            done
+          sudo apt-get install -qq -y --no-install-recommends fontconfig libfontconfig1-dev fonts-dejavu-core fonts-liberation2
+          export FONTCONFIG_FILE="$PWD/tests/aot/platform/fonts-linux.conf"
+          for name in sans-serif system-ui ':family=sans-serif' ':family=system-ui' 'Liberation Sans' serif monospace; do
+            echo -n "$name => "
+            fc-match -f '%{family} %{hintstyle} %{file}\n' "$name"
+          done
+          for name in ':family=sans-serif' ':family=system-ui'; do
+            fc-match -f '%{family} %{hintstyle}\n' "$name" | grep -Fx 'Liberation Sans 1'
           done
