@@ -1,0 +1,26 @@
+/* SPDX-License-Identifier: MIT */
+/* Pinned Liberation Sans 2.1.5 from the reftest suite (SIL OFL-1.1). */
+@font-face {
+  font-family: OxreactTraceSans;
+  font-weight: 400;
+  src: url("../../../reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: OxreactTraceSans;
+  font-weight: 700;
+  src: url("../../../reftests/cases/r1/_assets/fonts/LiberationSans-Bold.woff2") format("woff2");
+}
+
+html,
+body {
+  font-family: OxreactTraceSans, sans-serif;
+  line-height: 1.35;
+}
+
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+}

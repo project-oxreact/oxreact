@@ -4,12 +4,17 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
+
+import { SCHEMA } from "../../../scripts/aot/release-lib.mjs";
+import { parseCliArgs } from "../../../scripts/aot/traces.mjs";
+import { descriptorForHost } from "../release/helpers.mjs";
 
 import {
   detectA11yRichness,
@@ -25,6 +30,8 @@ import {
   FIXTURE_SPECS,
   expectedVirtualRow,
 } from "./src/fixtures.mjs";
+import { prepareFixtureFonts, verifyFixtureFonts } from "./src/fonts.mjs";
+import { observeChromiumInput } from "./src/presentation.mjs";
 import { buildAccessibilityEvidence } from "./src/release-evidence.mjs";
 import {
   probeCompactDescriptor,
@@ -1415,19 +1422,60 @@ test("release-gate accessibility.json is fail-closed and integrates directly wit
       timeout: 15_000,
     });
 
-    // Minimal matrix file so release-gate.mjs proceeds into its --accessibility evaluator.
-    const stubMatrix = path.join(tmp, "matrix-stub.json");
-    fs.writeFileSync(stubMatrix, JSON.stringify({ schema: "stub" }));
+    // Bind the accessibility result to the same revision and compact binary
+    // as the paired build and the M8 matrix. Other release gates are separate.
+    const evidencePath = path.join(tmp, "evidence.json");
+    const stubMatrix = path.join(tmp, "matrix.json");
+    const descriptor = descriptorForHost({ os: "linux", arch: "x86_64", abi: "gnu" });
+    fs.writeFileSync(evidencePath, JSON.stringify({
+      schema: SCHEMA.evidence,
+      platform: passingDoc.platform,
+      ok: true,
+      source: {
+        gitRevision: passingDoc.gitRevision,
+        lockfiles: Object.fromEntries(["Cargo.lock", "package-lock.json", "rust-toolchain.toml"].map(
+          (name) => [name, { present: true, sha256: "c".repeat(64) }],
+        )),
+      },
+      artifacts: {
+        compact: {
+          artifact: { size: 1000, sha256: passingDoc.binary.sha256 },
+          expectedBuildCommand: "cargo build --profile dist -p oxreact-compact --bin oxreact-compact",
+          formatMatchesHost: true,
+          format: { arch: descriptor.arch },
+          descriptor: { ok: true, descriptor },
+        },
+        reference: {
+          artifact: { size: 2000, sha256: "b".repeat(64) },
+          expectedBuildCommand: "cargo build --profile dist -p oxreact-host --bin oxreact-runtime",
+          formatMatchesHost: true,
+          versionCheck: { ok: true },
+        },
+      },
+    }));
+    fs.writeFileSync(stubMatrix, JSON.stringify({
+      schemaVersion: 1,
+      runtime: {
+        requestedKind: "compact", variant: "C",
+        verification: { valid: true, detectedEngine: "quickjs-ng", sha256: passingDoc.binary.sha256 },
+      },
+      trackedResults: { unchanged: true },
+      gates: { milestone: "M8" },
+    }));
+    const gateArgs = [RELEASE_GATE_PATH, "--platforms", passingDoc.platform, "--evidence", evidencePath,
+      "--matrix", stubMatrix, "--mode", "report", "--json"];
 
     // Real release-gate.mjs invocation must record passing accessibility evidence
     // (zero failures, explicit pass detail from accessibility-pass.json).
     const gatePassRaw = execFileSync(
       process.execPath,
-      [RELEASE_GATE_PATH, "--matrix", stubMatrix, "--accessibility", passPath, "--mode", "report", "--json"],
+      [...gateArgs, "--accessibility", passPath],
       { encoding: "utf8", timeout: 20_000 },
     );
     const gatePass = JSON.parse(gatePassRaw);
     const a11yCritPass = gatePass.criteria.find((c) => c.id === "accessibility-and-input");
+    assert.equal(gatePass.criteria.find((c) => c.id === "paired-build-evidence").status, "pass");
+    assert.equal(a11yCritPass.status, "pass");
     assert.equal(
       a11yCritPass?.failures?.some((f) => f.includes("accessibility")),
       false,
@@ -1460,7 +1508,7 @@ test("release-gate accessibility.json is fail-closed and integrates directly wit
     fs.writeFileSync(blockedPath, JSON.stringify(blockedDoc, null, 2));
     const gateBlockedRaw = execFileSync(
       process.execPath,
-      [RELEASE_GATE_PATH, "--matrix", stubMatrix, "--accessibility", blockedPath, "--mode", "report", "--json"],
+      [...gateArgs, "--accessibility", blockedPath],
       { encoding: "utf8", timeout: 20_000 },
     );
     const gateBlocked = JSON.parse(gateBlockedRaw);
@@ -1486,4 +1534,81 @@ test("release-gate accessibility.json is fail-closed and integrates directly wit
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("trace CLI rejects ambiguous viewport dimensions and device scale", () => {
+  for (const [key, value] of [["width", "0"], ["height", "2.5"], ["dpr", "-1"], ["dpr", "Infinity"]]) {
+    assert.throws(() => parseCliArgs(["run", `--${key}`, value]), new RegExp(`--${key}`));
+  }
+  const opts = parseCliArgs(["run"]);
+  assert.deepEqual([opts.width, opts.height, opts.dpr], [800, 600, 1]);
+});
+
+test("upstream builds retain their own CSS and only test fixtures package the pinned fonts", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-trace-fonts-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const html = "<html><head></head><body>App</body></html>";
+  fs.writeFileSync(path.join(dir, "index.html"), html);
+  for (const id of ["counter", "virtual-list"]) {
+    const fonts = prepareFixtureFonts(FIXTURE_SPECS[id], dir);
+    assert.deepEqual(fonts, { policy: "app", assets: [] });
+    assert.deepEqual(fs.readdirSync(dir), ["index.html"]);
+    assert.equal(fs.readFileSync(path.join(dir, "index.html"), "utf8"), html);
+  }
+
+  const assets = path.join(dir, "assets");
+  fs.mkdirSync(assets);
+  const source = path.join(REPO_ROOT, "tests/reftests/cases/r1/_assets/fonts");
+  for (const style of ["Regular", "Bold"]) {
+    fs.copyFileSync(path.join(source, `LiberationSans-${style}.woff2`), path.join(assets, `${style}.woff2`));
+  }
+  const spec = FIXTURE_SPECS["conditional-counter"];
+  const fonts = prepareFixtureFonts(spec, dir);
+  assert.deepEqual(fs.readFileSync(path.join(dir, fonts.license)), fs.readFileSync(path.join(source, "OFL-Liberation.txt")));
+  const pack = { fontAssets: fs.readdirSync(assets).map((file) => `/assets/${file}`) };
+  const rendered = {
+    ".title": [{ isCustomFont: true, postScriptName: "LiberationSans-Bold", glyphCount: 3 }],
+    ".lifecycle-title": [{ isCustomFont: true, postScriptName: "LiberationSans", glyphCount: 1 }],
+  };
+  verifyFixtureFonts(fonts, pack, rendered);
+  assert.throws(() => verifyFixtureFonts(fonts, { fontAssets: [] }, rendered), /Missing fixture asset/);
+  rendered[".title"][0].isCustomFont = false;
+  assert.throws(() => verifyFixtureFonts(fonts, pack, rendered), /did not render/);
+  fs.writeFileSync(path.join(assets, "Regular.woff2"), "corrupt");
+  assert.throws(() => prepareFixtureFonts(spec, dir), /Missing or changed/);
+});
+
+test("first presentation keeps an incorrect first image even when the next frame is green", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-trace-frame-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const screenshot = path.join(dir, "first.png");
+  const cdp = new EventEmitter();
+  const stale = makeSolidPng(40, 40, [226, 232, 240, 255]);
+  const green = makeSolidPng(40, 40, [22, 163, 74, 255]);
+  const emit = (timestamp, png) => cdp.emit("Page.screencastFrame", {
+    metadata: { timestamp }, data: png.toString("base64"), sessionId: 1,
+  });
+  cdp.send = async (method) => {
+    if (method === "Page.startScreencast") emit(1, green);
+  };
+  const page = {
+    evaluateHandle: async () => ({
+      evaluate: async () => ({ inputAt: 2000, animationAt: 2004, value: "first DOM" }),
+      dispose: async () => {},
+    }),
+  };
+  const dispatch = async () => {
+    emit(1.9, green);
+    emit(2.125, stale);
+    emit(2.25, green);
+  };
+  const frame = await observeChromiumInput(page, cdp, "click", { screenshot }, dispatch, 1_000);
+  assert.deepEqual(frame, { at: 2125, latencyMs: 125, value: "first DOM" });
+  assert.deepEqual(fs.readFileSync(screenshot), stale);
+  assert.equal(cdp.listenerCount("Page.screencastFrame"), 0);
+  await assert.rejects(
+    observeChromiumInput(page, cdp, "click", { screenshot }, async () => {}, 25),
+    /Timed out observing first input frame/,
+  );
+  assert.equal(cdp.listenerCount("Page.screencastFrame"), 0);
 });
