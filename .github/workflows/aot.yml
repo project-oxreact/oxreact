@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 name: AOT release rehearsal (experimental, manual)
 
-# Opt-in only: never runs on pushes or pull requests, never publishes, and
+# Opt-in rehearsal branch only. Never publishes and
 # never references repository secrets. It builds the paired V8 reference and
 # experimental QuickJS-ng compact runtimes for the three desktop targets,
 # collects machine-readable evidence, runs smoke/negative checks, rehearses
@@ -9,6 +9,8 @@ name: AOT release rehearsal (experimental, manual)
 # from the collected evidence. The production CI and release workflows are
 # untouched. See docs/aot-release.md.
 on:
+  push:
+    branches: [ci/compact-aot-rehearsal]
   workflow_dispatch:
     inputs:
       gate_mode:
@@ -95,7 +97,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then NPM=npm.cmd; else NPM=npm; fi
           node scripts/with-timeout.mjs 300 "$NPM" ci
-          node scripts/with-timeout.mjs 300 "$NPM" run build --workspace apps/counter
+          node scripts/with-timeout.mjs 300 "$NPM" run build --workspaces --if-present
 
       - name: Build V8 reference runtime (dist, paired)
         shell: bash
@@ -198,12 +200,12 @@ jobs:
             mkdir -p "target/aot-release/$platform"
             cp -R "$dir"/. "target/aot-release/$platform"/
           done
-          ls -R target/aot-release | head -80
+          ls -R target/aot-release | sed -n '1,80p'
 
       - name: Evaluate M8 release gate from collected evidence
         shell: bash
         env:
-          GATE_MODE: ${{ inputs.gate_mode }}
+          GATE_MODE: ${{ inputs.gate_mode || 'report' }}
           CLAIMED_FEATURES: ${{ inputs.claimed_features }}
         run: |
           args=(
