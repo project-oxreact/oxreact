@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: MIT
+name: Verify the Windows software renderer on an existing fixture
+on:
+  push:
+    branches: [ci/compact-aot-adapter]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  probe:
+    timeout-minutes: 12
+    runs-on: blacksmith-4vcpu-windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "26"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          run-id: 50489802904
+          name: aot-release-win32-x64
+          path: target/adapter
+          github-token: ${{ github.token }}
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          node node_modules/playwright-core/cli.js install chromium --no-shell
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $chrome = Split-Path (node scripts/chromium-path.mjs --path)
+          Get-ChildItem $chrome | Where-Object { $_.Name -match 'vk_|vulkan' }
+          $env:PATH = "$chrome;$env:PATH"
+          $env:OXREACT_GPU_BACKEND = "vulkan"
+          $env:OXREACT_GPU_ADAPTER = "software"
+          $env:VK_DRIVER_FILES = Join-Path $chrome 'vk_swiftshader_icd.json'
+          $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
+          Get-Content $env:VK_DRIVER_FILES
+          $exe = 'target/adapter/fixtures/counter-compact-bin.exe'
+          if ((Get-FileHash $exe).Hash -ne 'cb9b0bd96caaf99df581bba6706df2e03b2b76342bec6eb35a277e1c8fb6b728') { throw "fixture digest mismatch" }
+          node scripts/with-timeout.mjs 70 $exe --headless --screenshot target/check.png
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Item target/check.png
