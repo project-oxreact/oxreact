@@ -79,6 +79,7 @@ struct Tick {
 }
 
 struct Frame {
+    mouse: Option<oxreact_types::Point>,
     tick: FrameTick,
     #[cfg(all(feature = "developer-tools", target_os = "linux"))]
     waits: Vec<automation::Wait>,
@@ -169,6 +170,7 @@ fn render_document(
         None
     };
     Ok(Frame {
+        mouse: document.doc.mouse_target().map(|(point, _)| point),
         tick: frame_tick,
         #[cfg(all(feature = "developer-tools", target_os = "linux"))]
         waits,
@@ -591,7 +593,9 @@ impl Native {
             );
         }
         if shown {
+            let before = scene.hit_under(frame.mouse);
             self.scroll = scene.presented();
+            self.dirty |= before != scene.hit_under(frame.mouse);
         }
         if self.accessibility
             && let Some(tree) = frame.tree

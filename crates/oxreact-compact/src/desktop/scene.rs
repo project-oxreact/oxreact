@@ -31,6 +31,7 @@ pub(super) struct Document {
 }
 
 pub(super) struct Scene {
+    hits: Arc<HitSnapshots>,
     compositor: Compositor,
     resources: Resources,
     pub animating: bool,
@@ -132,6 +133,7 @@ impl Document {
             .with_hit_snapshots(hits.clone())
             .with_scroll_offsets(scroll.clone());
         let scene = Scene {
+            hits: hits.clone(),
             compositor: Compositor::new(mailbox, hits.clone()).with_scroll_offsets(scroll.clone()),
             resources: resources.ok_or("missing document resource stream")?,
             animating: false,
@@ -206,12 +208,12 @@ impl Document {
         Ok(tick)
     }
 
-    pub fn sync_scroll(&self, offsets: &[ScrollOffset]) -> Result<()> {
+    pub fn sync_scroll(&mut self, offsets: &[ScrollOffset]) -> Result<()> {
         if !offsets.is_empty() {
             self.doc.bridge().sync_scroll(offsets)?;
             self.doc.pump()?;
         }
-        Ok(())
+        self.input.reconcile(&self.doc)
     }
 
     pub fn next_frame(&self) -> Option<Instant> {
@@ -275,6 +277,17 @@ impl Scene {
         self.compositor
             .current()
             .ok_or_else(|| "no committed frame".into())
+    }
+
+    /// Compare consecutive presented hits, not the capture target. A
+    /// captured pointer can intentionally differ for many idle frames.
+    pub fn hit_under(
+        &self,
+        position: Option<oxreact_types::Point>,
+    ) -> Option<oxreact_types::DocumentNode> {
+        let point = position?;
+        let hit = oxreact_paint::hit_test(self.hits.latest()?.as_ref(), point)?;
+        Some(hit.document.node(hit.target))
     }
 
     pub fn presented(&mut self) -> Vec<ScrollOffset> {

@@ -50,7 +50,7 @@
         for (const result of data.finished) fonts(...result);
         for (const result of data.images) host.postTask(() => dom.dispatchImageResult(document, ...result));
         if (data.resize.length === 0) {
-          if (data.skipped) host.logError("ResizeObserver loop completed with undelivered notifications.");
+          if (data.skipped) observers.reportResizeLoopError();
           observers.queueIntersection(data.intersection);
           break;
         }
