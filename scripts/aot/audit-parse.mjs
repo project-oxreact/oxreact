@@ -689,8 +689,13 @@ function parsePe(view) {
   const importedSymbols = [];
   const importDir = dataDirectory(1);
   const ptrSize = is64 ? 8 : 4;
-  const readThunk = (offset, label) =>
-    ptrSize === 8 ? readU64(view.read(offset, 8, label), 0, "le") : readU32(view.read(offset, 4, label), 0, "le");
+  const readThunk = (offset, label) => {
+    // The top bit selects an ordinal. Inspect it before converting to a
+    // Number because PE32+ ordinals exceed Number.MAX_SAFE_INTEGER.
+    const bytes = view.read(offset, ptrSize, label);
+    if (bytes[ptrSize - 1] & 0x80) return null;
+    return is64 ? readU64(bytes, 0, "le") : readU32(bytes, 0, "le");
+  };
   const parseImportTable = (dir, label) => {
     if (!dir || dir.rva === 0) return;
     const base = rvaToOffset(dir.rva, `${label} directory`);
@@ -712,9 +717,7 @@ function parsePe(view) {
       for (let t = 0; t < 1_000_000; t++) {
         const thunk = readThunk(thunkOffset + t * ptrSize, `${label} thunk`);
         if (thunk === 0) break;
-        const ordinal =
-          ptrSize === 8 ? BigInt(thunk) >= 1n << 63n : BigInt(thunk) >= 1n << 31n;
-        if (ordinal) continue;
+        if (thunk === null) continue;
         if (thunk > 0xffffffff) throw new AuditInputError(`PE ${label} import thunk is out of range`);
         const hintNameRva = thunk;
         const hintNameOffset = rvaToOffset(hintNameRva, `${label} import name`);
@@ -741,7 +744,9 @@ function parsePe(view) {
       const descriptor = view.read(offset, 32, "PE delay-import descriptor");
       const attributes = readU32(descriptor, 0, "le");
       const nameValue = readU32(descriptor, 4, "le");
-      const intValue = readU32(descriptor, 12, "le");
+      // Offset 12 holds the address table, which can contain bound VAs.
+      // The import name table at offset 16 contains the lookup entries.
+      const intValue = readU32(descriptor, 16, "le");
       if (attributes === 0 && nameValue === 0 && intValue === 0) break;
       if (nameValue === 0) continue;
       const nameRva = toRva(nameValue, attributes);
@@ -754,11 +759,9 @@ function parsePe(view) {
       for (let t = 0; t < 1_000_000; t++) {
         const thunk = readThunk(intOffset + t * ptrSize, "PE delay-import thunk");
         if (thunk === 0) break;
-        const ordinal =
-          ptrSize === 8 ? BigInt(thunk) >= 1n << 63n : BigInt(thunk) >= 1n << 31n;
-        if (ordinal) continue;
+        if (thunk === null) continue;
         if (thunk > 0xffffffff) throw new AuditInputError("PE delay-import thunk is out of range");
-        const hintNameOffset = rvaToOffset(thunk, "PE delay-import name");
+        const hintNameOffset = rvaToOffset(toRva(thunk, attributes), "PE delay-import name");
         if (hintNameOffset + 2 > view.length) throw new AuditInputError("PE delay-import name is truncated");
         const symbol = view.readCString(hintNameOffset + 2, "PE delay-import symbol", 2048);
         if (symbol) importedSymbols.push(symbol);

@@ -197,7 +197,7 @@ export function writeElf(
 
 export function writePe(
   filePath,
-  { markers = [], dlls = [], stripped = true, machine = 0x8664 } = {},
+  { markers = [], dlls = [], delayed = false, stripped = true, machine = 0x8664 } = {},
 ) {
   // dlls: [{ name, symbols: [...] }]
   const ptrSize = 8;
@@ -221,7 +221,8 @@ export function writePe(
   let importDirSize = 0;
   if (dlls.length > 0) {
     // Build the .idata contents with section-relative offsets first.
-    const descriptorsSize = (dlls.length + 1) * 20;
+    const descriptorSize = delayed ? 32 : 20;
+    const descriptorsSize = (dlls.length + 1) * descriptorSize;
     const thunkOffsets = [];
     const hintNameOffsets = [];
     let offset = descriptorsSize;
@@ -245,19 +246,26 @@ export function writePe(
       dllNameOffsets.push(offset);
       offset += cstr(dll.name).length;
     }
-    const idata = Buffer.alloc(align(offset, 16));
+    const bound = offset;
+    const idata = Buffer.alloc(align(offset + (delayed ? 16 : 0), 16));
+    if (delayed) idata.writeBigUInt64LE(0x140001000n, bound);
     const idataRvaBase = 0x2000;
     const rva = (sectionOffset) => idataRvaBase + sectionOffset;
     for (let i = 0; i < dlls.length; i++) {
-      const d = i * 20;
-      idata.writeUInt32LE(rva(thunkOffsets[i]), d); // OriginalFirstThunk
-      idata.writeUInt32LE(0, d + 4);
-      idata.writeUInt32LE(0, d + 8);
-      idata.writeUInt32LE(rva(dllNameOffsets[i]), d + 12);
-      idata.writeUInt32LE(rva(thunkOffsets[i]), d + 16); // FirstThunk
+      const d = i * descriptorSize;
+      if (delayed) {
+        idata.writeUInt32LE(1, d);
+        idata.writeUInt32LE(rva(dllNameOffsets[i]), d + 4);
+        idata.writeUInt32LE(rva(bound), d + 12);
+      } else {
+        idata.writeUInt32LE(rva(thunkOffsets[i]), d);
+        idata.writeUInt32LE(rva(dllNameOffsets[i]), d + 12);
+      }
+      idata.writeUInt32LE(rva(thunkOffsets[i]), d + 16);
       const thunkBase = thunkOffsets[i];
       for (let j = 0; j < dlls[i].symbols.length; j++) {
-        idata.writeBigUInt64LE(BigInt(rva(hintEntries[i][j].offset)), thunkBase + j * ptrSize);
+        const thunk = dlls[i].symbols[j] === "#1" ? 0x8000000000000001n : BigInt(rva(hintEntries[i][j].offset));
+        idata.writeBigUInt64LE(thunk, thunkBase + j * ptrSize);
       }
       idata.writeBigUInt64LE(0n, thunkBase + dlls[i].symbols.length * ptrSize);
       for (const entry of hintEntries[i]) {
@@ -309,7 +317,7 @@ export function writePe(
   file.writeUInt32LE(headersSize, optOffset + 60);
   file.writeUInt16LE(3, optOffset + 68);
   file.writeUInt32LE(16, optOffset + 108); // NumberOfRvaAndSizes
-  const importDirOffset = optOffset + 112 + 1 * 8;
+  const importDirOffset = optOffset + 112 + (delayed ? 13 : 1) * 8;
   file.writeUInt32LE(importDirRva, importDirOffset);
   file.writeUInt32LE(importDirSize, importDirOffset + 4);
 
