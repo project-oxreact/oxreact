@@ -35,6 +35,19 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 /// WGSL source for `text_coverage(mask, srgb)`, shared by text renderers.
 pub const TEXT_COVERAGE_WGSL: &str = include_str!("../shaders/text_coverage.wgsl");
 
+pub(crate) fn probe_coverage() -> String {
+    let mode = std::env::var("OXREACT_MAC_TEXT").unwrap_or_default();
+    match mode.as_str() {
+        "core-unsmoothed" | "core-raw" => "fn text_coverage(coverage: f32, srgb: vec3f) -> f32 { return coverage; }".into(),
+        "core" | "core-22" => TEXT_COVERAGE_WGSL
+            .replace("round(srgb * 255.0)", "floor(round(srgb * 255.0) * 0.5)")
+            .replace("0.2 * background_light", "0.0 * background_light")
+            .replace("76.0 / 64.0", if mode == "core-22" { "140.0 / 64.0" } else { "2.0" }),
+        _ => TEXT_COVERAGE_WGSL.into(),
+    }
+}
+
+
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// The backend Oxreact renders through on this platform. Cargo.toml

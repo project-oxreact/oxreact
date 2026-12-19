@@ -86,6 +86,10 @@ impl GrayOutlines {
         instance: &FontInstance,
         offset: Vector,
     ) -> Option<Image> {
+        #[cfg(target_os = "macos")]
+        if let Some(mask) = crate::mac_probe::render(key, instance, offset) {
+            return Some(mask);
+        }
         let font = FontRef::from_index(instance.font.data.as_ref(), instance.font.index).ok()?;
         let outlines = font.outline_glyphs();
         let glyph = outlines.get(GlyphId::new(key.glyph_id))?;
@@ -97,7 +101,7 @@ impl GrayOutlines {
         // grid, so a synthesized outline snaps to it afterwards.
         self.path.flatten = glyf || synthesis.bold;
         self.path.snap_coverage = glyf && !synthesized;
-        if synthesis.italic {
+        if synthesis.italic || std::env::var("OXREACT_MAC_TEXT").as_deref() == Ok("unhinted") {
             // Chromium draws slanted glyphs unhinted.
             let coords: Vec<_> = instance
                 .coords
@@ -112,7 +116,7 @@ impl GrayOutlines {
                     &mut self.path,
                 )
                 .ok()?;
-            skew(&mut self.path.commands);
+            if synthesis.italic { skew(&mut self.path.commands); }
         } else {
             let hint = Self::hint(&mut self.hint, key, instance, &outlines)?;
             glyph

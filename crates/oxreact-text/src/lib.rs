@@ -7,6 +7,8 @@ mod editing;
 mod measure;
 mod metrics;
 mod outline;
+#[cfg(target_os = "macos")]
+mod mac_probe;
 mod raster;
 mod web_fonts;
 pub use css::{
