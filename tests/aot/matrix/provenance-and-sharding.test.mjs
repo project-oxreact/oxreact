@@ -22,6 +22,7 @@ import {
   mergeMatrixReports,
 } from "../../../scripts/aot/matrix-report.mjs";
 import { REPO_ROOT } from "../../../scripts/aot/matrix-runtime.mjs";
+import { collectResult } from "../../wpt/lanes.mjs";
 import { loadCases as loadWptUiCases, loadExpected as loadWptUiExpected } from "../../wpt/ui/run.mjs";
 
 const COMPACT_RT = {
@@ -554,7 +555,7 @@ test("evaluateMatrixGates blocks zero-case false success, partial filters, prove
 test("compact requires eight iframe subtests and both popover invoker pages without adding exceptions", () => {
   const before = loadWptUiExpected();
   assert.deepEqual(uiExpectations("v8"), before);
-  const compact = uiExpectations("compact");
+  const compact = uiExpectations("compact", "linux");
   assert.deepEqual(uiExpectations("v8"), before);
   assert.deepEqual(compact.chromium, before.chromium);
   assert.deepEqual(compact.node, before.node);
@@ -571,4 +572,21 @@ test("compact requires eight iframe subtests and both popover invoker pages with
   assert.equal(removed.filter(key => key.includes("promise-job-incumbent.html::")).length, 7);
   assert.equal(removed.filter(key => key.includes("registries/per-document.html::Discarding")).length, 1);
   for (const [key, reason] of Object.entries(compact.native)) assert.equal(before.native[key], reason);
+});
+
+test("Windows compact requires the contextmenu popover to remain open after button release", () => {
+  const file = "html/semantics/popovers/popover-light-dismiss-contextmenu.html";
+  const name = "Popovers should not be light dismissed during contextmenu event.";
+  const expected = uiExpectations("compact", "linux");
+  assert.deepEqual(uiExpectations("compact", "darwin"), expected);
+  assert.ok(expected.native[`${file}::${name}`]);
+  delete expected.native[`${file}::${name}`];
+  const windows = uiExpectations("compact", "win32");
+  assert.deepEqual(windows, expected);
+  assert.deepEqual(uiExpectations("v8", "win32"), loadWptUiExpected());
+
+  const result = status => collectResult(file, { tests: [{ name, status }] }, windows.native);
+  assert.equal(result(0).pass, true);
+  assert.equal(result(0).stale, false);
+  assert.equal(result(1).pass, false);
 });
