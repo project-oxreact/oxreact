@@ -685,3 +685,27 @@ test("headless RSS diagnostics cannot be mixed with release adapter sampling", {
     assert.deepEqual(fs.readdirSync(dir), []);
   }
 });
+
+test("failed priming stays visible and warmup launches never enter statistics", async (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-bench-warmup-"));
+  t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
+  for (const run of [runInterleavedStartup, runInterleavedFirstInteraction]) {
+    let calls = 0;
+    const result = await run({
+      artifacts: { baseline: {} }, cacheState: "warm", pairs: 2, workDir,
+      runner: async () => ({
+        valid: ++calls > 1, invalidReasons: ["priming failed"], launchAssertionPassed: true,
+        firstPresentedFrameMs: 10 * calls, phases: { setup: calls },
+        mountReadyMs: 10, firstWorkingInteractionMs: 10 + calls,
+      }),
+    });
+    assert.equal(result.raw.executionLog.length, 2);
+    assert.match(result.missingEvidence.join(" "), /warmup failed.*priming failed/);
+    if (run === runInterleavedStartup) {
+      assert.equal(result.baseline.phaseMediansMs.setup, 2.5);
+      assert.deepEqual(result.baseline.startupExtremes.map((s) => s.firstPresentedFrameMs), [20, 30]);
+    } else {
+      assert.equal(result.baseline.afterMountMs.median, 2.5);
+    }
+  }
+});

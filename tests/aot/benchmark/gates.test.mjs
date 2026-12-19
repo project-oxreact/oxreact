@@ -19,7 +19,7 @@ function measuredUploads() {
     { gpuUploadCount: 1, gpuUploadBytes: 96 },
     { gpuUploadCount: 0, gpuUploadBytes: 0 },
   ]);
-  return poolUploads(Array.from({ length: 3 }, () => ({ valid: true, gpuUploads })));
+  return poolUploads(Array.from({ length: 10 }, () => ({ valid: true, gpuUploads })));
 }
 
 function makePassingPairedReport() {
@@ -78,7 +78,7 @@ function makePassingPairedReport() {
         status: "measured",
         baseline: { valid: true, firstPresentedFrameMs: { n: 10, median: 120, cv: 0.04 } },
         candidate: { valid: true, firstPresentedFrameMs: { n: 10, median: 118, cv: 0.04 } },
-        paired: { firstPresentedFrameMs: { medianDeltaPct: -1.67, ci95MedianDeltaPct: [-3.5, 0.5] } },
+        paired: { firstPresentedFrameMs: { pairs: 10, droppedPairs: 0, medianDeltaPct: -1.67, ci95MedianDeltaPct: [-3.5, 0.5] } },
         noise: { baseline: { status: "quiet" }, candidate: { status: "quiet" } },
         missingEvidence: [],
       },
@@ -86,7 +86,7 @@ function makePassingPairedReport() {
         status: "measured",
         baseline: { valid: true, firstPresentedFrameMs: { n: 10, median: 88, cv: 0.03 } },
         candidate: { valid: true, firstPresentedFrameMs: { n: 10, median: 90, cv: 0.03 } },
-        paired: { firstPresentedFrameMs: { medianDeltaPct: 2.27, ci95MedianDeltaPct: [0.5, 4.1] } },
+        paired: { firstPresentedFrameMs: { pairs: 10, droppedPairs: 0, medianDeltaPct: 2.27, ci95MedianDeltaPct: [0.5, 4.1] } },
         noise: { baseline: { status: "quiet" }, candidate: { status: "quiet" } },
         missingEvidence: [],
       },
@@ -94,7 +94,7 @@ function makePassingPairedReport() {
         status: "measured",
         baseline: { valid: true, peakProcessTreeRssBytes: { n: 10, median: 310 * MIB, cv: 0.01 } },
         candidate: { valid: true, peakProcessTreeRssBytes: { n: 10, median: 260 * MIB, cv: 0.01 } },
-        paired: { peakProcessTreeRssBytes: { medianDeltaPct: -16.13, ci95MedianDeltaPct: [-18.0, -14.2] } },
+        paired: { peakProcessTreeRssBytes: { pairs: 10, droppedPairs: 0, medianDeltaPct: -16.13, ci95MedianDeltaPct: [-18.0, -14.2] } },
         noise: { baseline: { status: "quiet" }, candidate: { status: "quiet" } },
         missingEvidence: [],
       },
@@ -108,9 +108,9 @@ function makePassingPairedReport() {
       },
       pan: {
         status: "measured",
-        baseline: { valid: true, runCount: 3, gpuUploads: measuredUploads(), minDeadlineRatio: 0.99, medianDeadlineRatio: 1.0, frameBudgetMissesTotal: 3 },
-        candidate: { valid: true, runCount: 3, gpuUploads: measuredUploads(), minDeadlineRatio: 0.9867, medianDeadlineRatio: 0.9967, frameBudgetMissesTotal: 5 },
-        paired: { deadlineRatio: { medianDiffPp: -0.33, ci95MedianDiff: [-0.007, 0.001] } },
+        baseline: { valid: true, runCount: 10, gpuUploads: measuredUploads(), minDeadlineRatio: 0.99, medianDeadlineRatio: 1.0, frameBudgetMissesTotal: 3 },
+        candidate: { valid: true, runCount: 10, gpuUploads: measuredUploads(), minDeadlineRatio: 0.9867, medianDeadlineRatio: 0.9967, frameBudgetMissesTotal: 5 },
+        paired: { deadlineRatio: { pairs: 10, droppedPairs: 0, medianDiffPp: -0.33, ci95MedianDiff: [-0.007, 0.001] } },
         noise: { baseline: { status: "quiet" }, candidate: { status: "quiet" } },
         missingEvidence: [],
       },
@@ -119,20 +119,20 @@ function makePassingPairedReport() {
         baseline: {
           valid: true,
           targets: {
-            excalidraw: { valid: true, runs: 3, gpuUploads: measuredUploads(), count: 300, p50Ms: 25.0, p95Ms: 31.6, maxMs: 34.0 },
-            textarea: { valid: true, runs: 3, gpuUploads: measuredUploads(), count: 300, p50Ms: 15.0, p95Ms: 15.6, maxMs: 17.0 },
+            excalidraw: { valid: true, runs: 10, gpuUploads: measuredUploads(), count: 1000, p50Ms: 25.0, p95Ms: 31.6, perRunP95Ms: Array(10).fill(31.6), maxMs: 34.0 },
+            textarea: { valid: true, runs: 10, gpuUploads: measuredUploads(), count: 1000, p50Ms: 15.0, p95Ms: 15.6, maxMs: 17.0 },
           },
         },
         candidate: {
           valid: true,
           targets: {
-            excalidraw: { valid: true, runs: 3, gpuUploads: measuredUploads(), count: 300, p50Ms: 25.2, p95Ms: 32.1, maxMs: 35.0 },
-            textarea: { valid: true, runs: 3, gpuUploads: measuredUploads(), count: 300, p50Ms: 15.1, p95Ms: 15.8, maxMs: 17.5 },
+            excalidraw: { valid: true, runs: 10, gpuUploads: measuredUploads(), count: 1000, p50Ms: 25.2, p95Ms: 32.1, perRunP95Ms: Array(10).fill(32.1), maxMs: 35.0 },
+            textarea: { valid: true, runs: 10, gpuUploads: measuredUploads(), count: 1000, p50Ms: 15.1, p95Ms: 15.8, maxMs: 17.5 },
           },
         },
         paired: {
           targets: {
-            excalidraw: { p95Ms: { medianDeltaPct: 1.58, ci95MedianDeltaPct: [-0.5, 3.8] } },
+            excalidraw: { p95Ms: { pairs: 10, droppedPairs: 0, medianDeltaPct: 1.58, ci95MedianDeltaPct: [-0.5, 3.8] } },
           },
         },
         noise: { excalidraw: { baseline: { status: "quiet" }, candidate: { status: "quiet" } } },
@@ -158,7 +158,7 @@ test("GPU upload evidence survives JSON and is revalidated for both roles and ta
   const report = JSON.parse(JSON.stringify(makePassingPairedReport()));
   const gates = evaluateGates(report);
   const markdown = formatSummaryMarkdown({ ...report, gates });
-  assert.match(markdown, /baseline pan GPU uploads across 3 runs and 6 frames .*3 writes, 288 B/);
+  assert.match(markdown, /baseline pan GPU uploads across 10 runs and 20 frames .*10 writes, 960 B/);
   assert.match(markdown, /candidate typing textarea GPU uploads/);
   assert.match(markdown, /Vello-internal/);
   for (const mutate of [
@@ -216,7 +216,7 @@ test("evaluateGates fails on absolute budget regressions (startup, typing, pan, 
 test("evaluateGates enforces relative regression gates (+5% startup/typing, -1pp pan, <=0% RSS)", () => {
   const slowRel = makePassingPairedReport();
   slowRel.workloads.startupWarm.paired.firstPresentedFrameMs = {
-    medianDeltaPct: 6.4,
+    pairs: 10, droppedPairs: 0, medianDeltaPct: 6.4,
     ci95MedianDeltaPct: [5.2, 7.8],
   };
   const g1 = evaluateGates(slowRel);
@@ -225,7 +225,7 @@ test("evaluateGates enforces relative regression gates (+5% startup/typing, -1pp
 
   const memGrow = makePassingPairedReport();
   memGrow.workloads.memoryWarm.paired.peakProcessTreeRssBytes = {
-    medianDeltaPct: 1.5,
+    pairs: 10, droppedPairs: 0, medianDeltaPct: 1.5,
     ci95MedianDeltaPct: [0.4, 2.5],
   };
   const g2 = evaluateGates(memGrow);
@@ -234,7 +234,7 @@ test("evaluateGates enforces relative regression gates (+5% startup/typing, -1pp
 
   const panDrop = makePassingPairedReport();
   panDrop.workloads.pan.paired.deadlineRatio = {
-    medianDiffPp: -1.4,
+    pairs: 10, droppedPairs: 0, medianDiffPp: -1.4,
     ci95MedianDiff: [-0.02, -0.011],
   };
   const g3 = evaluateGates(panDrop);
@@ -245,7 +245,7 @@ test("evaluateGates enforces relative regression gates (+5% startup/typing, -1pp
 test("evaluateGates marks noisy or CI-straddling comparisons inconclusive and blocks promotion", () => {
   const straddle = makePassingPairedReport();
   straddle.workloads.startupCold.paired.firstPresentedFrameMs = {
-    medianDeltaPct: 3.1,
+    pairs: 10, droppedPairs: 0, medianDeltaPct: 3.1,
     ci95MedianDeltaPct: [-0.8, 7.2],
   };
   const g1 = evaluateGates(straddle);
@@ -434,4 +434,40 @@ test("headless-rss memory diagnostics and release binding failures never pass re
   assert.equal(gBind.promotionVerdict, "fail");
   assert.equal(gBind.promotionAllowed, false);
   assert.equal(gBind.releaseBinding.status, "invalid");
+});
+
+test("small or incomplete pairs, missing intervals, and baseline noise block promotion", () => {
+  const old = makePassingPairedReport();
+  old.workloads.pan.paired.deadlineRatio.pairs = 3;
+  old.workloads.typing.paired.targets.excalidraw.p95Ms.pairs = 3;
+  const gates = evaluateGates(old);
+  assert.equal(gates.relative.panOnTime.ci95DiffPp, null);
+  assert.equal(gates.relative.typingP95.ci95Pct, null);
+  assert.equal(gates.relative.panOnTime.status, "inconclusive");
+  assert.equal(gates.relative.typingP95.status, "inconclusive");
+  assert.equal(gates.promotionAllowed, false);
+
+  for (const mutate of [
+    (w) => { w.startupCold.noise.baseline.status = "noisy"; },
+    (w) => { w.startupWarm.paired.firstPresentedFrameMs.droppedPairs = 1; },
+    (w) => { w.memoryWarm.paired.peakProcessTreeRssBytes.ci95MedianDeltaPct = null; },
+    (w) => { w.pan.paired.deadlineRatio.ci95MedianDiff = [0.01, -0.001]; },
+    (w) => { delete w.pan.noise.candidate; },
+    (w) => { w.typing.baseline.targets.excalidraw.perRunP95Ms[0] = 90; },
+    (w) => { w.typing.candidate.targets.excalidraw.perRunP95Ms.pop(); },
+    (w) => { w.typing.candidate.targets.excalidraw.p95Ms = 33.2; },
+  ]) {
+    const changed = makePassingPairedReport();
+    mutate(changed.workloads);
+    assert.equal(evaluateGates(changed).promotionAllowed, false, String(mutate));
+  }
+});
+
+test("a fast warm launch cannot mask an absolute cold startup failure", () => {
+  const report = makePassingPairedReport();
+  report.workloads.startupCold.candidate.firstPresentedFrameMs.median = 1500;
+  const result = evaluateGates(report);
+  assert.equal(result.absolute.startup.source, "startupCold");
+  assert.equal(result.absolute.startup.status, "fail");
+  assert.equal(result.promotionAllowed, false);
 });
