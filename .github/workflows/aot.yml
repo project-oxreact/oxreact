@@ -270,6 +270,7 @@ jobs:
           node scripts/with-timeout.mjs 1200 node tests/react-dom/prepare.mjs --react all
 
       - name: Compare compact source and bytecode with Chromium and V8
+        id: browser_traces
         if: ${{ !cancelled() && steps.compatibility_tools.outcome == 'success' }}
         shell: bash
         env:
@@ -300,6 +301,20 @@ jobs:
             fi
           done
           exit "$failed"
+
+      - name: Diagnose font differences after a failed browser comparison
+        if: ${{ !cancelled() && steps.browser_traces.outcome == 'failure' }}
+        shell: bash
+        env:
+          OXREACT_CONTROL_STDIO: "1"
+        run: |
+          dir=$(mktemp -d target/font-diagnostic-XXXXXX)
+          dest="target/aot-release/${{ matrix.id }}/fonts"
+          mkdir -p "$dest"
+          result=0
+          node scripts/with-timeout.mjs 180 node tests/aot/platform/font-probe.mjs "$dir" || result=$?
+          find "$dir" -type f \( -name '*.png' -o -name font-probe.json \) -exec cp {} "$dest" \;
+          exit "$result"
 
       - name: Run the complete compact compatibility matrix
         if: ${{ !cancelled() && steps.compatibility_tools.outcome == 'success' }}

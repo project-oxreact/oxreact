@@ -131,3 +131,9 @@ test("build provenance records a workflow run across all platform jobs", () => {
     assert.throws(() => workflowRun({ ...env, [field]: "" }), /workflow run identity/);
   }
 });
+
+test("failed browser comparisons retain the font diagnostics", () => {
+  assert.match(workflow, /steps.browser_traces.outcome == 'failure'/);
+  assert.match(workflow, /tests\/aot\/platform\/font-probe.mjs/);
+  assert.match(workflow, /-name font-probe.json/);
+});
