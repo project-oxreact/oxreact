@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: MIT
+name: Check macOS fonts and viewport
+on:
+  push:
+    branches: [ci/compact-aot-darwin]
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: "3"
+  OXREACT_CONTROL_STDIO: "1"
+jobs:
+  probe:
+    timeout-minutes: 60
+    runs-on: blacksmith-6vcpu-macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: npm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
+        with:
+          toolchain: "1.98.1"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: aot-text-macos
+
+      # A Rust cache can contain partial .app directories after stripping
+      # executables. Never reuse a previous run's fixtures or evidence.
+      - name: Refetch the V8 static library after a cache restore
+        shell: bash
+        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
+
+      - name: Install and build npm workspaces
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then NPM=npm.cmd; else NPM=npm; fi
+          node scripts/with-timeout.mjs 300 "$NPM" ci
+          node scripts/with-timeout.mjs 300 "$NPM" run build --workspaces --if-present
+
+      - name: Build V8 reference runtime (dist, paired)
+        shell: bash
+        run: node scripts/with-timeout.mjs 2700 cargo build --locked --profile dist -p oxreact-host --bin oxreact-runtime
+
+      - name: Build experimental compact runtime (dist, paired)
+        shell: bash
+        run: node scripts/with-timeout.mjs 2700 cargo build --locked --profile dist -p oxreact-compact --bin oxreact-compact
+
+      - name: Build CLI for fixture packing and signing rehearsal
+        id: build_cli
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            node scripts/with-timeout.mjs 2100 bash scripts/build-linux-tools.sh
+          else
+            node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-cli --bin oxreact
+          fi
+
+      - name: Verify text masks, variations and Canvas coverage
+        shell: bash
+        env:
+          OXREACT_GPU_TESTS: '1'
+        run: |
+          node scripts/with-timeout.mjs 1100 cargo test --locked -j3 -p oxreact-text --lib raster::macos
+          node scripts/with-timeout.mjs 1200 cargo test --locked -j3 -p oxreact-gpu --lib canvas_text_uses_the_foreground_to_correct_glyph_coverage
+
+      - name: Verify live input, capture and glyphs
+        if: always() && steps.build_cli.outcome == 'success'
+        shell: bash
+        env:
+          OXREACT_COMPACT_WORKERS: '1'
+        run: |
+          node scripts/with-timeout.mjs 600 node node_modules/playwright-core/cli.js install chromium
+          export OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs --path)
+          export OXREACT_BIN="$PWD/target/dist/oxreact"
+          export OXREACT_RUNTIME_BIN="$PWD/target/dist/oxreact-runtime"
+          export OXREACT_COMPACT_BIN="$PWD/target/dist/oxreact-compact"
+          result=0
+          node scripts/with-timeout.mjs 240 node tests/aot/platform/font-probe.mjs target/mac-check/fonts || result=$?
+          for mode in source bytecode; do
+            variant=B
+            if [ "$mode" = bytecode ]; then variant=C; fi
+            node scripts/with-timeout.mjs 600 node scripts/aot/traces.mjs run --fixtures all --engines chromium,v8,compact --variant "$variant" --compact-mode "$mode" --oxreact-bin "$OXREACT_BIN" --runtime-bin "$OXREACT_RUNTIME_BIN" --compact-bin "$OXREACT_COMPACT_BIN" --out "target/mac-check/$mode" || result=$?
+          done
+          exit "$result"
+      - name: Retain measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mac-check
+          path: |
+            target/mac-check/**/font-probe.json
+            target/mac-check/**/report.json
+            target/mac-check/**/*.png

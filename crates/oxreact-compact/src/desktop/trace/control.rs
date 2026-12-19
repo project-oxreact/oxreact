@@ -96,6 +96,11 @@ pub(super) fn run(
     )?;
     let services = Rc::new(RefCell::new(Services::default()));
     let mut trace = Trace::open_with(pack, size, adapter, true, |b| {
+        // Match the V8 headless host's opt-in classic gutter for comparisons.
+        #[cfg(target_os = "macos")]
+        if std::env::var("OXREACT_TEST_CLASSIC_SCROLLBARS").as_deref() == Ok("1") {
+            b.set_initial_scrollbar_theme(oxreact_types::engine::ScrollbarTheme::MacLegacy);
+        }
         Services::install(services.clone(), b)
     })
     .inspect_err(|error| server.fail(error))?;

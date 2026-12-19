@@ -97,6 +97,7 @@ export class ChromiumDriver extends AppDriver {
     width = 800,
     height = 600,
     dpr = 1,
+    classicScrollbars = false,
     timeoutMs = 30_000,
     executablePath = findChromiumPath(),
   }) {
@@ -109,7 +110,7 @@ export class ChromiumDriver extends AppDriver {
     try {
       browser = await chromium.launch({
         executablePath,
-        ...chromiumRenderOptions(),
+        ...chromiumRenderOptions({ classicScrollbars }),
         timeout: timeoutMs,
       });
       context = await browser.newContext({

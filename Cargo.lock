@@ -4520,6 +4520,8 @@ name = "oxreact-text"
 version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
+ "core-foundation 0.9.4",
+ "core-graphics",
  "oxreact-assets",
  "oxreact-types",
  "parley",

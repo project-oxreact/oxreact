@@ -5,7 +5,7 @@ import path from "node:path";
 // The Playwright click may resolve after the first paint. Subscribe before
 // dispatch and capture DOM in the first rAF requested by the input listener.
 // CDP frame timestamps and performance.timeOrigin are both epoch-based.
-export async function observeChromiumInput(page, cdp, event, config, dispatch, timeoutMs) {
+export async function observeChromiumInput(page, cdp, event, config, dispatch, timeoutMs, platform = process.platform) {
   const frames = [];
   let wake;
   let timer;
@@ -22,9 +22,19 @@ export async function observeChromiumInput(page, cdp, event, config, dispatch, t
     return frames.shift();
   };
   let observation;
+  let subscribed = false;
   async function capture() {
     if (config.screenshot) {
+      if (platform === "darwin") {
+        // On macOS the screencast surface can be shorter than the emulated
+        // viewport by the toolbar height. Set the actual content size in
+        // DIP before subscribing, while the input is still undispatched.
+        const { width, height } = page.viewportSize();
+        const { windowId } = await cdp.send("Browser.getWindowForTarget");
+        await cdp.send("Browser.setContentsSize", { windowId, width, height });
+      }
       cdp.on("Page.screencastFrame", receive);
+      subscribed = true;
       await cdp.send("Page.startScreencast", { format: "png", everyNthFrame: 1 });
       await waitFrame(); // Initial image, before the input.
     }
@@ -61,7 +71,7 @@ export async function observeChromiumInput(page, cdp, event, config, dispatch, t
     return await Promise.race([capture(), timeout]);
   } finally {
     clearTimeout(timer);
-    if (config.screenshot) {
+    if (subscribed) {
       cdp.off("Page.screencastFrame", receive);
       await cdp.send("Page.stopScreencast");
     }
