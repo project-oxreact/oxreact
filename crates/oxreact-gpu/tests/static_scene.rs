@@ -3024,3 +3024,44 @@ fn offscreen_effect_reuse_requires_identical_paint_viewport_and_resource_prefix(
         gpu.render_rgba(&changed).unwrap()
     );
 }
+
+#[test]
+fn canvas_compound_stroke_covers_a_fractional_edge_once() {
+    let Some(mut gpu) = gpu() else { return };
+    let id = NodeId::new(2, 0).unwrap();
+    let (send, messages) = oxreact_types::render::resource_channel();
+    send.send(ResourceUpdate::ResizeCanvas { id, size: [8, 10] })
+        .unwrap();
+    let mut width = [2.0f64, 10.0, 0.0]
+        .into_iter()
+        .flat_map(f64::to_le_bytes)
+        .collect::<Vec<_>>();
+    width.extend([0; 12]); // Butt caps, miter joins, no dashes.
+    let mut records = vec![(22, width)];
+    for (y, repeats) in [(2.5, 1), (7.5, 2)] {
+        records.push((3, vec![]));
+        for _ in 0..repeats {
+            for (op, x) in [(4, 1.0), (5, 7.0)] {
+                records.push((op, [x, y].into_iter().flat_map(f64::to_le_bytes).collect()));
+            }
+        }
+        records.push((12, vec![0; 8]));
+    }
+    let drawn = send
+        .send(ResourceUpdate::SubmitCanvas {
+            id,
+            stream: canvas_stream(&records),
+        })
+        .unwrap();
+    gpu.drain_resources(&messages).unwrap();
+    let pixels = gpu.read_canvas(id, drawn, Some(([3, 0], [1, 10]))).unwrap();
+    // Both stroke() calls span three rows. The second contains the same
+    // subpath twice, but its shared edges still cover only half the pixel.
+    assert_eq!(pixels.rgba.len(), 40);
+    for row in pixels.rgba.chunks_exact(20) {
+        assert_eq!([row[3], row[11], row[19]], [0, 255, 0]);
+        for alpha in [row[7], row[15]] {
+            assert!((127..=128).contains(&alpha), "edge alpha {alpha}");
+        }
+    }
+}
