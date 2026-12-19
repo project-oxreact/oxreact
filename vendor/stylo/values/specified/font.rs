@@ -2323,8 +2323,13 @@ pub enum FontKerning {
 #[repr(u8)]
 pub enum FontSmoothing {
     Auto,
-    #[cfg_attr(feature = "gecko", parse(aliases = "antialiased"))]
+    #[cfg(feature = "gecko")]
+    #[parse(aliases = "antialiased")]
     Grayscale,
+    #[cfg(feature = "servo")]
+    Antialiased,
+    #[cfg(feature = "servo")]
+    None,
     SubpixelAntialiased,
 }
 

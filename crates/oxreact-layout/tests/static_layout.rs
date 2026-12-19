@@ -230,6 +230,72 @@ fn captures_sticky_scroll_geometry_and_propagates_body_background() {
 }
 
 #[test]
+fn webkit_font_smoothing_cascades_and_separates_macos_mask_keys() {
+    use oxreact_text::FontSmoothing;
+
+    let mut fixture = Fixture::new(
+        "
+        body { --mode: antialiased; -webkit-font-smoothing: var(--mode); font: 16px monospace }
+        #reset { -webkit-font-smoothing: auto }
+        #subpixel { -webkit-font-smoothing: subpixel-antialiased }
+        #invalid { -webkit-font-smoothing: grayscale }
+    ",
+    );
+    let mut nodes = Vec::new();
+    for (id, inline, expected) in [
+        ("inherited", "", FontSmoothing::Antialiased),
+        ("reset", "", FontSmoothing::Auto),
+        ("subpixel", "", FontSmoothing::SubpixelAntialiased),
+        ("invalid", "", FontSmoothing::Antialiased),
+        (
+            "inline",
+            "-webkit-font-smoothing: none",
+            FontSmoothing::None,
+        ),
+    ] {
+        let node = fixture.element(BODY, "div", &[("id", id), ("style", inline)]);
+        fixture.text(node, "A");
+        nodes.push((node, fixture.next, expected));
+    }
+    let pack = fixture.pack();
+    let media = screen(VIEWPORT.width, VIEWPORT.height, 1.0);
+    let (mut doc, _, mut cascade) = Cascade::from_pack(
+        &pack,
+        Url::parse("https://app.test/index.html").unwrap(),
+        media.clone(),
+    )
+    .unwrap();
+    cascade.update(&mut doc, media).unwrap();
+    let mut engine = LayoutEngine::default();
+    let tree = engine.layout(&doc, &cascade, VIEWPORT);
+    let mut ids = Vec::new();
+    for (node, text, expected) in nodes {
+        let css = doc.computed_style(NodeId::from_raw(node)).unwrap();
+        assert_eq!(css.get_font()._webkit_font_smoothing, expected);
+        let run = tree
+            .nodes
+            .values()
+            .find_map(|fragment| {
+                let FragmentContent::Text(runs) = &fragment.content else {
+                    return None;
+                };
+                (fragment.owner.raw() == text).then(|| &runs[0])
+            })
+            .unwrap();
+        ids.push(run.font);
+    }
+    assert_eq!(ids[0], ids[3]);
+    assert_eq!(ids[1], ids[2]);
+    if cfg!(target_os = "macos") {
+        assert_ne!(ids[0], ids[1]);
+        assert_ne!(ids[0], ids[4]);
+        assert_ne!(ids[1], ids[4]);
+    } else {
+        assert!(ids.iter().all(|&id| id == ids[0]));
+    }
+}
+
+#[test]
 fn keeps_intrinsic_sizes_and_font_instances_in_packed_fragments() {
     let mut fixture = Fixture::new("
         body { margin: 0; font: 16px/24px monospace }

@@ -14,7 +14,7 @@ use oxreact_paint::{
 use oxreact_types::{
     Point, Rect, Size,
     fragment::{BackgroundImage, FragmentId},
-    render::ResourceKey,
+    render::{BitmapFormat, ResourceKey},
 };
 
 use super::{
@@ -511,7 +511,11 @@ impl Prepared {
                             w / scale,
                             h / scale,
                         );
-                        draw.flags[2] = if resource.coverage { 5 } else { 4 };
+                        draw.flags[2] = match resource.format {
+                            BitmapFormat::Rgba8SrgbPremultiplied => 4,
+                            BitmapFormat::R8Coverage => 5,
+                            BitmapFormat::R8Alpha => 8,
+                        };
                         draw.flags[3] = 1;
                         draw.bounds = rect(dst);
                         draw.shape = draw.bounds;

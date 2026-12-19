@@ -458,6 +458,7 @@ mod tests {
             size: 16.0,
             coords: Vec::new(),
             synthesis: Synthesis::default(),
+            smoothing: crate::FontSmoothing::Auto,
         };
         let mut outlines = GrayOutlines::default();
         let base = GlyphKey {
@@ -543,6 +544,7 @@ mod tests {
                 size,
                 coords: Vec::new(),
                 synthesis,
+                smoothing: crate::FontSmoothing::Auto,
             };
             let key = GlyphKey {
                 font: FontInstanceId(size as u64),

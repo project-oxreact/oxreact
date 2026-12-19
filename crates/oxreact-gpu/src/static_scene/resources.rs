@@ -42,7 +42,7 @@ struct Page {
 pub(super) struct Resource {
     pub levels: Vec<Placement>,
     pub bearing: [i32; 2],
-    pub coverage: bool,
+    pub format: BitmapFormat,
     born: ResourceSeq,
     freed: Option<ResourceSeq>,
 }
@@ -172,7 +172,7 @@ impl Resources {
                 .entries
                 .values()
                 .map(|resource| {
-                    let bytes = if resource.coverage { 1 } else { 4 };
+                    let bytes = u64::from(bytes_per_pixel(resource.format));
                     resource
                         .levels
                         .iter()
@@ -449,9 +449,11 @@ impl Resources {
             return Err(format!("duplicate immutable render resource {key:?}").into());
         }
         let glyph = matches!(key, ResourceKey::Glyph(_));
-        let coverage = bitmap.format == BitmapFormat::R8Coverage;
+        let format = bitmap.format;
         let gradient = matches!(key, ResourceKey::Gradient(_));
-        if (!glyph && coverage) || (gradient && bitmap.size[1] != 1) {
+        if (!glyph && format != BitmapFormat::Rgba8SrgbPremultiplied)
+            || (gradient && bitmap.size[1] != 1)
+        {
             return Err(format!("invalid bitmap format or size for {key:?}").into());
         }
         validate_bitmap(device, &bitmap, glyph)?;
@@ -481,7 +483,7 @@ impl Resources {
             Resource {
                 levels,
                 bearing,
-                coverage,
+                format,
                 born: seq,
                 freed: None,
             },
@@ -644,7 +646,7 @@ impl Resources {
         page: Option<u32>,
     ) -> Result<Placement, Error> {
         let format = match bitmap.format {
-            BitmapFormat::R8Coverage => wgpu::TextureFormat::R8Unorm,
+            BitmapFormat::R8Coverage | BitmapFormat::R8Alpha => wgpu::TextureFormat::R8Unorm,
             BitmapFormat::Rgba8SrgbPremultiplied => crate::SCENE_FORMAT,
         };
         let [width, height] = bitmap.size;
@@ -989,7 +991,7 @@ impl oxreact_canvas::Inputs for CanvasInputs<'_> {
 
 fn bytes_per_pixel(format: BitmapFormat) -> u32 {
     match format {
-        BitmapFormat::R8Coverage => 1,
+        BitmapFormat::R8Coverage | BitmapFormat::R8Alpha => 1,
         BitmapFormat::Rgba8SrgbPremultiplied => 4,
     }
 }

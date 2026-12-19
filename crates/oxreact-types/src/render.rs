@@ -357,7 +357,10 @@ pub enum ResourceKey {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BitmapFormat {
+    /// Linear glyph coverage, preblended for the foreground by the GPU.
     R8Coverage,
+    /// Final glyph alpha. The renderer must not apply a second transfer curve.
+    R8Alpha,
     Rgba8SrgbPremultiplied,
 }
 

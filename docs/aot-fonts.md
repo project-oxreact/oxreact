@@ -186,6 +186,34 @@ the font's normalization. Color glyphs retain their existing path.
 Synthetic styling and unsupported sizes or axes also use the existing
 outline fallback.
 
+### Explicit WebKit font smoothing on macOS
+
+The shadcn settings page requests `-webkit-font-smoothing: antialiased`
+on its body. [Chromium's macOS font settings](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/fonts/mac/font_platform_data_mac.mm)
+disable smoothing in this mode and retain antialiasing. [Skia's Core Text
+typeface](https://github.com/google/skia/blob/main/src/ports/SkTypeface_mac_ct.cpp)
+distinguishes the ordinary grayscale mask from the smoothed outline.
+
+[Diagnostic run 50529577030](https://github.com/project-oxreact/oxreact/actions/runs/50529577030)
+compared three raster settings on the unchanged app. Each number counts
+pixels exceeding 8 in any channel of the full 800 × 600 screenshot.
+Each screenshot allows 2,400 differing pixels. All three runs matched
+all nine DOM checkpoints.
+
+| Raster path | Initial | Dialog | Submitted |
+| --- | ---: | ---: | ---: |
+| Default smoothed text | 8,680 | 8,644 | 10,352 |
+| Grayscale with gamma preblend | 5,526 | 6,327 | 6,923 |
+| Direct grayscale alpha | 340 | 384 | 447 |
+
+The diagnostic forced a mode for the entire process. The renderer uses
+the inherited CSS value per run. On macOS, `antialiased` selects the
+direct grayscale alpha path and `none` selects binary alpha.
+`auto` and `subpixel-antialiased` use the existing smoothed masks.
+The font instance key includes the effective mode so both kinds of mask
+can appear on the same page. Color glyphs retain their own format.
+Linux and Windows retain their platform defaults.
+
 ### Check the capture surface separately
 
 The same run produced a Chromium `interaction-first-present` screencast

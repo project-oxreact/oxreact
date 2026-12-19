@@ -405,6 +405,7 @@ fn shade(in: Vertex) -> vec4f {
         }
         case 6u: { color = sample_path(item, local); }
         case 7u: { color = arrow(item, local, pixel); }
+        case 8u: { color = premul(item.colors[0]) * sample_image(item, local, pixel).r; }
         default: { color = premul(item.colors[0]) * aa(rounded_distance(local, item.shape, item.radii), pixel); }
     }
     return color * clip;

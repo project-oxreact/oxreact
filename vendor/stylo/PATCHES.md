@@ -22,6 +22,14 @@ formulas at 1.21em, so under a 14px paragraph Chromium computes 16.94px
 where the snapped size is 16.9333px, and every em length below it, such as
 KaTeX's fractional `vertical-align`, differed from Chromium's.
 
+## Cascade WebKit font smoothing in Servo builds
+
+In `properties/longhands.toml` and `values/specified/font.rs`, expose
+`-webkit-font-smoothing` as an inherited paint property to Servo with
+the WebKit keywords `auto`, `none`, `antialiased` and
+`subpixel-antialiased`. Gecko retains its original property and keywords.
+The embedding renderer selects the platform glyph masks.
+
 ## Parse scrollbar-gutter in Servo builds
 
 In `properties/longhands.toml`, expose the existing ScrollbarGutter type to

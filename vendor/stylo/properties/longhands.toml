@@ -3851,6 +3851,16 @@ affects = "layout"
 type = "MathShift"
 initial = "computed::MathShift::Normal"
 
+[-webkit-font-smoothing]
+struct = "font"
+engine = "servo"
+spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/font-smooth)"
+animation_type = "discrete"
+affects = "paint"
+servo_restyle_damage = "repaint"
+type = "FontSmoothing"
+initial = "computed::FontSmoothing::Auto"
+
 [-moz-osx-font-smoothing]
 struct = "font"
 engine = "gecko"
