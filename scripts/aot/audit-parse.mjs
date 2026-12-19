@@ -1578,6 +1578,11 @@ export function parseLinkMap(mapPath) {
 // Normalized runtime load trace (cross-platform JSON)
 
 export const TRACE_SCHEMA = "oxreact-audit-trace/1";
+export const TRACE_RAW_FORMATS = Object.freeze({
+  linux: "strace",
+  macos: "dyld-log",
+  windows: "windows-capture",
+});
 export const TRACE_COLLECTORS = Object.freeze({
   linux: Object.freeze({
     name: "loads-linux",
@@ -1660,7 +1665,10 @@ export function parseRuntimeTrace(tracePath) {
   requireCollectorField(collector.name === expectedCollector.name, `name must be ${expectedCollector.name} for ${data.platform}`);
   requireCollectorField(collector.mechanism === expectedCollector.mechanism, `mechanism must be ${expectedCollector.mechanism} for ${data.platform}`);
   requireCollectorField(collector.helperAccounting === expectedCollector.helperAccounting, `helperAccounting must be ${expectedCollector.helperAccounting} for ${data.platform}`);
-  requireCollectorField(typeof collector.version === "string" && collector.version.trim().length > 0, "version must be a non-empty string");
+  requireCollectorField(
+    collector.version === "1" || collector.version === "2",
+    "version must be a supported collector version (1 or 2)",
+  );
   requireCollectorField(collector.hostPlatform === data.platform, `hostPlatform must match trace platform ${data.platform}`);
   requireCollectorField(TRACE_HOST_ARCHES.includes(collector.hostArch), `hostArch must be one of ${TRACE_HOST_ARCHES.join(", ")}`);
   requireCollectorField(typeof collector.capturedAt === "string" && !Number.isNaN(Date.parse(collector.capturedAt)), "capturedAt must be an ISO timestamp");
@@ -1671,6 +1679,52 @@ export function parseRuntimeTrace(tracePath) {
   );
   requireCollectorField(Number.isSafeInteger(collector.exitCode), "exitCode must be an integer");
   requireCollectorField(collector.timedOut === false, "timedOut must be false (a timed-out capture is not a complete trace)");
+  if (collector.version === "2") {
+    const raw = collector.rawCapture;
+    requireCollectorField(raw && typeof raw === "object" && !Array.isArray(raw), "version 2 requires a rawCapture binding");
+    requireCollectorField(
+      raw.format === TRACE_RAW_FORMATS[data.platform],
+      `rawCapture.format must be ${TRACE_RAW_FORMATS[data.platform]} for ${data.platform}`,
+    );
+    requireCollectorField(
+      typeof raw.file === "string" && raw.file.length > 0 && raw.file !== "." && raw.file !== ".." &&
+        !/[\\/\0]/.test(raw.file),
+      "rawCapture.file must be a plain file name in the trace directory",
+    );
+    requireCollectorField(
+      typeof raw.sha256 === "string" && /^[0-9a-f]{64}$/i.test(raw.sha256),
+      "rawCapture.sha256 must be a SHA-256 digest",
+    );
+    requireCollectorField(Number.isSafeInteger(raw.bytes) && raw.bytes > 0, "rawCapture.bytes must be a positive integer");
+    const accounting = collector.accounting;
+    requireCollectorField(
+      accounting && typeof accounting === "object" && !Array.isArray(accounting),
+      "version 2 requires an accounting summary",
+    );
+    for (const key of ["processes", "helpers", "modules"]) {
+      requireCollectorField(
+        Number.isSafeInteger(accounting[key]) && accounting[key] >= 0,
+        `accounting.${key} must be a non-negative integer`,
+      );
+    }
+    for (const [key, value] of Object.entries(accounting)) {
+      requireCollectorField(
+        value === null || ["string", "number", "boolean"].includes(typeof value),
+        `accounting.${key} must be a scalar`,
+      );
+    }
+    if (data.platform === "linux") {
+      requireCollectorField(Number.isSafeInteger(accounting.syscalls) && accounting.syscalls > 0, "linux accounting.syscalls must be positive");
+      requireCollectorField(Number.isSafeInteger(accounting.threads) && accounting.threads >= 0, "linux accounting.threads must be non-negative");
+      requireCollectorField(accounting.straceFollowForks === true, "linux accounting.straceFollowForks must be true");
+    } else if (data.platform === "macos") {
+      requireCollectorField(Number.isFinite(accounting.pollIntervalMs) && accounting.pollIntervalMs > 0, "macos accounting.pollIntervalMs must be positive");
+      requireCollectorField(Number.isSafeInteger(accounting.snapshots) && accounting.snapshots > 0, "macos accounting.snapshots must be positive");
+    } else if (data.platform === "windows") {
+      requireCollectorField(Number.isFinite(accounting.pollIntervalMs) && accounting.pollIntervalMs > 0, "windows accounting.pollIntervalMs must be positive");
+      requireCollectorField(accounting.moduleListsComplete === true, "windows accounting.moduleListsComplete must be true");
+    }
+  }
   if (!Number.isSafeInteger(data.rootPid) || data.rootPid <= 0) {
     throw new AuditInputError("runtime load trace lacks a valid rootPid", "incomplete-trace");
   }
@@ -1723,6 +1777,7 @@ export function parseRuntimeTrace(tracePath) {
       throw new AuditInputError(`runtime load trace process ${proc.pid} lacks a loaded array`, "incomplete-trace");
     }
     const loaded = [];
+    const loadedPaths = new Set();
     for (const [loadedIndex, entry] of proc.loaded.entries()) {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
         throw new AuditInputError(`runtime load trace process ${proc.pid} loaded entry #${loadedIndex} is malformed`);
@@ -1736,6 +1791,14 @@ export function parseRuntimeTrace(tracePath) {
           `runtime load trace process ${proc.pid} loaded entry ${entry.path} has unsupported kind ${String(kind)}`,
         );
       }
+      const resolvedPath = resolveTracePath(entry.path);
+      if (loadedPaths.has(resolvedPath)) {
+        throw new AuditInputError(
+          `runtime load trace process ${proc.pid} lists loaded path more than once: ${entry.path}`,
+          "unverifiable-trace",
+        );
+      }
+      loadedPaths.add(resolvedPath);
       let entryDigest = null;
       if (kind === "data") {
         if (entry.sha256 !== undefined && entry.sha256 !== null) {
@@ -1744,9 +1807,14 @@ export function parseRuntimeTrace(tracePath) {
       } else {
         entryDigest = requireDigest(entry.sha256, `loaded module ${entry.path}`);
       }
+      if (kind === "dyld-cache") {
+        if (typeof entry.uuid !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(entry.uuid)) {
+          throw new AuditInputError(`runtime load trace process ${proc.pid} dyld-cache entry ${entry.path} lacks a valid UUID`, "unverifiable-trace");
+        }
+      }
       loaded.push({
         path: entry.path,
-        resolvedPath: resolveTracePath(entry.path),
+        resolvedPath,
         kind,
         sha256: entryDigest,
         ...(kind === "dyld-cache" ? { uuid: entry.uuid } : {}),
@@ -1808,6 +1876,21 @@ export function parseRuntimeTrace(tracePath) {
       `runtime load trace process tree is not connected to rootPid (unreachable pid ${orphan.pid})`,
       "incomplete-trace",
     );
+  }
+  if (collector.version === "2") {
+    const counts = {
+      processes: processes.length,
+      helpers: processes.length - 1,
+      modules: processes.reduce((sum, proc) => sum + proc.loaded.length, 0),
+    };
+    for (const [key, expected] of Object.entries(counts)) {
+      if (collector.accounting[key] !== expected) {
+        throw new AuditInputError(
+          `runtime load trace collector accounting.${key}=${collector.accounting[key]} does not match trace ${key}=${expected}`,
+          "unverifiable-trace",
+        );
+      }
+    }
   }
   return {
     schema: data.schema,

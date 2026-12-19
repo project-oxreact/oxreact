@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { parseLinkMap } from "../../../scripts/aot/audit-parse.mjs";
 import { runAudit } from "../../../scripts/aot/audit.mjs";
-import { makeTempDir, writeText } from "./fixtures.mjs";
+import { makeTempDir, writeLldMap, writeMetadata, writeText } from "./fixtures.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const fixtureDir = path.join(repoRoot, "target/aot/linux/catalog");
@@ -194,5 +194,25 @@ test(
     assert.ok(trace.processes.length >= 3, `expected root and two helpers, saw ${trace.processes.length}`);
     assert.ok(trace.processes.slice(1).every((proc) => proc.ppid === trace.processes[0].pid));
     assert.ok(trace.processes.slice(1).some((proc) => proc.exe.endsWith("/true")));
+    const metadata = path.join(dir, "metadata.json");
+    writeMetadata(metadata, {
+      root: "oxreact-compact",
+      rootDeps: [{ name: "rquickjs" }],
+      packages: [{ name: "rquickjs", version: "0.15.0", deps: [] }],
+    });
+    const map = writeLldMap(path.join(dir, "link.map"));
+    const report = runAudit({
+      milestone: "M2",
+      packageName: "oxreact-compact",
+      binary: fs.realpathSync("/bin/sh"),
+      metadata,
+      map,
+      trace: tracePath,
+    });
+    assert.equal(report.verdict, "pass", JSON.stringify({ violations: report.violations, errors: report.errors }));
+    assert.equal(report.summary.helperProcesses, trace.processes.length - 1);
+    assert.equal(report.evidence.runtimeTrace.rawCapture.verified, true);
+    assert.equal(report.evidence.runtimeTrace.processAccounting.helperCount, trace.processes.length - 1);
+    assert.ok(report.evidence.runtimeTrace.modules.length >= trace.processes.length);
   },
 );

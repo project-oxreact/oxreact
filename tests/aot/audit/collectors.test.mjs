@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
 import { parseRuntimeTrace } from "../../../scripts/aot/audit-parse.mjs";
+import { verifyRawCapture } from "../../../scripts/aot/audit-raw.mjs";
 import { assertProcessTree, finalizeTrace } from "../../../scripts/aot/loads-common.mjs";
 import { parseLoads } from "../../../scripts/aot/loads-linux.mjs";
 import {
@@ -220,15 +222,65 @@ test("collectors refuse wrong hosts and common tree validation rejects incomplet
   assert.ok(fs.existsSync(scriptError));
 });
 
-test("Windows supervisor preserves separate arguments and observes a live process", {
+test("Windows supervisor preserves arguments and accounts for a helper process", {
   skip: process.platform !== "win32", timeout: 45_000,
 }, t => {
   const dir = temp(t);
   const observed = path.join(dir, "received arguments.json");
   const args = ["--pack", "fixture path with spaces", "", 'a"b', "ends in slash \\"];
-  const code = 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.argv.slice(2))); setTimeout(() => {}, 1500)';
-  const trace = collectWindows(path.join(dir, "trace.json"), process.execPath,
+  const code = 'const fs=require("fs"); const {spawn}=require("child_process"); ' +
+    'fs.writeFileSync(process.argv[1], JSON.stringify(process.argv.slice(2))); ' +
+    'spawn(process.execPath, ["-e", "setTimeout(() => {}, 700)"], { stdio: "ignore" }); ' +
+    'setTimeout(() => {}, 1600)';
+  const tracePath = path.join(dir, "trace.json");
+  const trace = collectWindows(tracePath, process.execPath,
     ["-e", code, "--", observed, ...args], { timeoutSeconds: 10 });
   assert.deepEqual(JSON.parse(fs.readFileSync(observed)), args);
+  assert.equal(trace.collector.version, "2");
   assert.ok(trace.processes.some(proc => proc.loaded.length > 0));
+  const helpers = trace.processes.filter(proc => proc.pid !== trace.rootPid);
+  assert.ok(helpers.length >= 1, "expected the spawned helper to be accounted for");
+  assert.ok(helpers.every(proc => proc.ppid === trace.rootPid));
+  assert.ok(helpers.every(proc => proc.loaded.length > 0));
+  assert.equal(trace.collector.accounting.helpers, helpers.length);
+  assert.equal(trace.collector.accounting.processes, trace.processes.length);
+  const parsed = parseRuntimeTrace(tracePath);
+  const raw = verifyRawCapture(parsed, tracePath);
+  assert.equal(raw.verified, true);
+  assert.equal(raw.format, "windows-capture");
+});
+
+test("macOS collector accounts for a helper process and binds the dyld log", {
+  skip: process.platform !== "darwin",
+  timeout: 60_000,
+}, async t => {
+  const dir = temp(t);
+  const tracePath = path.join(dir, "trace.json");
+  // Protected system binaries strip DYLD_* from their environment. Build
+  // a local executable for both processes, just like the audited runtime.
+  const helper = path.join(dir, "helper");
+  execFileSync("rustc", ["-", "-o", helper], {
+    timeout: 30_000,
+    input: `fn main() {
+      if std::env::args().len() == 1 {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("child").status().unwrap();
+        assert!(status.success());
+      } else {
+        std::thread::sleep(std::time::Duration::from_millis(900));
+      }
+    }`,
+  });
+  const trace = await collectMac(tracePath, helper, [], { timeoutSeconds: 15 });
+  assert.equal(trace.collector.version, "2");
+  const helpers = trace.processes.filter(proc => proc.pid !== trace.rootPid);
+  assert.ok(helpers.length >= 1, "expected the spawned sleep helper to be accounted for");
+  assert.ok(helpers.every(proc => proc.ppid === trace.rootPid));
+  assert.ok(helpers.every(proc => proc.loaded.length > 0));
+  assert.equal(trace.collector.accounting.helpers, helpers.length);
+  assert.equal(trace.collector.accounting.processes, trace.processes.length);
+  const parsed = parseRuntimeTrace(tracePath);
+  const raw = verifyRawCapture(parsed, tracePath);
+  assert.equal(raw.verified, true);
+  assert.equal(raw.format, "dyld-log");
 });

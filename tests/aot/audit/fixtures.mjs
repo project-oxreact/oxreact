@@ -337,7 +337,7 @@ export function writePe(
   return filePath;
 }
 
-export function writeMachO(filePath, { markers = [], dylibs = [] } = {}) {
+export function writeMachO(filePath, { markers = [], dylibs = [], cpuType = 0x01000007 } = {}) {
   const commands = [];
   for (const dylib of dylibs) {
     const name = cstr(dylib);
@@ -359,7 +359,7 @@ export function writeMachO(filePath, { markers = [], dylibs = [] } = {}) {
   const file = Buffer.alloc(headerSize + commandsBuf.length + body.length);
   // 64-bit little-endian Mach-O magic: cf fa ed fe.
   Buffer.from([0xcf, 0xfa, 0xed, 0xfe]).copy(file, 0);
-  file.writeUInt32LE(0x01000007, 4); // CPU_TYPE_X86_64
+  file.writeUInt32LE(cpuType, 4); // CPU_TYPE_X86_64 or CPU_TYPE_ARM64
   file.writeUInt32LE(3, 8);
   file.writeUInt32LE(2, 12); // MH_EXECUTE
   file.writeUInt32LE(dylibs.length, 16);
@@ -607,9 +607,10 @@ export function makeCleanCandidate(dir, options = {}) {
     writePe(lib, { stripped: true });
     writeMsvcMap(map);
   } else if (format === "macho") {
-    writeMachO(binary);
-    writeMachO(helper);
-    writeMachO(lib);
+    const cpuType = options.hostArch === "aarch64" ? 0x0100000c : 0x01000007;
+    writeMachO(binary, { cpuType });
+    writeMachO(helper, { cpuType });
+    writeMachO(lib, { cpuType });
     writeAppleMap(map);
   } else {
     writeElf(binary, { stripped: options.stripped ?? true });
@@ -619,6 +620,7 @@ export function makeCleanCandidate(dir, options = {}) {
   }
   writeTrace(trace, {
     platform,
+    hostArch: options.hostArch ?? "x86_64",
     processes: [
       {
         pid: 100,
