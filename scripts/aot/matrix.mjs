@@ -9,6 +9,8 @@
 //   inventory  Emit React 18/19, WPT, app/library/Workbench/frames/Excalidraw inventory
 //   negatives  Run wrong-runtime and pack/AOT corruption negative checks only
 //   evaluate   Re-evaluate M3/M8 gates from an existing --report <report.json>
+//   merge      Strictly merge multiple same-runtime matrix reports into one complete report
+//   compare    Differentially compare a compact report against a V8 report or committed baselines
 
 import fs from "node:fs";
 import path from "node:path";
@@ -29,12 +31,16 @@ import {
   runWptUiLane,
 } from "./matrix-lanes.mjs";
 import { runAllNegatives } from "./matrix-negatives.mjs";
+import { collectMatrixProvenance } from "./matrix-provenance.mjs";
 import {
   MATRIX_SCHEMA_VERSION,
+  buildDomainSummaries,
   collectKnownExceptions,
+  compareMatrixAgainstV8,
   evaluateMatrixGates,
   exitCodeForVerdict,
   extractFirstDivergence,
+  mergeMatrixReports,
   renderMatrixSummaryMarkdown,
   snapshotTrackedResults,
   verifyTrackedResultsUnchanged,
@@ -110,7 +116,7 @@ export function parseMatrixArgs(argv) {
   if (args.length > 0 && !args[0].startsWith("-")) {
     command = args.shift();
   }
-  const validCommands = new Set(["run", "verify", "inventory", "negatives", "evaluate", "help"]);
+  const validCommands = new Set(["run", "verify", "inventory", "negatives", "evaluate", "merge", "compare", "help"]);
   if (!validCommands.has(command)) {
     throw new Error(`Unknown command ${JSON.stringify(command)}; expected one of: ${[...validCommands].join(", ")}`);
   }
@@ -133,17 +139,30 @@ export function parseMatrixArgs(argv) {
     lavapipe: false,
     outDir: null,
     reportPath: null,
+    reports: [],
+    candidatePath: null,
+    baselinePath: null,
+    compareCommittedV8: false,
+    preferLatest: false,
+    catalogPath: null,
+    signingPaths: [],
+    accessibilityPath: null,
     reactVersions: null,
     executeReact: null,
     executeRuntimeLane: null,
+    reactRuntimeAll: false,
     reactApps: null,
     libraryApps: null,
     wptFilter: null,
     wptUiEngine: "native",
     wptUiSubset: null,
+    wptUiSubsets: null,
+    wptUiShardSize: 35,
+    wptUiIncludeNode: null,
     wptCanvasEngine: "native",
     wptScrollbarsEngine: "native",
     includeWptIframes: false,
+    reuseExcalidrawBinary: null,
     excalidrawE2e: null,
     excalidrawScenes: null,
     requireComplete: null,
@@ -174,18 +193,35 @@ export function parseMatrixArgs(argv) {
     else if (a === "--lavapipe") opts.lavapipe = true;
     else if (a === "--out") opts.outDir = next();
     else if (a === "--report") opts.reportPath = next();
+    else if (a === "--reports") opts.reports.push(...next().split(",").map((s) => s.trim()).filter(Boolean));
+    else if (a === "--candidate") opts.candidatePath = next();
+    else if (a === "--baseline" || a === "--v8-baseline") opts.baselinePath = next();
+    else if (a === "--committed-v8" || a === "--compare-committed-v8") opts.compareCommittedV8 = true;
+    else if (a === "--prefer-latest") opts.preferLatest = true;
+    else if (a === "--catalog") opts.catalogPath = next();
+    else if (a === "--signing") opts.signingPaths.push(...next().split(",").map((s) => s.trim()).filter(Boolean));
+    else if (a === "--accessibility") opts.accessibilityPath = next();
     else if (a === "--react-versions") opts.reactVersions = next().split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--execute-react") opts.executeReact = true;
     else if (a === "--inventory-only-react") opts.executeReact = false;
     else if (a === "--execute-runtime-lane") opts.executeRuntimeLane = true;
+    else if (a === "--react-runtime-all") opts.reactRuntimeAll = true;
     else if (a === "--react-apps") opts.reactApps = next().split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--library-apps") opts.libraryApps = next().split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--wpt-filter") opts.wptFilter = next();
     else if (a === "--wpt-ui-engine") opts.wptUiEngine = next();
     else if (a === "--wpt-ui-subset") opts.wptUiSubset = next();
+    else if (a === "--wpt-ui-subsets") opts.wptUiSubsets = next().split(",").map((s) => s.trim()).filter(Boolean);
+    else if (a === "--wpt-ui-shard-size") {
+      const n = Number(next());
+      if (!Number.isInteger(n) || n <= 0) throw new Error("--wpt-ui-shard-size must be a positive integer");
+      opts.wptUiShardSize = n;
+    } else if (a === "--wpt-ui-no-node") opts.wptUiIncludeNode = false;
+    else if (a === "--wpt-ui-with-node") opts.wptUiIncludeNode = true;
     else if (a === "--wpt-canvas-engine") opts.wptCanvasEngine = next();
     else if (a === "--wpt-scrollbars-engine") opts.wptScrollbarsEngine = next();
     else if (a === "--include-wpt-iframes") opts.includeWptIframes = true;
+    else if (a === "--reuse-excalidraw-binary") opts.reuseExcalidrawBinary = next();
     else if (a === "--skip-excalidraw-e2e") opts.excalidrawE2e = false;
     else if (a === "--skip-excalidraw-scenes") opts.excalidrawScenes = false;
     else if (a === "--run-excalidraw-e2e") opts.excalidrawE2e = true;
@@ -310,8 +346,35 @@ export function buildMatrixInventory(repoRoot = REPO_ROOT) {
   };
 }
 
+function loadAccessibilityAttachment(accessibilityPath) {
+  if (!accessibilityPath) return null;
+  const resolved = path.resolve(accessibilityPath);
+  if (!fs.existsSync(resolved)) {
+    return {
+      status: "failing",
+      passed: false,
+      reportPath: resolved,
+      reason: `Accessibility report does not exist: ${resolved}`,
+    };
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(resolved, "utf8"));
+    return {
+      ...raw,
+      reportPath: resolved,
+    };
+  } catch (err) {
+    return {
+      status: "failing",
+      passed: false,
+      reportPath: resolved,
+      reason: `Invalid accessibility JSON (${resolved}): ${err.message}`,
+    };
+  }
+}
+
 /**
- * Verifies selected runtime, CLI binary, and environment metadata without executing lanes.
+ * Verifies selected runtime, CLI binary, provenance, and environment metadata without executing lanes.
  */
 export async function verifyMatrixRuntime(opts) {
   const [environment, cli, inspection] = await Promise.all([
@@ -326,6 +389,15 @@ export async function verifyMatrixRuntime(opts) {
     expectedRuntimeSha256: opts.expectedRuntimeSha256,
     requireAbiMarker: opts.requireAbiMarker,
   });
+  const provenance = collectMatrixProvenance({
+    repoRoot: REPO_ROOT,
+    runtimeBin: opts.runtimeBin,
+    runtimeSha256: verification.sha256,
+    runtimeSizeBytes: verification.sizeBytes,
+    catalogPath: opts.catalogPath ?? null,
+    signingPaths: opts.signingPaths ?? [],
+    extraArtifacts: cli.exists ? [{ label: "oxreact-cli", sha256: cli.sha256, sizeBytes: cli.sizeBytes }] : [],
+  });
   return {
     schemaVersion: MATRIX_SCHEMA_VERSION,
     generatedAt: new Date().toISOString(),
@@ -338,7 +410,8 @@ export async function verifyMatrixRuntime(opts) {
       inspection,
       verification,
     },
-    pass: verification.valid && cli.exists,
+    provenance,
+    pass: verification.valid && cli.exists && provenance.valid,
   };
 }
 
@@ -351,6 +424,7 @@ export async function runMatrix(opts) {
 
   const preflight = await verifyMatrixRuntime(opts);
   const { environment, cli, runtime } = preflight;
+  let provenance = preflight.provenance;
   const lanes = {};
 
   // Refuse to execute compatibility lanes if the selected runtime failed verification!
@@ -363,6 +437,7 @@ export async function runMatrix(opts) {
           reactVersions: opts.reactVersions,
           executeReact: opts.executeReact,
           executeRuntimeLane: opts.executeRuntimeLane,
+          runtimeAll: opts.reactRuntimeAll,
           timeoutMs: opts.timeoutMs,
         });
       } else if (laneName === "wpt-dom") {
@@ -382,7 +457,10 @@ export async function runMatrix(opts) {
           lavapipe: opts.lavapipe,
           engine: opts.wptUiEngine,
           subset: opts.wptUiSubset,
+          subsets: opts.wptUiSubsets,
           filter: opts.wptFilter,
+          shardSize: opts.wptUiShardSize,
+          includeNode: opts.wptUiIncludeNode,
           timeoutMs: opts.timeoutMs,
         });
       } else if (laneName === "wpt-canvas") {
@@ -413,6 +491,7 @@ export async function runMatrix(opts) {
         lanes[laneName] = await runAppsLane({
           laneName,
           apps: opts.reactApps,
+          expectedApps: Object.keys(REACT_APPS),
           outDir: opts.outDir,
           oxreactBin: opts.oxreactBin,
           runtimeBin: opts.runtimeBin,
@@ -426,6 +505,7 @@ export async function runMatrix(opts) {
         lanes[laneName] = await runAppsLane({
           laneName,
           apps: Object.keys(INTERACTIVE_APPS),
+          expectedApps: Object.keys(INTERACTIVE_APPS),
           outDir: opts.outDir,
           oxreactBin: opts.oxreactBin,
           runtimeBin: opts.runtimeBin,
@@ -439,6 +519,7 @@ export async function runMatrix(opts) {
         lanes[laneName] = await runAppsLane({
           laneName,
           apps: opts.libraryApps,
+          expectedApps: [...LIBRARY_ONLY_APPS],
           outDir: opts.outDir,
           oxreactBin: opts.oxreactBin,
           runtimeBin: opts.runtimeBin,
@@ -452,6 +533,7 @@ export async function runMatrix(opts) {
         lanes[laneName] = await runAppsLane({
           laneName,
           apps: ["workbench"],
+          expectedApps: ["workbench"],
           outDir: opts.outDir,
           oxreactBin: opts.oxreactBin,
           runtimeBin: opts.runtimeBin,
@@ -482,6 +564,7 @@ export async function runMatrix(opts) {
           runtimeVerification: runtime.verification,
           gpuAdapter: opts.gpuAdapter,
           lavapipe: opts.lavapipe,
+          reuseBinary: opts.reuseExcalidrawBinary,
           runE2e: opts.excalidrawE2e,
           runScenes: opts.excalidrawScenes,
           timeoutMs: Math.max(opts.timeoutMs, 600_000),
@@ -499,18 +582,45 @@ export async function runMatrix(opts) {
     }
   }
 
+  // Re-bind Excalidraw packaged binary into provenance if present and signing files were supplied.
+  if (lanes.excalidraw?.packaging?.binarySha256 && (opts.signingPaths?.length ?? 0) > 0) {
+    provenance = collectMatrixProvenance({
+      repoRoot: REPO_ROOT,
+      runtimeBin: opts.runtimeBin,
+      runtimeSha256: runtime.verification.sha256,
+      runtimeSizeBytes: runtime.verification.sizeBytes,
+      catalogPath: opts.catalogPath ?? null,
+      signingPaths: opts.signingPaths,
+      extraArtifacts: [
+        ...(cli.exists ? [{ label: "oxreact-cli", sha256: cli.sha256, sizeBytes: cli.sizeBytes }] : []),
+        {
+          label: "excalidraw-binary",
+          sha256: lanes.excalidraw.packaging.binarySha256,
+          sizeBytes: lanes.excalidraw.packaging.bytes ?? null,
+        },
+      ],
+    });
+  }
+
   const afterTracked = snapshotTrackedResults(REPO_ROOT);
   const trackedResults = verifyTrackedResultsUnchanged(beforeTracked, afterTracked);
+  const accessibility = loadAccessibilityAttachment(opts.accessibilityPath);
   const exceptions = collectKnownExceptions(lanes);
   const firstDivergence = extractFirstDivergence({
     runtimeVerification: runtime.verification,
     trackedResults,
     lanes,
   });
+  const domains = buildDomainSummaries({
+    lanes,
+    accessibility,
+    runtimeVerification: runtime.verification,
+  });
   const gates = evaluateMatrixGates({
     milestone: opts.milestone,
     runtimeVerification: runtime.verification,
     trackedResults,
+    provenance,
     lanes,
     requireComplete: opts.requireComplete,
   });
@@ -523,12 +633,22 @@ export async function runMatrix(opts) {
     environment,
     cli,
     runtime,
+    provenance,
     trackedResults,
     firstDivergence,
     exceptions,
+    domains,
+    ...(accessibility ? { accessibility } : {}),
     gates,
     lanes,
   };
+
+  if (runtime.requestedKind === "compact" && runtime.verification.valid && (opts.baselinePath || opts.compareCommittedV8)) {
+    const baseline = opts.baselinePath
+      ? JSON.parse(fs.readFileSync(path.resolve(opts.baselinePath), "utf8"))
+      : null;
+    report.comparisonVsV8 = compareMatrixAgainstV8(report, baseline, { repoRoot: REPO_ROOT });
+  }
 
   const reportJsonPath = path.join(opts.outDir, "report.json");
   const summaryMdPath = path.join(opts.outDir, "summary.md");
@@ -542,10 +662,12 @@ function usageText() {
 
 Commands:
   run         Run compatibility matrix lanes with isolated outputs (default)
-  verify      Inspect and verify selected runtime, CLI binary, and environment
+  verify      Inspect and verify selected runtime, CLI binary, provenance, and environment
   inventory   Output complete React 18/19, WPT, apps, Workbench, frames & Excalidraw inventory
   negatives   Run wrong-runtime and pack/AOT corruption negative checks only
   evaluate    Re-evaluate M3/M8 gates from --report <report.json>
+  merge       Strictly merge multiple same-runtime reports (--reports a.json,b.json --out <dir>)
+  compare     Compare compact report against V8 report or committed baselines (--candidate <json>)
 
 Key options:
   --preset <smoke|m3|m8|full>       Select lane preset (default: smoke)
@@ -556,6 +678,15 @@ Key options:
   --runtime <path>                  Path to runtime executable
   --oxreact-bin <path>              Path to oxreact CLI executable
   --expected-runtime-sha256 <hex>   Require exact SHA-256 of runtime binary
+  --catalog <catalog.json>          Verify runtime catalog and sibling V8-exclusion audit
+  --signing <path>                  Verify signed-artifact provenance (repeatable/csv)
+  --accessibility <report.json>     Attach accessibility evidence summary to report
+  --wpt-ui-shard-size <n>           Max files per isolated WPT UI shard (default: 35)
+  --wpt-ui-subsets <csv>            Explicit WPT UI subset list
+  --wpt-ui-no-node                  Skip Node WPT UI sub-lane during native WPT UI runs
+  --reuse-excalidraw-binary <path>  Verify and reuse a prebuilt Excalidraw binary
+  --v8-baseline <report.json>       Compare compact run against a V8 matrix report
+  --compare-committed-v8            Compare compact run against committed V8 baselines
   --gpu-adapter <software|auto|hw>  GPU adapter (default: auto)
   --lavapipe                        Pin Vulkan ICD to Mesa Lavapipe software adapter
   --out <dir>                       Isolated output directory (never writes tests/results/)
@@ -626,17 +757,111 @@ async function main(argv) {
       milestone: opts.milestone,
       runtimeVerification: report.runtime?.verification,
       trackedResults: report.trackedResults,
+      provenance: report.provenance ?? null,
       lanes: report.lanes,
       requireComplete: opts.requireComplete,
+    });
+    const domains = report.domains ?? buildDomainSummaries({
+      lanes: report.lanes,
+      accessibility: report.accessibility ?? null,
+      runtimeVerification: report.runtime?.verification,
     });
     const out = {
       schemaVersion: MATRIX_SCHEMA_VERSION,
       reportPath: path.resolve(opts.reportPath),
       firstDivergence: report.firstDivergence ?? null,
+      domains,
       gates,
     };
     console.log(JSON.stringify(out, null, 2));
     process.exitCode = exitCodeForVerdict(gates.verdict);
+    return;
+  }
+  if (opts.command === "merge") {
+    if (opts.reports.length === 0) throw new Error("merge requires --reports <a.json,b.json,...>");
+    const entries = opts.reports.map((p) => {
+      const resolved = path.resolve(p);
+      return { path: resolved, report: JSON.parse(fs.readFileSync(resolved, "utf8")) };
+    });
+    const anchor = entries[0].report;
+    let provenance = anchor.provenance ?? null;
+    if (opts.catalogPath || opts.signingPaths.length > 0 || !provenance) {
+      const excalidrawPkg = entries
+        .map((e) => e.report.lanes?.excalidraw?.packaging)
+        .find((p) => p?.binarySha256);
+      provenance = collectMatrixProvenance({
+        repoRoot: REPO_ROOT,
+        runtimeBin: anchor.runtime.binaryPath,
+        runtimeSha256: anchor.runtime.verification.sha256,
+        runtimeSizeBytes: anchor.runtime.verification.sizeBytes ?? null,
+        catalogPath: opts.catalogPath ?? null,
+        signingPaths: opts.signingPaths,
+        extraArtifacts: [
+          ...(anchor.cli?.sha256 ? [{ label: "oxreact-cli", sha256: anchor.cli.sha256, sizeBytes: anchor.cli.sizeBytes ?? null }] : []),
+          ...(excalidrawPkg?.binarySha256
+            ? [{ label: "excalidraw-binary", sha256: excalidrawPkg.binarySha256, sizeBytes: excalidrawPkg.bytes ?? null }]
+            : []),
+        ],
+      });
+    }
+    const accessibility = loadAccessibilityAttachment(opts.accessibilityPath);
+    const merged = mergeMatrixReports(entries, {
+      milestone: opts.milestone,
+      requireComplete: opts.requireComplete,
+      provenance,
+      accessibility,
+      preferLatest: opts.preferLatest,
+      outDir: opts.outDir,
+    });
+    if (merged.runtime.requestedKind === "compact" && (opts.baselinePath || opts.compareCommittedV8)) {
+      const baseline = opts.baselinePath
+        ? JSON.parse(fs.readFileSync(path.resolve(opts.baselinePath), "utf8"))
+        : null;
+      merged.comparisonVsV8 = compareMatrixAgainstV8(merged, baseline, { repoRoot: REPO_ROOT });
+    }
+    fs.mkdirSync(opts.outDir, { recursive: true });
+    const reportJsonPath = path.join(opts.outDir, "report.json");
+    const summaryMdPath = path.join(opts.outDir, "summary.md");
+    fs.writeFileSync(reportJsonPath, `${JSON.stringify(merged, null, 2)}\n`);
+    fs.writeFileSync(summaryMdPath, renderMatrixSummaryMarkdown(merged));
+    if (opts.json) {
+      console.log(JSON.stringify(merged, null, 2));
+    } else {
+      console.log(
+        `matrix merge (${merged.mergedFrom.length} reports, ${merged.runtime.requestedKind}/${merged.runtime.variant}, ${merged.gates.milestone}): verdict=${merged.gates.verdict} (promotion=${merged.gates.promotionVerdict}, allowed=${merged.gates.promotionAllowed})`,
+      );
+      console.log(`  lanes (${Object.keys(merged.lanes).length}): ${Object.entries(merged.lanes).map(([k, v]) => `${k}=${v.status}`).join(", ")}`);
+      console.log(`  report: ${reportJsonPath}`);
+      console.log(`  summary: ${summaryMdPath}`);
+    }
+    process.exitCode = exitCodeForVerdict(merged.gates.verdict);
+    return;
+  }
+  if (opts.command === "compare") {
+    const candidatePath = opts.candidatePath ?? opts.reportPath;
+    if (!candidatePath) throw new Error("compare requires --candidate <compact-report.json>");
+    const candidate = JSON.parse(fs.readFileSync(path.resolve(candidatePath), "utf8"));
+    const baseline = opts.baselinePath
+      ? JSON.parse(fs.readFileSync(path.resolve(opts.baselinePath), "utf8"))
+      : null;
+    const comparison = compareMatrixAgainstV8(candidate, baseline, { repoRoot: REPO_ROOT });
+    if (opts.outDir) {
+      fs.mkdirSync(opts.outDir, { recursive: true });
+      fs.writeFileSync(path.join(opts.outDir, "comparison-vs-v8.json"), `${JSON.stringify(comparison, null, 2)}\n`);
+    }
+    if (opts.json) {
+      console.log(JSON.stringify(comparison, null, 2));
+    } else {
+      console.log(
+        `matrix compare (${comparison.baselineSource}): ${comparison.status} (${comparison.regressionsCount} regressions)`,
+      );
+      if (comparison.firstRegression) {
+        console.error(
+          `  first regression: [${comparison.firstRegression.lane}] ${comparison.firstRegression.id} — ${comparison.firstRegression.reason}`,
+        );
+      }
+    }
+    process.exitCode = comparison.status === "no-regressions" ? 0 : 1;
     return;
   }
 
