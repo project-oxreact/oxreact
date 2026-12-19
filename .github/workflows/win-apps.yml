@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: MIT
+name: Windows interactive app verification
+on:
+  push:
+    branches: [ci/compact-aot-win-apps-check]
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: "2"
+  OXREACT_CONTROL_STDIO: "1"
+jobs:
+  probe:
+    timeout-minutes: 100
+    runs-on: blacksmith-4vcpu-windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: npm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
+        with:
+          toolchain: "1.98.1"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: aot-text-windows
+
+      # A Rust cache can contain partial .app directories after stripping
+      # executables. Never reuse a previous run's fixtures or evidence.
+      - name: Refetch the V8 static library after a cache restore
+        shell: bash
+        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
+
+      - name: Install and build npm workspaces
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then NPM=npm.cmd; else NPM=npm; fi
+          node scripts/with-timeout.mjs 300 "$NPM" ci
+          node scripts/with-timeout.mjs 300 "$NPM" run build --workspaces --if-present
+
+      - name: Build experimental compact runtime (dist, paired)
+        shell: bash
+        run: node scripts/with-timeout.mjs 2700 cargo build --locked --profile dist -p oxreact-compact --bin oxreact-compact
+
+      - name: Build CLI for fixture packing and signing rehearsal
+        id: build_cli
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            node scripts/with-timeout.mjs 2100 bash scripts/build-linux-tools.sh
+          else
+            node scripts/with-timeout.mjs 1800 cargo build --locked --profile dist -p oxreact-cli --bin oxreact
+          fi
+
+      - name: Select the pinned Windows software adapter for headless comparisons
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build_cli.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          node scripts/with-timeout.mjs 600 node node_modules/playwright-core/cli.js install chromium --no-shell
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          ./scripts/aot/windows-adapter.ps1
+
+      - name: Compare the same glyphs with pinned Chromium
+        shell: bash
+        run: |
+          node scripts/with-timeout.mjs 600 node node_modules/playwright-core/cli.js install chromium
+          export OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs --path)
+          node scripts/with-timeout.mjs 800 bash scripts/aot/win-apps/probe.sh
+      - name: Remove temporary Windows software adapter registration
+        if: ${{ always() && runner.os == 'Windows' && env.OXREACT_REGISTERED_ICD != '' }}
+        shell: pwsh
+        run: ./scripts/aot/windows-adapter.ps1 -Cleanup
+
+      - name: Retain measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: win-apps
+          path: |
+            target/win-apps/**/*.json
+            target/win-apps/**/*.png
+            target/win-apps/**/*.txt
+            target/win-apps/**/*.log
+            target/win-apps/**/*.status
