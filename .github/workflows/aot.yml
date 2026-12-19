@@ -89,6 +89,12 @@ jobs:
         with:
           shared-key: aot-release-${{ matrix.id }}
 
+      # A Rust cache can contain partial .app directories after stripping
+      # executables. Never reuse a previous run's fixtures or evidence.
+      - name: Start with an empty rehearsal output directory
+        shell: bash
+        run: node -e "require('node:fs').rmSync('target/aot-release',{recursive:true,force:true})"
+
       - name: Refetch the V8 static library after a cache restore
         shell: bash
         run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
