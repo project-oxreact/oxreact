@@ -9,6 +9,9 @@ mod batch;
 pub(crate) mod embedded;
 #[path = "bytecode/format.rs"]
 mod format;
+#[cfg(all(test, oxreact_dom_table))]
+#[path = "bytecode/test_pack.rs"]
+mod test_pack;
 #[path = "bytecode/verified.rs"]
 mod verified;
 
