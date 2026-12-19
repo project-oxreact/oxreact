@@ -11,6 +11,8 @@ use crate::{FontInstance, Synthesis, outline::GrayOutlines};
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 
 #[derive(Default)]
 pub struct GlyphRasterizer {
@@ -18,6 +20,8 @@ pub struct GlyphRasterizer {
     outlines: GrayOutlines,
     #[cfg(target_os = "macos")]
     masks: macos::Masks,
+    #[cfg(target_os = "windows")]
+    masks: windows::Masks,
 }
 
 impl std::fmt::Debug for GlyphRasterizer {
@@ -53,7 +57,7 @@ impl GlyphRasterizer {
                 .offset(offset)
                 .render(&mut scaler, glyph)
                 .or_else(|| {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
                     if let Some(mask) = self.masks.render(key, instance, offset) {
                         return Some(mask);
                     }
