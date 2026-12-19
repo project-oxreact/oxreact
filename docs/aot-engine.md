@@ -230,24 +230,187 @@ The comparison includes other host changes on this branch.
 The proposed 1% budget for task turns and flushes was exceeded in both
 runs. Task timing varied widely, with interquartile ranges of −2.41% to
 +4.15% and −2.39% to +4.94%. The flush slowed down in 19 of 20 pairs
-in the first run and 18 of 20 in the repeat. This deserves investigation
-before adopting the new interface as the production baseline.
+in the first run and 18 of 20 in the repeat.
+
+### Where the remaining cost was, and what changed
+
+The flush and geometry path does the same work as at `d7b2ae4`. The flush
+and query bindings now call `DocumentHost` and the shared
+`with_array_buffer`, which make the same checks in the same order and add
+nothing on success; only the mapping of errors moved. Every journal decoder
+change since then is behind the `uiir` feature, which nothing in the
+`oxreact-js` build enables. The benchmark's flush iteration takes
+47–88 µs, almost all of it style and layout, so a 1% move is 0.5–0.9 µs
+that no boundary code on the path accounts for.
+
+The task turn and host evaluation did pay per-call costs that predate the
+contract, and three changes remove them without changing what runs:
+
+- **Context slots** (`crates/oxreact-js/src/context_slots.rs`). Every
+  binding that reads realm state looked up two `HashMap`s with the default
+  SipHash: context number, then `TypeId`. The keys are type ids and
+  context numbers that the crate assigns, never values a page chooses, so
+  the maps now use a multiply-rotate hasher. A test checks that 64 context
+  numbers spread over the hash's top bits and that 1000 contexts still find
+  every key.
+- **Rectangles** (`crates/oxreact-js/src/bindings.rs`). Each geometry
+  read built its `x`, `y`, `width` and `height` key strings again. They
+  are now internalized once per isolate and kept as an isolate slot. The
+  object and its property order are the same.
+- **Attachment checks** (`V8Turn` in `crates/oxreact-js/src/task_loop.rs`).
+  `run_ready` asks `is_attached` after each completed task and again before
+  the next one, and each answer took two V8 calls. Only script can detach a
+  context, and a turn runs script only through `invoke` and the checkpoint.
+  So `V8Turn` keeps the answer until one of those runs, and reads V8 once
+  per task. A V8 test detaches a context and checks that the turn reads it
+  again after `invoke`, `run_jobs` and `notify_rejections`. The contract's
+  `run_ready` is unchanged.
+
+Measured the same way as above: `dist` profile, `OXREACT_REALM_BENCH_ROUNDS=7`,
+the same benchmark source, fixture and DOM bundle. Each round runs the
+`d7b2ae4` binary, the lead's `21d37cd` binary and this tree once, in an
+order that rotates each round, pinned to one CPU. Two runs of 30 rounds
+ran at the same time, one on CPU 6 (a 5.6 GHz core, as above) and one on
+CPU 19 (a 4.6 GHz core), with a load average near 4 from other agents.
+
+| Per-operation time, `d7b2ae4` → this tree | CPU 6 | CPU 19 | This tree slower |
+| --- | --- | --- | ---: |
+| Task and checkpoint | 774 → 727 ns, −6.4% (IQR −9.2 to −2.6%) | 1026 → 982 ns, −5.2% (IQR −8.2 to −1.1%) | 5 and 5 of 30 |
+| Flush and geometry read | 57.66 → 56.97 µs, −0.9% (IQR −3.0 to +1.5%) | 88.12 → 87.67 µs, −0.5% (IQR −1.8 to +0.5%) | 11 and 11 of 30 |
+| Host eval round trip | 442 → 400 ns, −9.0% (IQR −12.6 to −8.1%) | 558 → 519 ns, −7.7% (IQR −8.7 to −6.1%) | 1 and 0 of 30 |
+
+In the same rounds, `21d37cd` against `d7b2ae4` measured −1.7% and +1.7%
+on task turns, +0.9% and −0.6% on the flush, and −1.7% and +0.6% on
+evaluation. Against `21d37cd`, this tree measured −3.5% and −6.9% on task
+turns, −2.5% and +0.2% on the flush, and −8.6% and −8.0% on evaluation.
+
+An earlier variant made the attachment change in the contract's
+`run_ready` rather than in `V8Turn`. In three runs of 24 to 30 rounds
+against `21d37cd` it measured −4.7% to −7.5% on task turns, −0.5% to
++0.04% on the flush and −7.5% to −8.2% on evaluation.
+
+The `d7b2ae4` executable reads its fixture and DOM bundle under its own,
+since deleted, checkout. `target/aot/gates/contract/in-view.sh` runs it in
+a private mount namespace in which that path shows links to the current
+fixture and bundle, which is what the comparison above used.
+
+## Host waits on a software adapter
+
+In Windows run 50489802904, the Workbench V8 reference failed `dom.eval`
+with `ControlError: timed out waiting on channel`, 112 s after the previous
+app ended. Its compact builds failed at the same step, after "Compare with
+saved", because one WARP submission took more than the GPU's 45 s bound.
+
+Every wait in the host had a fixed bound:
+
+- the headless session's reply, the GPU submission bound plus 2 s (47 s on WARP then);
+- the document's answer to `dom.eval`, `dom.queryRect`, `a11y.dump` and `memory.sample`, 12 s;
+- a canvas readback, 12 s;
+- the headless wait for a commit, 12 s, including readbacks the session served meanwhile;
+- every windowed wait, 12 s.
+
+The thread that owns the frames answers nothing while it renders one. A
+request that arrives mid-frame waits for the rest of that frame. So a frame
+that uses most of the submission bound outlasts the request, which fails
+before the renderer reports anything. The channel error also hid which wait
+had run out. Monaco's minimap and xterm's colour parsing call
+`getImageData`, so the Workbench document also waits on readbacks.
+
+`crates/oxreact-host` now bounds these waits with a shared `ReplyBudget`
+(`control.rs`):
+
+- **Bounds by adapter.** The renderer raises the budget to its GPU
+  submission bound when that bound exceeds the fixed 12 s, which only a
+  software adapter's does. A request may wait behind one frame and then for
+  one of its own, or for the document while the document waits on a
+  readback. So each stage of a request gets 12 s plus two frames, and a
+  readback gets 12 s plus one. Hardware keeps every bound it had.
+
+  | Adapter | GPU submission bound | Each stage of a request | Canvas readback |
+  | --- | ---: | ---: | ---: |
+  | Hardware | 10 s | 12 s | 12 s |
+  | Vulkan CPU (lavapipe) | 45 s | 102 s | 57 s |
+  | WARP on Direct3D 12 | 120 s | 252 s | 132 s |
+
+- **Cancellation.** Waits poll in 50 ms slices and end as soon as the
+  server stops, so dropping the server never holds the session's exit for a
+  whole bound. A reply that was already sent is still taken. Shutdown
+  already answers pending readbacks.
+- **Errors that say what happened.** A timeout names who was waited on,
+  the bound and the method, for example `ControlError: timed out after
+  252 s waiting for the runtime to answer dom.eval`. A side that goes away
+  is named too: `the document closed before it answered dom.eval`.
+- **The session's own error.** A headless session that fails answers the
+  requests still queued with its error, such as the GPU's submission
+  timeout, before its server stops.
+- **Readbacks during a commit.** The headless commit wait no longer counts
+  the time the session spends serving the document's canvas readbacks.
+- **Windows.** An app shares one budget with its server, its canvas
+  readbacks and its screenshot, idle and presentation waits. Each window's
+  render thread raises it when it acquires a renderer. The budget only
+  grows.
+
+Evidence:
+
+- 11 new `oxreact-host` unit tests cover the bounds, a reply slower than a
+  poll, a timeout's message, a closed sender, a stop during a 600 s wait
+  and a `Server` dropped while the runtime holds a request (Unix). They also
+  cover readbacks: a slow readback, a raised budget reaching a child
+  document, shutdown cancelling a readback on WARP's budget, and the
+  presentation probe's bound.
+- The Workbench reference steps from `tests/aot/packaged.mjs` were run on
+  lavapipe, through `target/aot/gates/contract/probe.mjs` and a debug
+  runtime built from this tree. They return `[true, null, true, 1]`. On
+  one CPU, the first `dom.eval` waited 2.4 s behind a frame. At 3800 × 2100
+  CSS pixels, scale 2 (31.9 megapixels), with one llvmpipe thread, the
+  final `frame.nextPresented` and `frame.screenshot` took 45 s together and
+  passed.
+- To make software frames slower still, the same steps ran under a
+  systemd user-scope quota of 55% of one CPU, at the same viewport. The
+  reference runtime from before this change, `target/aot/final2/bound/reference`,
+  failed as on Windows: `frame.nextPresented` returned `ControlError: timed
+  out waiting on channel` after 47 s, its 45 s + 2 s bound. A `dist` runtime
+  built from this tree passed every step: `dom.eval` waited up to 23 s, and
+  `frame.nextPresented` with `frame.screenshot` took 84.5 s. Each runtime
+  ran once (`slow-ab.sh` in `target/aot/gates/contract/`).
+- Starved to 5% of one CPU, the session ended with `DocumentError: timed
+  out after 12 s waiting for the document to commit a frame`. The waiting
+  `dom.eval` received that error, not a channel timeout.
+
+Limits:
+
+- There is no Windows here. The change is checked on lavapipe and by unit
+  tests; the Windows matrix has to confirm it on WARP.
+- A frame that needs more than the GPU's own bound still fails, now with
+  the GPU's error. Raising that bound for WARP is the GPU area's change.
+- Requests on WARP can be allowed longer than the 180 s client timeout that
+  `tests/aot/packaged.mjs` gives Windows. A request that waits that long
+  fails in the client first.
+- The commit wait remains 12 s of the document's own time. A document
+  starved of CPU fails it, as in the 5% run.
+- The server serves one client at a time. While a request waits, it does
+  not notice that its client hung up, so the next client can wait up to that
+  request's bound.
 
 ## Compatibility
 
 | Check on the candidate | Result |
 | --- | --- |
 | `oxreact-types` contract tests (`cargo test -p oxreact-types --lib realm`) | 15 passed |
-| `oxreact-js` unit tests | 51 passed: the baseline's 49, less the two XML tests that left with the XML parser, plus V8 conformance, finalization, rooting and the module host |
+| `oxreact-js` unit tests | 53 passed: the baseline's 49, less the two XML tests that left with the XML parser, plus V8 conformance, finalization, rooting, the module host, the context slot keys and the task turn's attachment reads |
 | `document` suite (shutdown, workers, frames, errors, input, network and more) | 183 passed, 2 ignored, the same as the baseline binary |
 | `bootstrap`, `timing`, `v8_embedding`, `window_identity`, `engine_inventory` | 2, 3, 1, 1 and 4 passed |
 | React's own react-dom cases (`node tests/react-dom/runtime/run.mjs --react <v>`) | 19.3.1: 42 of 42. 18.3.1: 35 of 36, failing the same Temporal-like text case as the committed results. `results.json` records `engine: { engine: "v8", version, contract: 2 }`. |
 | QuickJS-ng counterpart | 10 passed, in a standalone build of `contract.rs` against rquickjs 0.15.0. In the crate they run as `cargo test -p oxreact-compact --lib contract`. |
-| `cargo clippy -p oxreact-js -p oxreact-types --tests`, `rustfmt --check` on changed files | No warnings in the changed files. The one `oxreact-types` warning is in `uiir.rs`, which this step does not change. |
+| `oxreact-host` unit tests (`cargo test -p oxreact-host --lib`) | 196 passed, 2 ignored, with the 11 [host wait](#host-waits-on-a-software-adapter) tests |
+| `cargo clippy -p oxreact-types -p oxreact-js -p oxreact-host --lib --tests`, `rustfmt --check` on changed files | No warnings in these crates; the 36 reported are all in vendored crates. |
 
 ## Open questions
 
-- An agreed overhead budget and the cause of the small layout-read regression.
+- An agreed overhead budget. In a direct paired comparison with `d7b2ae4`,
+  this tree is faster on all three workloads ([Overhead](#where-the-remaining-cost-was-and-what-changed)).
+  The flush regression measured earlier did not recur, and its code path
+  does the same work as `d7b2ae4`.
 - Whether `CompactDocument::eval` adopts `Evaluate` and returns JSON. Until it does, a trace that compares `eval` output across engines must stringify in script.
 - How often a compact realm should pay for an idle cycle collection. Without one, finalizers of collected cycles, including released DOM nodes, wait for the allocator's threshold.
 - Whether realm creation becomes an operation. The V8 bootstrap installs oxreact-dom through about 30 named entry points, while compact boots through `compact.js`. A shared table of entry points would let both engines check the same bootstrap.

@@ -14,7 +14,7 @@ back to V8. Linux is the primary validation platform. The release criteria are u
 | M3 | Unmodified React apps, Excalidraw traces and artifact rejection checks | Linux passed all 12 comparison lanes under the existing exceptions. Multi-window services and OS integration remain incomplete. |
 | M4 | Capability analysis and audited selection of three templates | Developer tools and the optional UIIR receiver can be omitted. Web APIs remain available. |
 | M5 | Control-flow analysis, partial tables, opt-in rewrite tests and bytecode comparisons | Rewrites require explicit opt-in. Dynamic expressions remain generic. |
-| M6 | Validated journal templates, typed pools and equivalence checks across six recordings | Transport shrank by 44–68%. Planned validation sped up virtual list and slowed down Excalidraw. Matching stays off by default. |
+| M6 | Validated journal templates, typed pools and equivalence checks across six recordings | Transport shrank by 44–68%. Selected plans cut validation time by 32–33% on virtual-list and 3% on Workbench. Excalidraw was flat. Matching stays off by default. |
 | M7 | Standalone VM-free counter, keyed list and reducer with CLI selection | Three declared fixtures qualify. Other apps stay on React. |
 | M8 | Manual CI workflow, Linux smoke tests, rollback rehearsal and a release gate | Offline Linux AppImage replacement passed. Production signing and the network updater remain unverified. |
 
@@ -503,6 +503,31 @@ Both startup medians and the 9% increase in warm peak memory failed
 the relative gates. All absolute gates passed, with cold peak RSS
 above the reference and recorded separately. This snapshot predates the
 subsequent controller, realm and embedded-module changes.
+
+### Integrated Linux rehearsal
+
+At `4010764` all 18 packaged launches passed, including the Workbench
+diff and the Excalidraw drawing and reopen checks. Both compact modes
+passed the Chromium and V8 interaction traces. The three audited templates
+used the same Counter pack. Their measured sizes include the optional
+receiver only where indicated.
+
+| Template | Runtime bytes | Counter bytes |
+| --- | ---: | ---: |
+| Window only | 42,486,736 | 43,257,616 |
+| Developer tools | 43,106,128 | 43,876,112 |
+| Developer tools and UIIR receiver | 43,233,008 | 44,003,088 |
+
+The window-only package launched in an isolated Wayland session. Its
+audit saw one process and zero helpers. The two developer images ran the
+Counter trace. Selecting the receiver does not install a journal plan.
+In the separate [UIIR replay](aot-uiir.md), the guarded decoder matched
+plain journal records and mirror state across 2,819 frames.
+
+The [stack-policy tests](aot-stack-policy.md) reproduce a difference in
+strict function visibility. QuickJS-ng can hand a callee a caller that V8
+hides. The compact CLI keeps closed-call propagation disabled to preserve
+the result of calls with arguments the compiler could not see.
 
 ### Desktop CI rehearsal
 
