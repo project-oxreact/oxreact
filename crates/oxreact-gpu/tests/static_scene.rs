@@ -3065,3 +3065,48 @@ fn canvas_compound_stroke_covers_a_fractional_edge_once() {
         }
     }
 }
+
+#[test]
+fn svg_hairlines_follow_the_device_diagonal_and_round_caps() {
+    use oxreact_types::fragment::{LineCap, LineJoin, SvgStroke};
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([32, 32], 1.0, PaintValues::default());
+    let svg = scene.add(ROOT, Rect::new(0., 0., 32., 32.), PaintValues::default());
+    svg.kind = FragmentKind::Replaced;
+    svg.content = FragmentContent::Svg(Arc::new(SvgGeometry {
+        paths: Box::new([SvgPath {
+            commands: Arc::from([
+                PathCommand::Move(point(2., 4.5)),
+                PathCommand::Line(point(14., 4.5)),
+                PathCommand::Move(point(5.5, 7.5)),
+                PathCommand::Line(point(12.5, 14.5)),
+            ]),
+            fill: None,
+            fill_rule: FillRule::NonZero,
+            stroke: Some(SvgStroke {
+                paint: SvgPaint::Color(color(0., 0., 0.)),
+                width: 1.,
+                dash_array: Box::new([]),
+                dash_offset: 0.,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                miter_limit: 4.,
+            }),
+            clip: None,
+            transform: [
+                [1., 0., 0., 0.],
+                [0., 1., 0., 0.],
+                [0., 0., 1., 0.],
+                [0., 0., 0., 1.],
+            ],
+        }]),
+    }));
+    scene.mirror.svg = Some(svg.owner);
+    let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+    // Chromium paints full coverage on the diagonal with a single
+    // antialiased endpoint. The two horizontal caps cover 103/255 and 99/255.
+    assert_eq!(pixels.at(7, 9), [0, 0, 0, 255]);
+    assert_eq!(pixels.at(7, 10), WHITE);
+    pixels.near(1, 4, [152, 152, 152, 255], 2);
+    pixels.near(14, 4, [156, 156, 156, 255], 2);
+}

@@ -5,6 +5,8 @@ mod compound;
 mod hairline;
 mod wire;
 
+pub use hairline::draw_hairline;
+
 use std::{
     collections::{HashMap, HashSet},
     fmt,
@@ -649,6 +651,8 @@ impl<I: Inputs> Playback<'_, I> {
         shape: &impl Shape,
     ) -> Result<(), Error> {
         if draw == Draw::Stroke
+            && state.outline.start_cap == Cap::Butt
+            && state.outline.end_cap == Cap::Butt
             && let Some((image, transform)) = hairline::rasterize(
                 shape,
                 &state.outline,

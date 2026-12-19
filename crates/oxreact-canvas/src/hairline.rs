@@ -7,7 +7,53 @@ use vello::{
     peniko::{Blob, Brush, ImageAlphaType, ImageData, ImageFormat},
 };
 
-/// Anti-aliased butt-cap hairlines use device-space coverage along the minor
+/// Draw a small axis-aligned path sprite using device-space hairline
+/// coverage. The caller retains the original stroke for unsupported paths.
+pub fn draw_hairline(
+    scene: &mut vello::Scene,
+    path: &vello::kurbo::BezPath,
+    outline: &Stroke,
+    transform: Affine,
+    brush: &Brush,
+    size: [u32; 2],
+) -> bool {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    if b != 0.0
+        || c != 0.0
+        || a != d
+        || a <= 0.0
+        || !outline.width.is_finite()
+        || outline.width <= 0.0
+        || path.elements().len() > 128
+        || !path.is_finite()
+        || outline.start_cap != outline.end_cap
+    {
+        return false;
+    }
+    // Keep the allocation bounded independently of the containing atlas.
+    // Leave zero-length dots to the stroker so it can draw the exact cap.
+    let bounds = transform.transform_rect_bbox(path.bounding_box());
+    if !bounds.is_finite()
+        || bounds.width().max(bounds.height()) > 64.0
+        || bounds.width().max(bounds.height()) <= 0.0
+        || path
+            .elements()
+            .windows(2)
+            .any(|pair| matches!(pair[1], PathEl::LineTo(p) if pair[0].end_point() == Some(p)))
+    {
+        return false;
+    }
+    let Some((image, position)) = rasterize(path, outline, transform, brush, 1.0, size) else {
+        return false;
+    };
+    scene.draw_image(
+        super::image_brush(&image, vello::peniko::ImageQuality::Low, 1.0),
+        position,
+    );
+    true
+}
+
+/// Anti-aliased hairlines use device-space coverage along the minor
 /// axis. Widening them to a filled stroke adds too much ink to diagonal lines.
 pub(crate) fn rasterize(
     shape: &impl Shape,
@@ -23,12 +69,7 @@ pub(crate) fn rasterize(
     let [a, b, c, d, _, _] = transform.as_coeffs();
     let width_x = outline.width * a.hypot(b);
     let width_y = outline.width * c.hypot(d);
-    if !transform.is_finite()
-        || width_x > 1.0
-        || width_y > 1.0
-        || outline.start_cap != Cap::Butt
-        || outline.end_cap != Cap::Butt
-        || !outline.dash_pattern.is_empty()
+    if !transform.is_finite() || width_x > 1.0 || width_y > 1.0 || !outline.dash_pattern.is_empty()
     {
         return None;
     }
@@ -65,7 +106,7 @@ pub(crate) fn rasterize(
     let mut previous = Point::ORIGIN;
     let mut start = Point::ORIGIN;
     let render_transform = Affine::translate((-rect.x0, -rect.y0)) * transform;
-    let mut line = |from: Point, to: Point| {
+    let mut draw = |from: Point, to: Point| {
         // Canvas hairlines place segment endpoints on a 1/64px grid.
         let snap = |p: Point| Point::new((p.x * 64.0).floor() / 64.0, (p.y * 64.0).floor() / 64.0);
         let (from, to) = (snap(from), snap(to));
@@ -84,12 +125,47 @@ pub(crate) fn rasterize(
         });
     };
 
+    // A unit square cap extends half a pixel. An equivalent round cap
+    // covers the area of a radius-1/2 semicircle, pi/8. Only extend the
+    // first and last segments of an open contour.
+    let cap = match outline.start_cap {
+        Cap::Butt => 0.0,
+        Cap::Square => 0.5,
+        Cap::Round => std::f64::consts::FRAC_PI_8,
+    };
+    let mut pending = Vec::new();
+    let flush =
+        |points: &mut Vec<(Point, Point)>, closed: bool, draw: &mut dyn FnMut(Point, Point)| {
+            let n = points.len();
+            for (i, (mut from, mut to)) in points.drain(..).enumerate() {
+                if !closed && from != to {
+                    let delta = (to - from).normalize() * cap;
+                    if i == 0 {
+                        from -= delta;
+                    }
+                    if i + 1 == n {
+                        to += delta;
+                    }
+                }
+                draw(from, to);
+            }
+        };
     let elements = shape
         .path_elements(0.1)
         .map(|element| render_transform * element);
     for element in elements {
+        let mut line = |from, to| {
+            if cap == 0.0 {
+                draw(from, to);
+            } else if from != to {
+                pending.push((from, to));
+            }
+        };
         match element {
-            PathEl::MoveTo(p) => start = p,
+            PathEl::MoveTo(p) => {
+                flush(&mut pending, false, &mut draw);
+                start = p;
+            }
             PathEl::LineTo(p) => line(previous, p),
             PathEl::QuadTo(control, end) => {
                 let deviation = control - previous.midpoint(end);
@@ -114,10 +190,17 @@ pub(crate) fn rasterize(
                     &mut line,
                 );
             }
-            PathEl::ClosePath => line(previous, start),
+            PathEl::ClosePath => {
+                line(previous, start);
+                flush(&mut pending, true, &mut draw);
+            }
+        }
+        if pending.len() > 1024 {
+            return None;
         }
         previous = element.end_point().unwrap_or(start);
     }
+    flush(&mut pending, false, &mut draw);
     let image = ImageData {
         data: Blob::new(Arc::new(pixels)),
         format: ImageFormat::Rgba8,
@@ -184,6 +267,55 @@ fn antialias(from: Point, to: Point, size: [u32; 2], mut plot: impl FnMut(u32, u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sprite_strokes_fall_back_for_dots_dashes_and_large_geometry() {
+        use vello::{kurbo::BezPath, peniko::Color};
+        let accepts = |end, stroke: &Stroke| {
+            let mut path = BezPath::new();
+            path.move_to((2.0, 3.5));
+            path.line_to((end, 3.5));
+            draw_hairline(
+                &mut vello::Scene::new(),
+                &path,
+                stroke,
+                Affine::IDENTITY,
+                &Color::BLACK.into(),
+                [256, 256],
+            )
+        };
+        let simple = Stroke::new(1.0).with_caps(Cap::Round);
+        assert!(accepts(9.0, &simple));
+        assert!(!accepts(2.0, &simple));
+        assert!(!accepts(120.0, &simple));
+        assert!(!accepts(9.0, &Stroke::new(1.1)));
+        assert!(!accepts(9.0, &simple.with_dashes(0.0, [1.0, 2.0])));
+    }
+
+    #[test]
+    fn closed_contours_ignore_open_path_caps() {
+        use vello::{kurbo::BezPath, peniko::Color};
+        let mut path = BezPath::new();
+        path.move_to((2.0, 2.5));
+        path.line_to((6.0, 2.5));
+        path.line_to((3.0, 5.5));
+        path.close_path();
+        let mask = |cap| {
+            rasterize(
+                &path,
+                &Stroke::new(1.0).with_caps(cap),
+                Affine::IDENTITY,
+                &Color::BLACK.into(),
+                1.0,
+                [8, 8],
+            )
+            .unwrap()
+            .0
+            .data
+        };
+        assert_eq!(mask(Cap::Round).data(), mask(Cap::Butt).data());
+        assert_eq!(mask(Cap::Square).data(), mask(Cap::Butt).data());
+    }
 
     #[test]
     fn samples_a_diagonal_on_its_major_axis() {

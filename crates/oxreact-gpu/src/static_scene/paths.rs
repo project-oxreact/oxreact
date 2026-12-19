@@ -45,7 +45,13 @@ impl Source<'_> {
         }
     }
 
-    fn draw(self, scene: &mut vello::Scene, matrix: Affine) {
+    fn draw(
+        self,
+        scene: &mut vello::Scene,
+        matrix: Affine,
+        atlas: [u32; 2],
+        hairline_budget: Option<&mut usize>,
+    ) {
         match self {
             Self::Clip(path, rule) => scene.fill(fill(rule), matrix, Color::WHITE, None, path),
             Self::Item(item) => {
@@ -55,7 +61,20 @@ impl Source<'_> {
                 }
                 if let Some((value, stroke)) = &item.stroke {
                     let (brush, transform) = brush(value);
-                    scene.stroke(stroke, matrix, &brush, transform, item.path.as_ref());
+                    if let Some(budget) = hairline_budget
+                        && oxreact_canvas::draw_hairline(
+                            scene,
+                            item.path.as_ref(),
+                            stroke,
+                            matrix,
+                            &brush,
+                            atlas,
+                        )
+                    {
+                        *budget -= 1;
+                    } else {
+                        scene.stroke(stroke, matrix, &brush, transform, item.path.as_ref());
+                    }
                 }
             }
         }
@@ -322,6 +341,8 @@ impl Paths {
         });
         paths.view = atlas.create_view(&Default::default());
         let mut scene = vello::Scene::new();
+        // Keep CPU rasterization and atlas uploads bounded per frame.
+        let mut hairline_budget = 128;
         for (job, placement) in jobs.into_iter().zip(placements) {
             let origin = placement.min;
             let bounds = job.bounds;
@@ -329,7 +350,13 @@ impl Paths {
                 f64::from(origin.x) - job.origin.x,
                 f64::from(origin.y) - job.origin.y,
             )) * job.pixel_grid;
-            job.source.draw(&mut scene, matrix);
+            let small_sprite = job.aligned && job.size[0].max(job.size[1]) <= 64;
+            job.source.draw(
+                &mut scene,
+                matrix,
+                [width, height],
+                (small_sprite && hairline_budget > 0).then_some(&mut hairline_budget),
+            );
             let sprite = Some(Sprite {
                 bounds: Rect::new(
                     bounds.x0 as f32,
