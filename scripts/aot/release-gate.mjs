@@ -379,8 +379,27 @@ function resolveEvidenceInputs(options) {
     platformDirs,
     standaloneNames: ["feature-*.json", "features/*.json", "features/*/*.json"],
     label: "feature",
-  }).files;
+  }).files.filter(file => path.basename(file) !== "feature-claims.json");
   return { dir, platformDirs, byPlatform, audits, matrices, benchmarks, accessibility, traces, signing, features, errors };
+}
+
+// Count runs from original harness records, never the time or location of
+// this evaluation. Fingerprint observations separately from their timestamps.
+const RUN_STAGES = ["build", "smoke", "rollback", "source", "bytecode", "matrix", "benchmark"];
+
+function recordStage(evidence, stage, report, observations) {
+  if (!evidence || !report) return;
+  const stages = evidence.stages;
+  if (Object.hasOwn(stages, stage)) {
+    stages[stage] = null; // Multiple reports cannot establish which run was measured.
+    return;
+  }
+  const generatedAt = report.generatedAt;
+  const time = typeof generatedAt === "string" ? Date.parse(generatedAt) : NaN;
+  const valid = Number.isFinite(time) && new Date(time).toISOString() === generatedAt;
+  const digest = Array.isArray(observations) && observations.some(value => Number.isFinite(value) && value > 0)
+    ? sha256Buffer(JSON.stringify(observations)) : null;
+  stages[stage] = { generatedAt: valid ? generatedAt : null, digest };
 }
 
 function validateEvidencePlatform(criterion, platform, entry) {
@@ -411,8 +430,11 @@ function validateEvidencePlatform(criterion, platform, entry) {
   }
   const compact = report.artifacts?.compact;
   const reference = report.artifacts?.reference;
-  if (!compact?.artifact?.sha256) criterion.fail(`${platform} evidence lacks compact artifact digest`);
-  if (!reference?.artifact?.sha256) criterion.fail(`${platform} evidence lacks reference artifact digest`);
+  const digest = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+  if (!digest(compact?.artifact?.sha256) || !digest(reference?.artifact?.sha256)) {
+    criterion.fail(`${platform} evidence lacks a valid compact or reference artifact digest`);
+    return null;
+  }
   if (compact && reference && compact.artifact.sha256 === reference.artifact.sha256) {
     criterion.fail(`${platform} compact and reference binaries share SHA-256 ${compact.artifact.sha256}`);
   }
@@ -441,9 +463,10 @@ function validateEvidencePlatform(criterion, platform, entry) {
     if (reference.versionCheck?.ok !== true) criterion.fail(`${platform} reference --version check failed`);
   }
   const revision = report.source?.gitRevision;
-  if (!revision) criterion.fail(`${platform} evidence has no git revision`);
+  if (typeof revision !== "string" || !/^[0-9a-f]{7,40}$/.test(revision)) criterion.fail(`${platform} evidence has no valid git revision`);
   for (const lockName of ["Cargo.lock", "package-lock.json", "rust-toolchain.toml"]) {
-    if (!report.source?.lockfiles?.[lockName]?.present) criterion.fail(`${platform} evidence is missing ${lockName} digest`);
+    const lock = report.source?.lockfiles?.[lockName];
+    if (lock?.present !== true || !digest(lock.sha256)) criterion.fail(`${platform} evidence is missing ${lockName} digest`);
   }
   for (const check of report.checks ?? []) {
     if (check.ok === false) criterion.fail(`${platform} evidence check ${check.id} failed: ${check.detail}`);
@@ -453,6 +476,7 @@ function validateEvidencePlatform(criterion, platform, entry) {
   }
   return {
     report,
+    stages: {},
     file: entry.file,
     platform,
     compactSha: compact?.artifact?.sha256 ?? null,
@@ -835,6 +859,34 @@ function validateAccessibilityReport(a11y, state, {
   a11y.pass(`${platform}: accessibility/input evidence passed from ${file}`);
 }
 
+// The matrix verdict alone does not show that the native and Node sub-lanes
+// actually ran. Keep these promotion checks separate from domain diagnostics.
+function coversMatrix(lanes) {
+  const complete = (actual, expected) => Number.isSafeInteger(actual) && actual > 0 && actual === expected;
+  if (!MATRIX_REQUIRED_LANES.every(name => lanes[name]?.status === "passing" && !lanes[name].zeroCaseFailure)) return false;
+  const versions = lanes["react-inventory"].versions;
+  if (!Array.isArray(versions) || !versions.every(v => v?.nodeLane?.status === "passing" && v.runtimeLane?.status === "passing")) return false;
+  const ui = lanes["wpt-ui"];
+  const scroll = lanes["wpt-scrollbars"];
+  if (![ui, scroll, lanes["wpt-canvas"]].every(lane => lane.engine === "native")) return false;
+  if (ui.nodeLane?.status !== "passing" || ![lanes["wpt-dom"], ui, ui.nodeLane, lanes["wpt-canvas"]]
+      .every(lane => complete(lane.totalFiles, lane.expectedFiles))) return false;
+  if (!complete(scroll.harnessFiles, scroll.expectedHarnessFiles) || !complete(scroll.pairsTotal, scroll.expectedPairs)) return false;
+  for (const name of ["react-apps", "interactive-apps", "library-apps", "workbench"]) {
+    const lane = lanes[name];
+    if (!complete(lane.passed, lane.total) || !Array.isArray(lane.apps) ||
+        lane.apps.length !== lane.total || !lane.apps.every(app => app?.pass === true)) return false;
+  }
+  const frames = lanes.frames;
+  if (frames.framePreview?.pass !== true || frames.iframesReftest?.pass !== true || !Array.isArray(frames.compatTests) ||
+      !["frame-focus.test.mjs", "frame-menu.test.mjs"].every(file =>
+        frames.compatTests.some(test => test?.file === file && test.pass === true))) return false;
+  const { cases, passed, total } = lanes.negatives;
+  return complete(passed, total) && Array.isArray(cases) && cases.length === total &&
+    cases.every(item => item?.pass === true) &&
+    cases.filter(item => item.category === "aot-corruption" && item.compact?.ran === true).length >= 6;
+}
+
 function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlatform, accessibilityFiles, accessibilityState) {
   const { react, apps, excal, a11y, negatives } = criteria;
   const all = [react, apps, excal, a11y, negatives];
@@ -880,6 +932,15 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
     if (!platform) {
       runtimeFailures.push(`runtime SHA-256 ${JSON.stringify(verification.sha256)} does not match any required platform compact binary`);
     }
+    const evidence = evidenceByPlatform.get(platform);
+    if (report.execution?.partial) runtimeFailures.push("interrupted matrix execution");
+    if (report.environment?.repoCommit && report.environment.repoCommit !== evidence?.gitRevision) {
+      runtimeFailures.push("matrix git revision differs from paired evidence");
+    }
+    if (report.environment?.platform && report.environment?.arch &&
+      normalizePlatformId(`${report.environment.platform}-${report.environment.arch}`) !== platform) {
+      runtimeFailures.push("matrix host differs from paired platform");
+    }
     if (report.trackedResults?.unchanged !== true) runtimeFailures.push("tracked results were modified during the matrix run");
     if (runtimeFailures.length > 0) {
       failAll(`${file}: ${runtimeFailures.join("; ")}`);
@@ -892,12 +953,20 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
     }
     coveredPlatforms.add(platform);
     const lanes = report.lanes ?? {};
+    const durations = MATRIX_REQUIRED_LANES.map(name => lanes[name]?.durationMs).filter(Number.isFinite);
+    recordStage(evidence, "matrix", report, durations);
+    evidence.matrixComplete = gates.requireComplete === true && verification.runtimeKind === "compact" &&
+      verification.variant === runtime.variant && coversMatrix(lanes);
+    evidence.matrixVariant = runtime.variant;
+    evidence.matrixRevision = report.environment?.repoCommit;
     const domains = report.domains ?? {};
     const checkLanes = (criterion, names) => {
       for (const lane of names) {
         const data = lanes[lane];
         if (!data) {
           criterion.block(`matrix lane ${lane} is missing`);
+        } else if (data.partialFilter || data.partialSelection) {
+          criterion.block(`matrix lane ${lane} has only partial coverage`);
         } else if (data.status === "passing") {
           criterion.pass(`matrix lane ${lane} passed`);
         } else if (data.status === "blocked") {
@@ -947,7 +1016,7 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
     if (reactLane) {
       const versions = Array.isArray(reactLane.versions) ? reactLane.versions : [];
       for (const version of REACT_VERSIONS) {
-        const entry = versions.find((item) => item.version === version);
+        const entry = versions.find((item) => item?.version === version);
         if (!entry) {
           react.block(`React ${version} is missing from the inventory lane`);
         } else {
@@ -961,6 +1030,11 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
       if (excalLane.submodule?.clean !== true || excalLane.submodule?.matchesTag !== true) {
         excal.fail("vendor/excalidraw submodule is not clean at the pinned tag");
       }
+      if (excalLane.e2e?.status === "passing" &&
+          (excalLane.e2e.domComparison?.total !== 20 || excalLane.e2e.domComparison?.matched !== 20 ||
+           excalLane.e2e.engines?.native?.passed !== 20)) excal.block("missing 20/20 Excalidraw checkpoints");
+      if (excalLane.scenes?.status === "passing" &&
+          (excalLane.scenes.total !== 10 || excalLane.scenes.passed !== 10)) excal.block("missing 10/10 Excalidraw scenes");
       if (excalLane.packaging?.pass === true) excal.pass("Excalidraw packaging passed");
       else if (excalLane.packaging?.pass === false) excal.fail("Excalidraw packaging check failed");
       else excal.block("Excalidraw packaging check is missing");
@@ -973,7 +1047,8 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
     }
     const negativesLane = lanes["negatives"];
     if (negativesLane && verification.runtimeKind === "compact") {
-      const aotCases = (negativesLane.cases ?? []).filter((item) => item.category === "aot-corruption");
+      const cases = Array.isArray(negativesLane.cases) ? negativesLane.cases : [];
+      const aotCases = cases.filter((item) => item?.category === "aot-corruption");
       if (aotCases.length === 0) negatives.block("matrix negatives report has no AOT corruption cases");
       for (const item of aotCases) {
         if (item.compact?.ran !== true) negatives.block(`AOT negative ${item.id} did not run against the live compact runtime`);
@@ -1165,6 +1240,11 @@ function validateTraces(criterion, traceFiles, requiredPlatforms, evidenceByPlat
     let bindingBlocked = false;
     let bindingFailed = false;
     const expected = evidenceByPlatform.get(platform) ?? null;
+    recordStage(expected, kind, report, TRACE_REQUIRED_FIXTURES.map(name => report.stageTimings?.[name]?.totalRunMs));
+    if (!report.binaries?.v8?.sha256) {
+      criterion.block(`${file}: ${kind} trace lacks reference runtime digest`);
+      bindingBlocked = true;
+    }
     const compactSha = report.binaries?.compact?.sha256 ?? null;
     if (!compactSha) {
       criterion.block(`${file}: ${kind} trace report for ${platform} lacks compact artifact digest binding`);
@@ -1331,6 +1411,16 @@ function validateBenchmark(criteria, benchmarkFiles, requiredPlatforms, evidence
     }
     coveredPlatforms.add(reportPlatform);
     const expectedEvidence = evidenceByPlatform.get(reportPlatform) ?? null;
+    const frameTimes = ["startupCold", "startupWarm"].flatMap(workload =>
+      ["baseline", "candidate"].flatMap(role => {
+        const stats = report.workloads?.[workload]?.[role]?.firstPresentedFrameMs;
+        return [stats?.min, stats?.median, stats?.mean, stats?.max];
+      }));
+    recordStage(expectedEvidence, "benchmark", report, frameTimes);
+    if (expectedEvidence) {
+      expectedEvidence.benchmarkVariant = candidate.variant;
+      expectedEvidence.benchmarkRevision = report.releaseBinding?.gitRevision ?? report.environment?.git?.head;
+    }
     const globalFailures = [];
     const globalMissing = [];
 
@@ -1811,11 +1901,12 @@ async function evaluateGateRun({
       if (!fs.existsSync(file)) continue;
       try {
         const raw = readJsonFile(file);
-        const list = Array.isArray(raw?.claims)
-          ? raw.claims
-          : raw?.features && typeof raw.features === "object"
-            ? Object.keys(raw.features).filter((key) => raw.features[key] === true)
-            : Array.isArray(raw?.features) ? raw.features : [];
+        const declared = raw?.claims ?? raw?.features;
+        const list = Array.isArray(declared) ? declared
+          : declared && typeof declared === "object"
+            ? Object.keys(declared).filter(key => declared[key] === true)
+            : null;
+        if (!list) throw new Error("expected feature claims as an array or object");
         for (const id of list) {
           if (!KNOWN_FEATURES.includes(id)) claimsErrors.push(`${name}: unknown claimed feature ${JSON.stringify(id)}`);
           else claims.add(id);
@@ -1833,6 +1924,12 @@ async function evaluateGateRun({
     const data = validateEvidencePlatform(evidenceCriterion, platform, entry);
     if (data) {
       evidenceByPlatform.set(platform, data);
+      recordStage(data, "build", data.report);
+      for (const kind of ["smoke", "rollback"]) {
+        const report = inputs.byPlatform[kind].get(platform)?.json;
+        const durations = Array.isArray(report?.cases) ? report.cases.map(c => c?.durationMs).filter(Number.isFinite) : [];
+        recordStage(data, kind, report, durations);
+      }
       evidenceCriterion.pass(`${platform}: compact ${data.compactSha.slice(0, 16)}… (${data.report.artifacts.compact.artifact.size} B), reference ${data.referenceSha.slice(0, 16)}… (${data.report.artifacts.reference.artifact.size} B)`);
     }
   }
@@ -2012,7 +2109,7 @@ async function evaluateGateRun({
     mode: "evaluation",
     requiredPlatforms,
     verdict: overallStatus,
-    promotionAllowed: overallStatus === "pass",
+    promotionAllowed: false,
     replacesDefault: false,
     criteria: criteria.map((criterion) => criterion.toJson()),
     features: featureVerdicts,
@@ -2024,6 +2121,13 @@ async function evaluateGateRun({
           platform,
           {
             file: data.file,
+            workflowRun: data.report.source?.workflowRun ?? null,
+            stages: data.stages,
+            matrixComplete: data.matrixComplete,
+            matrixVariant: data.matrixVariant,
+            matrixRevision: data.matrixRevision,
+            benchmarkVariant: data.benchmarkVariant,
+            benchmarkRevision: data.benchmarkRevision,
             compactSha256: data.compactSha,
             referenceSha256: data.referenceSha,
             gitRevision: data.gitRevision,
@@ -2053,6 +2157,7 @@ function extractRunBinding(report) {
   for (const platform of platforms) {
     const entry = report?.evidence?.platformEvidence?.[platform] ?? null;
     byPlatform[platform] = {
+      variant: entry?.matrixVariant ?? null,
       compactSha256: entry?.compactSha256 ?? null,
       referenceSha256: entry?.referenceSha256 ?? null,
       gitRevision: entry?.gitRevision ?? null,
@@ -2061,25 +2166,72 @@ function extractRunBinding(report) {
       rustToolchainSha256: entry?.rustToolchainSha256 ?? null,
     };
   }
-  return { platforms, byPlatform };
+  const claims = Object.keys(report.features).filter(key => report.features[key].claimed).sort();
+  return { platforms, byPlatform, claims };
 }
 
-function reportIsClean(report) {
-  if (!report || report.verdict !== "pass") return false;
-  if (Array.isArray(report.errors) && report.errors.length > 0) return false;
-  if (!Array.isArray(report.requiredPlatforms) || report.requiredPlatforms.length === 0) return false;
-  if (!Array.isArray(report.criteria) || report.criteria.length === 0) return false;
-  if (!report.criteria.every((criterion) => criterion?.status === "pass")) return false;
-  const binding = extractRunBinding(report);
-  for (const platform of binding.platforms) {
-    const entry = binding.byPlatform[platform];
-    if (!entry?.compactSha256 || !entry?.referenceSha256 || !entry?.gitRevision) return false;
+// Diagnostic verdicts may cover a subset of platforms or legacy reports.
+// Only full, independently collected desktop runs are eligible for promotion.
+function readinessProblem(report) {
+  if (report.verdict !== "pass") return `run verdict is ${report.verdict}`;
+  if (!DEFAULT_PLATFORMS.every(p => report.requiredPlatforms.includes(p))) {
+    return "release readiness requires all three desktop platforms";
   }
-  return true;
+  const primary = report.evidence.platformEvidence[DEFAULT_PLATFORMS[0]];
+  const first = primary.workflowRun;
+  for (const platform of report.requiredPlatforms) {
+    const evidence = report.evidence.platformEvidence[platform];
+    if (!/^[0-9a-f]{40}$/.test(evidence.gitRevision)) return `${platform} needs a full Git revision`;
+    const run = evidence.workflowRun;
+    if (!run || ![run.id, run.number].every(v => typeof v === "string" && /^[1-9][0-9]*$/.test(v)) ||
+        typeof run.workflow !== "string" || !run.workflow.trim()) {
+      return `${platform} lacks a valid workflow run identity`;
+    }
+    if (!first || run.id !== first.id || run.number !== first.number || run.workflow !== first.workflow) {
+      return `${platform} belongs to a different workflow run`;
+    }
+    if (!evidence.matrixComplete) return `${platform} lacks complete native compatibility results`;
+    if (evidence.matrixRevision !== evidence.gitRevision || evidence.benchmarkRevision !== evidence.gitRevision) {
+      return `${platform} matrix and benchmark must identify the paired revision`;
+    }
+    if (!["B", "C", "D", "E", "F"].includes(evidence.matrixVariant) ||
+        evidence.matrixVariant !== evidence.benchmarkVariant || evidence.matrixVariant !== primary.matrixVariant) {
+      return `${platform} matrix and benchmark must cover the same compact variant`;
+    }
+    for (const stage of RUN_STAGES) {
+      const observation = evidence.stages[stage];
+      if (!observation?.generatedAt || (stage !== "build" && !observation.digest)) {
+        return `${platform} needs one dated ${stage} report with execution observations`;
+      }
+    }
+  }
+  return null;
+}
+
+function replayProblem(older, newer) {
+  const before = older.evidence.platformEvidence;
+  const after = newer.evidence.platformEvidence;
+  const platform = DEFAULT_PLATFORMS[0];
+  const previous = before[platform].workflowRun;
+  const current = after[platform].workflowRun;
+  if (current.workflow !== previous.workflow || BigInt(current.id) <= BigInt(previous.id) ||
+      BigInt(current.number) !== BigInt(previous.number) + 1n) {
+    return "expected distinct, consecutive workflow runs in increasing order";
+  }
+  for (const name of newer.requiredPlatforms) {
+    for (const stage of RUN_STAGES) {
+      const a = before[name].stages[stage];
+      const b = after[name].stages[stage];
+      if (a.generatedAt >= b.generatedAt) return `${name} ${stage} timestamp did not advance`;
+      if (a.digest && a.digest === b.digest) return `${name} ${stage} observations were replayed`;
+    }
+  }
+  return null;
 }
 
 function bindingDifferences(left, right) {
   const differences = [];
+  if (left.claims.join(",") !== right.claims.join(",")) differences.push("feature claims differ");
   const platforms = new Set([...(left.platforms ?? []), ...(right.platforms ?? [])]);
   if (JSON.stringify(left.platforms ?? []) !== JSON.stringify(right.platforms ?? [])) {
     differences.push(`required platforms differ (${(left.platforms ?? []).join(",")} vs ${(right.platforms ?? []).join(",")})`);
@@ -2091,7 +2243,7 @@ function bindingDifferences(left, right) {
       differences.push(`${platform} binding is missing in one run`);
       continue;
     }
-    for (const field of ["compactSha256", "referenceSha256", "gitRevision", "cargoLockSha256", "packageLockSha256", "rustToolchainSha256"]) {
+    for (const field of ["variant", "compactSha256", "referenceSha256", "gitRevision", "cargoLockSha256", "packageLockSha256", "rustToolchainSha256"]) {
       if ((a[field] ?? null) !== (b[field] ?? null)) {
         differences.push(`${platform} ${field} differs (${a[field] ?? "missing"} vs ${b[field] ?? "missing"})`);
       }
@@ -2116,27 +2268,15 @@ function summarizeRunForReadiness(entry) {
     };
   }
   const report = entry.report;
-  const clean = reportIsClean(report);
-  const nonPassCriteria = (report.criteria ?? [])
-    .filter((criterion) => criterion.status !== "pass")
-    .map((criterion) => ({ id: criterion.id, status: criterion.status }));
-  let cleanReason;
-  if (clean) {
-    cleanReason = "all required criteria and per-platform artifact bindings passed";
-  } else if (report.verdict !== "pass") {
-    cleanReason = `run verdict is ${report.verdict}`;
-  } else if (nonPassCriteria.length > 0) {
-    cleanReason = `criteria not passing: ${nonPassCriteria.map((criterion) => `${criterion.id}=${criterion.status}`).join(", ")}`;
-  } else {
-    cleanReason = "run lacks complete per-platform artifact bindings";
-  }
+  const issue = readinessProblem(report);
+  const nonPassCriteria = report.criteria.filter(c => c.status !== "pass").map(({ id, status }) => ({ id, status }));
   return {
     label: entry.label,
     path: entry.path,
     verdict: report.verdict,
-    promotionAllowed: report.promotionAllowed === true,
-    clean,
-    cleanReason,
+    workflowRun: report.evidence.platformEvidence[report.requiredPlatforms[0]]?.workflowRun ?? null,
+    clean: !issue,
+    cleanReason: issue ?? "all required criteria and per-platform artifact bindings passed",
     requiredPlatforms: report.requiredPlatforms ?? [],
     binding: extractRunBinding(report),
     nonPassCriteria,
@@ -2146,40 +2286,33 @@ function summarizeRunForReadiness(entry) {
 
 function computeReleaseReadiness(runEntries, { requiredCleanRuns = REQUIRED_CLEAN_RUNS } = {}) {
   const runs = runEntries.map(summarizeRunForReadiness);
-  let consecutiveCleanRuns = 0;
-  for (let index = runEntries.length - 1; index >= 0; index -= 1) {
-    if (reportIsClean(runEntries[index].report)) consecutiveCleanRuns += 1;
-    else break;
-  }
   const blockers = [];
+  let consecutiveCleanRuns = 0;
   let bindingConsistent = true;
-  if (consecutiveCleanRuns >= requiredCleanRuns) {
-    const baseline = extractRunBinding(runEntries[runEntries.length - 1].report);
-    for (let offset = 2; offset <= requiredCleanRuns; offset += 1) {
-      const prior = extractRunBinding(runEntries[runEntries.length - offset].report);
-      const differences = bindingDifferences(baseline, prior);
-      if (differences.length > 0) {
-        bindingConsistent = false;
-        blockers.push(`latest ${requiredCleanRuns} clean runs do not bind the same source/artifacts: ${differences.slice(0, 6).join("; ")}`);
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i];
+    let issue = run.clean ? null : run.cleanReason;
+    if (!issue && i + 1 < runs.length) {
+      const next = runs[i + 1];
+      const differences = bindingDifferences(run.binding, next.binding);
+      if (differences.length) {
+        issue = `runs do not bind the same source/artifacts: ${differences.slice(0, 6).join("; ")}`;
+        if (consecutiveCleanRuns < requiredCleanRuns) bindingConsistent = false;
+      } else if (run.path && run.path === next.path) {
+        issue = "duplicate run path";
+      } else {
+        issue = replayProblem(runEntries[i].report, runEntries[i + 1].report);
       }
     }
-  }
-  if (runEntries.length < requiredCleanRuns) {
-    blockers.push(`requires ${requiredCleanRuns} consecutive clean runs; only ${runEntries.length} supplied`);
-  } else if (consecutiveCleanRuns < requiredCleanRuns) {
-    const latest = runEntries[runEntries.length - 1];
-    if (!reportIsClean(latest?.report)) {
-      blockers.push(`latest run is not clean (verdict=${latest?.report?.verdict ?? "failed"}, ${runs[runs.length - 1]?.cleanReason ?? "no report"})`);
-    } else {
-      blockers.push(`only ${consecutiveCleanRuns} consecutive clean run(s) ending at the current run; need ${requiredCleanRuns}`);
+    if (issue) {
+      if (consecutiveCleanRuns < requiredCleanRuns) blockers.push(`${run.label}: ${issue}`);
+      break;
     }
+    consecutiveCleanRuns++;
   }
-  const ready = consecutiveCleanRuns >= requiredCleanRuns && bindingConsistent;
-  const latestReport = runEntries[runEntries.length - 1]?.report ?? null;
-  let status;
-  if (ready) status = "ready";
-  else if (latestReport?.verdict === "fail") status = "fail";
-  else status = "blocked";
+  const ready = consecutiveCleanRuns >= requiredCleanRuns;
+  if (!ready) blockers.push(`requires ${requiredCleanRuns} consecutive clean runs; found ${consecutiveCleanRuns}`);
+  const status = ready ? "ready" : runs.at(-1)?.verdict === "fail" ? "fail" : "blocked";
   return {
     requiredCleanRuns,
     totalRuns: runEntries.length,
@@ -2202,11 +2335,11 @@ function listRunDirs(value) {
 }
 
 export async function evaluateReleaseGate(inputOptions = {}) {
-  const generatedAt = inputOptions.generatedAt ?? new Date().toISOString();
+  const generatedAt = inputOptions.generatedAt ?? inputOptions["generated-at"] ?? new Date().toISOString();
   const rawEvidenceDir = inputOptions["evidence-dir"] ?? inputOptions.evidenceDir ?? null;
   let evidenceDirs;
   if (Array.isArray(rawEvidenceDir)) {
-    evidenceDirs = rawEvidenceDir;
+    evidenceDirs = [...rawEvidenceDir];
   } else if (rawEvidenceDir) {
     if (typeof rawEvidenceDir === "string" && rawEvidenceDir.includes(",") && !fs.existsSync(rawEvidenceDir)) {
       evidenceDirs = listRunDirs(rawEvidenceDir);
@@ -2216,17 +2349,13 @@ export async function evaluateReleaseGate(inputOptions = {}) {
   } else {
     evidenceDirs = listRunDirs(inputOptions.evidenceDirs);
   }
-  const extraDirs = [
-    ...listRunDirs(inputOptions["run-dir"] ?? inputOptions.runDirs ?? inputOptions.runs),
+  const runDirs = listRunDirs(inputOptions["run-dir"] ?? inputOptions.runDirs ?? inputOptions.runs);
+  const currentDir = evidenceDirs.pop() ?? runDirs.pop() ?? null;
+  const priorDirs = [
     ...listRunDirs(inputOptions["previous-run-dir"] ?? inputOptions.previousRunDirs),
+    ...runDirs,
+    ...evidenceDirs,
   ];
-  let orderedDirs;
-  if (evidenceDirs.length > 1) orderedDirs = [...evidenceDirs, ...extraDirs];
-  else if (evidenceDirs.length === 1) orderedDirs = [...extraDirs, evidenceDirs[0]];
-  else if (extraDirs.length > 0) orderedDirs = [...extraDirs];
-  else orderedDirs = [];
-  const currentDir = orderedDirs.length > 0 ? orderedDirs[orderedDirs.length - 1] : rawEvidenceDir;
-  const priorDirs = orderedDirs.length > 0 ? orderedDirs.slice(0, -1) : [];
   const requiredCleanRuns = Number.isInteger(inputOptions["required-clean-runs"])
     ? Math.max(REQUIRED_CLEAN_RUNS, inputOptions["required-clean-runs"])
     : (Number.isInteger(inputOptions.requiredCleanRuns)
@@ -2237,46 +2366,26 @@ export async function evaluateReleaseGate(inputOptions = {}) {
     "evidence-dir": currentDir,
     generatedAt,
   };
-  const currentReport = await evaluateGateRun(currentOptions, generatedAt);
+  const currentReport = await evaluateGateRun(currentOptions);
   const runEntries = [];
   for (const [index, priorDir] of priorDirs.entries()) {
     const resolvedPrior = path.resolve(priorDir);
-    let priorStat = null;
-    try {
-      priorStat = fs.statSync(resolvedPrior);
-    } catch {
-      priorStat = null;
-    }
-    if (priorStat?.isFile() && resolvedPrior.toLowerCase().endsWith(".json")) {
-      try {
-        const priorReport = readJsonFile(resolvedPrior);
-        if (priorReport?.schema !== SCHEMA.gate) {
-          throw new Error(`expected gate report schema ${SCHEMA.gate}, got ${JSON.stringify(priorReport?.schema)}`);
-        }
-        runEntries.push({ label: `previous-${index + 1}`, path: resolvedPrior, report: priorReport });
-      } catch (error) {
-        runEntries.push({ label: `previous-${index + 1}`, path: resolvedPrior, error: error.message, report: null });
-      }
+    // A saved gate summary is not independently verifiable evidence. Always
+    // run the same complete validators on the underlying inputs.
+    if (!fs.statSync(resolvedPrior, { throwIfNoEntry: false })?.isDirectory()) {
+      runEntries.push({ label: `previous-${index + 1}`, path: resolvedPrior, report: null,
+        error: "expected an original evidence directory, not a gate summary" });
       continue;
     }
+    // Do not leak any explicit current-run files into earlier evaluations.
     const priorOptions = {
-      ...inputOptions,
       "evidence-dir": priorDir,
-      evidence: [],
-      smoke: [],
-      rollback: [],
-      audit: [],
-      matrix: [],
-      benchmark: [],
-      accessibility: [],
-      traces: [],
-      signing: [],
-      feature: [],
-      out: undefined,
+      platforms: inputOptions.platforms,
+      claim: inputOptions.claim,
       generatedAt,
     };
     try {
-      const priorReport = await evaluateGateRun(priorOptions, generatedAt);
+      const priorReport = await evaluateGateRun(priorOptions);
       runEntries.push({ label: `previous-${index + 1}`, path: resolvedPrior, report: priorReport });
     } catch (error) {
       runEntries.push({ label: `previous-${index + 1}`, path: resolvedPrior, error: error.message, report: null });
@@ -2288,18 +2397,6 @@ export async function evaluateReleaseGate(inputOptions = {}) {
     report: currentReport,
   });
   const readiness = computeReleaseReadiness(runEntries, { requiredCleanRuns });
-  const seenRunPaths = new Set();
-  const duplicateRunPaths = [];
-  for (const entry of runEntries) {
-    if (!entry.path) continue;
-    if (seenRunPaths.has(entry.path)) duplicateRunPaths.push(entry.path);
-    seenRunPaths.add(entry.path);
-  }
-  if (duplicateRunPaths.length > 0) {
-    readiness.ready = false;
-    readiness.status = "blocked";
-    readiness.blockers.push(`duplicate run path(s) ${[...new Set(duplicateRunPaths)].join(", ")}; two clean runs must be distinct run directories`);
-  }
   currentReport.releaseReadiness = readiness;
   currentReport.readiness = readiness;
   currentReport.releaseReady = readiness.ready;
@@ -2308,7 +2405,8 @@ export async function evaluateReleaseGate(inputOptions = {}) {
   currentReport.promotionAllowed = currentReport.verdict === "pass" && readiness.ready;
   currentReport.limitations = [
     ...(currentReport.limitations ?? []),
-    `Release readiness requires ${requiredCleanRuns} consecutive clean runs binding the same required platforms, git revision and artifact digests; this evaluation has ${readiness.consecutiveCleanRuns} consecutive clean run(s).`,
+    "Run identities and timings are supplied by the evidence producer. Use original reports from trusted workflow artifacts.",
+    `Release readiness requires ${requiredCleanRuns} consecutive clean desktop workflows with matching revisions, artifact digests and claims. This evaluation has ${readiness.consecutiveCleanRuns}.`,
   ];
   if (inputOptions.out) writeJsonAtomic(assertOutputFile(inputOptions.out), currentReport);
   return currentReport;
@@ -2364,7 +2462,7 @@ async function main(argv) {
   try {
     args = parseArgs(normalizeRepeatedEvidenceDirs(argv), CLI_SPEC);
   } catch (error) {
-    console.error(`release-gate: ${error.message}\n${usageLine("release-gate.mjs", "--evidence-dir <dir> [--evidence <json>] [--smoke <json>] [--rollback <json>] [--audit <json>] [--matrix <json>] [--benchmark <json>] [--accessibility <json>] [--signing <json>] [--feature <json>] [--claim <csv>] [--platforms <csv>] [--out <gate.json>] [--mode <enforce|report>] [--json]")}`);
+    console.error(`release-gate: ${error.message}\n${usageLine("release-gate.mjs", "[--previous-run-dir <dir>] --evidence-dir <dir> [--required-clean-runs <n>] [--evidence <json>] [--smoke <json>] [--rollback <json>] [--audit <json>] [--matrix <json>] [--benchmark <json>] [--accessibility <json>] [--signing <json>] [--feature <json>] [--claim <csv>] [--platforms <csv>] [--out <gate.json>] [--mode <enforce|report>] [--json]")}`);
     return 2;
   }
   const mode = args.mode ?? "enforce";

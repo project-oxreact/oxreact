@@ -13,7 +13,9 @@ evidence under the release criteria in `oxreact-aot.md`.
 `.github/workflows/aot.yml` is `workflow_dispatch` only. It accepts:
 
 - `gate_mode` — `report` (default) records the M8 verdict even when evidence is
-  missing; `enforce` exits nonzero unless every required criterion passes.
+  missing. `enforce` requires release readiness, including the previous run.
+  This workflow evaluates only the current dispatch, so use `report` to
+  collect evidence and enforce the pair separately.
 - `full_compatibility` runs the pinned Chromium comparisons, React
   checkouts and all 12 M8 lanes for each platform. The default is off.
   It increases the job timeout from 100 to 260 minutes. The workflow
@@ -193,6 +195,9 @@ node scripts/aot/release-evidence.mjs \
 Recorded evidence (`oxreact-aot-release-evidence/1`):
 
 - Host platform and architecture, Node/Rust/Cargo versions.
+- On GitHub Actions, `source.workflowRun` records `id`, `number` and `workflow`
+  from `GITHUB_RUN_ID`, `GITHUB_RUN_NUMBER` and `GITHUB_WORKFLOW`. All three
+  platform jobs must record the same values. Local runs omit this field.
 - Read-only git revision and SHA-256 digests of `Cargo.lock`,
   `package-lock.json` and `rust-toolchain.toml`; the gate requires these to
   agree across platforms.
@@ -383,21 +388,62 @@ beside each platform's `evidence.json`. The gate requires them even when
 the paired report was supplied explicitly. A missing report or older
 installation report without a template digest blocks promotion.
 
-`--evidence-dir` is scanned for `<platform>/{evidence,smoke,rollback}.json` and
-for top-level external reports (`audit.json`, `matrix.json`, `benchmark.json`,
-`accessibility.json`, `signing.json`) plus optional feature reports under
-`features/`. Explicit `--evidence`, `--smoke`, `--rollback`, `--audit`,
-`--matrix`, `--benchmark`, `--accessibility`, `--signing`, `--feature` and
-`--claim` flags override or augment discovery. Verdicts are `pass` (all required
-criteria pass), `fail` (a check failed, malformed input, or a failing lane /
-case / signature), or `blocked` (required evidence missing or skipped). The
-report (`oxreact-aot-release-gate/1`) lists every criterion with details,
-failures, missing evidence, input hashes, limitations and `sizeObjective50Met`
-(reported separately from the gate). In `enforce` mode the process exits `0`
-for pass, `1` for fail and `2` for blocked; `report` mode always exits `0` after
-writing the report.
+The gate scans each platform directory for the paired build, smoke,
+rollback, audit, compatibility matrix, traces, accessibility, benchmark
+and signing reports. Keep feature claims in `features.json` or
+`feature-claims.json` at the run root and reports in `features/`. Explicit
+file options supplement the current directory only.
 
-Criteria map to the M8 release checks:
+### Checking two consecutive runs
+
+Collect two consecutive full workflow dispatches from the same revision.
+Keep the original platform artifacts for each dispatch in a separate
+directory. For example, `run-41/linux-x64/evidence.json` and
+`run-42/linux-x64/evidence.json` belong to different runs. Add the matching
+hardware benchmarks and production signing reports to **each** directory.
+Evaluate the pair in chronological order.
+
+```sh
+node scripts/with-timeout.mjs 120 node scripts/aot/release-gate.mjs \
+  --previous-run-dir target/aot-release/run-41 \
+  --evidence-dir target/aot-release/run-42 \
+  --mode enforce --out target/aot-release/gate.json
+```
+
+The evaluator reruns the checks on the original files. A saved `gate.json`
+cannot establish a previous run. For longer histories, repeat
+`--evidence-dir` from oldest to newest or list the directories with
+`--run-dir`. Only the consecutive passing runs ending at the current run
+count. `--required-clean-runs` can raise the minimum above two.
+
+| Evidence | What the gate requires for readiness |
+| --- | --- |
+| Coverage | Linux x64, macOS arm64 and Windows x64 all pass. A narrower `--platforms` selection is diagnostic only. Each platform reports all 18 packaged outcomes, the installation rehearsal, native and Node WPT results and the complete M8 lanes. |
+| Identity | Within a run all three platform reports identify one workflow dispatch. Across runs the workflow name stays the same, the run ID increases and the workflow number advances by one. A rerun of the same dispatch or an omitted intervening dispatch breaks the sequence. |
+| Candidate | The required platforms, feature claims, full Git revision, lockfile digests, compact variant and per-platform compact and V8 runtime digests agree. The matrix and benchmark identify that revision and the same compact variant. |
+| Freshness | For each platform, the build, smoke, rollback, source and bytecode traces, matrix and benchmark each have a single UTC `generatedAt` timestamp that advances between runs. The gate also compares case and lane durations, trace timings and benchmark first-frame measurements. Replaying those measurements with new timestamps blocks readiness. |
+
+The JSON report separates the current `verdict` from `releaseReadiness.status`.
+A passing single run can still have `blocked` readiness. Inspect
+`releaseReadiness.blockers` and `releaseReadiness.runs` for the reason.
+
+| Outcome | `--mode enforce` exit | `--mode report` exit |
+| --- | --- | --- |
+| Current run passes and release is ready | 0 | 0 |
+| Current run fails a required check | 1 | 0 |
+| Missing evidence or insufficient clean history | 2 | 0 |
+
+Report mode returns zero after a successful evaluation, including when
+checks fail. Argument or I/O errors can still produce a nonzero exit.
+`promotionAllowed` is true only for a ready release. The evaluator always
+sets `replacesDefault` to false and leaves V8 as the default.
+
+These checks detect duplicate or inconsistent records. They rely on a
+trusted source for the downloaded artifacts. The evaluator cannot
+authenticate workflow metadata or detect arbitrary changes to all raw
+observations. Preserve the original artifacts and their provenance.
+
+### M8 criteria
 
 | Criterion id | Required evidence |
 | --- | --- |
@@ -419,20 +465,18 @@ Criteria map to the M8 release checks:
 | `safety-and-portability` | Smoke negatives, rollback rehearsal, matrix negatives, and at least one platform smoke run with `gpuAdapter: "software"`. Malformed artifact rejection, clean shutdown, software GPU fallback and previous-version recovery are required. |
 | `signed-artifacts` | A production signing report (`oxreact-aot-release-signing/1`) with `production: true`, `signed: true`, `verified: true`, `ephemeral` not true, and a verified ML-DSA-65 signature plus SHA-256 for every required platform. Missing => blocked. |
 | `feature-<id>` | For each claimed feature (`--claim` or `features.json` / `feature-claims.json` claims list), a report with schema `oxreact-aot-feature-evidence/1`, matching `feature`, `ok: true`, and any `criteria` all passing. Unknown claims fail closed. Unclaimed features are reported `not-claimed`. |
-| `release readiness (report field)` | `releaseReadiness` is distinct from the individual run verdict: it requires two consecutive clean runs (`--previous-run-dir`/`--run-dir` or multiple evidence dirs) whose required platforms, git revision, lockfiles and compact/reference artifact digests bind consistently. One clean run has `verdict: "pass"` but `releaseReadiness.ready: false`; non-consecutive, failing or stale-binding runs are not ready. `promotionAllowed` is true only when the current run passes and release readiness is met; `replacesDefault` is always false. |
 
-The `compact-runtime` feature is the base compact runtime and its status is the
-aggregate of the required criteria. `promotionAllowed` is true only when the
-gate verdict is `pass`; the script never changes defaults and always reports
-`replacesDefault: false`.
+The `compact-runtime` feature reports the aggregate result of the current
+run. The gate reports the 50% runtime size objective separately in
+`sizeObjective50Met`.
 
 ## Supplying external evidence for a real M8 evaluation
 
 The workflow itself collects paired build evidence, smoke/negative tests,
 rollback fixtures, ephemeral fixture signing/install/update/rollback and the
-platform V8-exclusion audit. The heavier compatibility and benchmark harnesses
-and production signing are supplied as JSON reports in the evidence directory or
-through the explicit flags:
+platform V8-exclusion audit. Enable full compatibility to collect the matrix
+and trace reports. Supply the hardware benchmark and production signing
+reports separately. Each run needs the following evidence.
 
 - **V8 audit**: the workflow already generates
   `target/aot-release/<platform>/audit.json` with `release-audit.mjs collect`.
@@ -475,7 +519,7 @@ through the explicit flags:
 
 - The workflow matrix currently covers `linux-x64`, `darwin-arm64` and
   `win32-x64`; other supported architectures are not included by default (the
-  gate accepts `--platforms` for a different required set).
+  gate accepts `--platforms` for scoped diagnostics).
 - The full compatibility run is optional. Supply external matrix reports
   when it is disabled. Windowed hardware benchmarks and production signing
   evidence must always come from separate runs. Missing evidence blocks

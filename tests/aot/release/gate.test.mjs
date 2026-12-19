@@ -200,21 +200,35 @@ function matrixReport(overrides = {}, platform = PLATFORM) {
     status: "passing",
     versions: ["18.3.1", "19.0.0", "19.3.1"].map((version) => ({
       version,
-      nodeLane: { executed: true },
-      runtimeLane: { executed: true },
+      nodeLane: { executed: true, status: "passing" },
+      runtimeLane: { executed: true, status: "passing" },
     })),
   };
+  for (const [lane, files] of [["wpt-dom", 90], ["wpt-ui", 362], ["wpt-canvas", 66]]) {
+    Object.assign(lanes[lane], { engine: "native", expectedFiles: files, totalFiles: files });
+  }
+  lanes["wpt-ui"].nodeLane = { status: "passing", expectedFiles: 16, totalFiles: 16 };
+  Object.assign(lanes["wpt-scrollbars"], {
+    engine: "native", expectedHarnessFiles: 38, harnessFiles: 38, expectedPairs: 57, pairsTotal: 57,
+  });
+  for (const [lane, total] of [["react-apps", 3], ["interactive-apps", 2], ["library-apps", 14], ["workbench", 1]]) {
+    Object.assign(lanes[lane], { total, passed: total, apps: Array.from({ length: total }, () => ({ pass: true })) });
+  }
+  Object.assign(lanes.frames, {
+    framePreview: { pass: true }, iframesReftest: { pass: true },
+    compatTests: ["frame-focus.test.mjs", "frame-menu.test.mjs"].map(file => ({ file, pass: true })),
+  });
   lanes.excalidraw = {
     status: "passing",
     submodule: { clean: true, matchesTag: true },
     packaging: { pass: true },
-    e2e: { status: "passing" },
-    scenes: { status: "passing" },
+    e2e: { status: "passing", domComparison: { total: 20, matched: 20 }, engines: { native: { passed: 20 } } },
+    scenes: { status: "passing", total: 10, passed: 10 },
   };
   lanes.negatives = {
     status: "passing",
-    cases: [{ id: "aot-truncated-pack", category: "aot-corruption", compact: { ran: true, pass: true } }],
-    aotLiveRuntimeChecks: 1,
+    cases: Array.from({ length: 6 }, (_, i) => ({ id: `aot-${i}`, pass: true, category: "aot-corruption", compact: { ran: true } })),
+    total: 6, passed: 6, aotLiveRuntimeChecks: "6/6",
   };
   return {
     schemaVersion: 1,
@@ -229,6 +243,7 @@ function matrixReport(overrides = {}, platform = PLATFORM) {
     trackedResults: { unchanged: true },
     gates: {
       milestone: "M8",
+      requireComplete: true,
       verdict: "pass",
       scopedVerdict: "pass",
       promotionVerdict: "pass",
@@ -441,6 +456,47 @@ function writeCompleteEvidence(t, { skip = [], mutations = {}, platforms = [PLAT
   return dir;
 }
 
+const DESKTOPS = Object.keys(PLATFORM_SPECS);
+
+function updateReport(dir, platform, name, edit) {
+  const file = path.join(dir, platform, name + ".json");
+  const report = JSON.parse(fs.readFileSync(file, "utf8"));
+  edit(report);
+  writeJson(file, report);
+}
+
+// Model the separate harness executions in two actual workflow dispatches.
+// Artifacts are stable, measured observations and generation times advance.
+function writeReleaseRun(t, number, { revision = "a".repeat(40), platforms = DESKTOPS } = {}) {
+  const dir = writeCompleteEvidence(t, { platforms });
+  const generatedAt = new Date(Date.UTC(2026, 11, 1, number)).toISOString();
+  const workflowRun = { id: String(5000 + number), number: String(number), workflow: "AOT release" };
+  for (const platform of platforms) {
+    for (const name of ["evidence", "smoke", "rollback", "traces-source", "traces-bytecode", "benchmark", "matrix"]) {
+      updateReport(dir, platform, name, report => {
+        report.generatedAt = generatedAt;
+        if (name === "evidence") Object.assign(report.source, { gitRevision: revision, workflowRun });
+        if (name === "smoke" || name === "rollback") {
+          report.cases.forEach((item, i) => { item.durationMs = number + i; });
+        }
+        if (name.startsWith("traces-")) {
+          report.gitRevision = report.environment.gitRevision = revision;
+          report.stageTimings = { counter: { totalRunMs: number + 100 } };
+        }
+        if (name === "matrix") {
+          report.environment = { repoCommit: revision };
+          report.lanes["wpt-ui"].durationMs = number + 100;
+        }
+        if (name === "benchmark") {
+          report.environment.git = { head: revision };
+          report.workloads = { startupCold: { baseline: { firstPresentedFrameMs: { median: number + 50 } } } };
+        }
+      });
+    }
+  }
+  return dir;
+}
+
 const BASE_GATE_OPTIONS = {
   "evidence-dir": undefined,
   evidence: [],
@@ -468,9 +524,9 @@ test("M8 gate passes when every required criterion has complete passing evidence
   assert.equal(report.releaseReady, false);
   assert.equal(report.releaseReadiness.ready, false);
   assert.equal(report.releaseReadiness.status, "blocked");
-  assert.equal(report.releaseReadiness.consecutiveCleanRuns, 1);
+  assert.equal(report.releaseReadiness.consecutiveCleanRuns, 0);
   assert.equal(report.releaseReadiness.requiredCleanRuns, 2);
-  assert.equal(report.cleanRunCount, 1);
+  assert.equal(report.cleanRunCount, 0);
   assert.ok(report.releaseReadiness.blockers.some((line) => /2 consecutive clean runs/.test(line)));
   assert.equal(report.replacesDefault, false);
   assert.equal(report.sizeObjective50Met, true);
@@ -506,37 +562,56 @@ test("gate CLI report mode succeeds while enforce mode exits 2 for blocked evide
     "--platforms", PLATFORM,
     "--out", path.join(dir, "cli-gate.json"),
   ];
-  const reportMode = spawnSync(process.execPath, [...common, "--mode", "report"], { encoding: "utf8" });
+  const reportMode = spawnSync(process.execPath, [...common, "--mode", "report"], { timeout: 10_000, encoding: "utf8" });
   assert.equal(reportMode.status, 0, reportMode.stderr);
   assert.match(reportMode.stdout, /release gate: BLOCKED/);
-  const enforceMode = spawnSync(process.execPath, [...common, "--mode", "enforce"], { encoding: "utf8" });
+  const enforceMode = spawnSync(process.execPath, [...common, "--mode", "enforce"], { timeout: 10_000, encoding: "utf8" });
   assert.equal(enforceMode.status, 2, enforceMode.stderr);
   assert.match(enforceMode.stdout, /release gate: BLOCKED/);
-  const passingDir = writeCompleteEvidence(t);
-  const priorDir = writeCompleteEvidence(t);
+  const passingDir = writeReleaseRun(t, 2);
+  const priorDir = writeReleaseRun(t, 1);
   const singlePassing = spawnSync(
     process.execPath,
-    [script, "--evidence-dir", passingDir, "--platforms", PLATFORM, "--mode", "enforce", "--out", path.join(passingDir, "single-gate.json")],
-    { encoding: "utf8" },
+    [script, "--evidence-dir", passingDir, "--mode", "enforce", "--out", path.join(passingDir, "single-gate.json")],
+    { timeout: 10_000, encoding: "utf8" },
   );
   assert.equal(singlePassing.status, 2, "one clean run is blocked until two consecutive clean runs exist");
   assert.match(singlePassing.stdout, /release gate: PASS/);
   assert.match(singlePassing.stdout, /release readiness: BLOCKED/);
   const passing = spawnSync(
     process.execPath,
-    [script, "--evidence-dir", passingDir, "--run-dir", priorDir, "--platforms", PLATFORM, "--mode", "enforce", "--out", path.join(passingDir, "gate.json")],
-    { encoding: "utf8" },
+    [script, "--evidence-dir", passingDir, "--run-dir", priorDir, "--mode", "enforce", "--out", path.join(passingDir, "gate.json")],
+    { timeout: 10_000, encoding: "utf8" },
   );
   assert.equal(passing.status, 0, passing.stderr || passing.stdout);
   assert.match(passing.stdout, /release gate: PASS/);
   assert.match(passing.stdout, /release readiness: READY/);
   const repeated = spawnSync(
     process.execPath,
-    [script, "--evidence-dir", priorDir, "--evidence-dir", passingDir, "--platforms", PLATFORM, "--mode", "enforce", "--out", path.join(passingDir, "repeated-gate.json")],
-    { encoding: "utf8" },
+    [script, "--evidence-dir", priorDir, "--evidence-dir", passingDir, "--mode", "enforce", "--out", path.join(passingDir, "repeated-gate.json")],
+    { timeout: 10_000, encoding: "utf8" },
   );
   assert.equal(repeated.status, 0, repeated.stderr || repeated.stdout);
   assert.match(repeated.stdout, /release readiness: READY/);
+
+  const duplicate = tempDir(t);
+  fs.cpSync(passingDir, duplicate, { recursive: true });
+  for (const [mode, exit] of [["enforce", 2], ["report", 0]]) {
+    const replay = spawnSync(process.execPath,
+      [script, "--previous-run-dir", duplicate, "--evidence-dir", passingDir, "--mode", mode, "--json"],
+      { timeout: 10_000, encoding: "utf8" });
+    assert.equal(replay.status, exit, replay.stderr);
+    const gate = JSON.parse(replay.stdout);
+    assert.equal(gate.verdict, "pass");
+    assert.equal(gate.releaseReadiness.status, "blocked");
+    assert.equal(gate.promotionAllowed, false);
+  }
+  updateReport(passingDir, "win32-x64", "apps/packaged", rows => { rows[17].passed = false; });
+  const failed = spawnSync(process.execPath,
+    [script, "--previous-run-dir", priorDir, "--evidence-dir", passingDir, "--mode", "enforce"],
+    { timeout: 10_000, encoding: "utf8" });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, /win32-x64 excalidraw C absent or failed/);
 });
 
 test("failing smoke, matrix, benchmark and signing evidence produces a fail verdict", async (t) => {
@@ -907,95 +982,106 @@ test("incomplete or invalid benchmark binding blocks every benchmark criterion g
   assert.equal(gate.promotionAllowed, false);
 });
 
-test("passing two-platform complete evidence is clean but still needs two consecutive clean runs", async (t) => {
-  const platforms = ["linux-x64", "darwin-arm64"];
-  const options = { ...BASE_GATE_OPTIONS, platforms: platforms.join(",") };
-  const first = writeCompleteEvidence(t, { platforms });
-  const single = await evaluateReleaseGate({ ...options, "evidence-dir": first });
-  assert.equal(single.verdict, "pass", JSON.stringify(single.criteria.filter((criterion) => criterion.status !== "pass"), null, 2));
-  assert.equal(single.releaseReadiness.ready, false);
-  assert.equal(single.releaseReadiness.consecutiveCleanRuns, 1);
-  assert.equal(single.promotionAllowed, false);
-
-  const second = writeCompleteEvidence(t, { platforms });
-  const ready = await evaluateReleaseGate({ ...options, "evidence-dir": second, "previous-run-dir": first });
-  assert.equal(ready.verdict, "pass");
-  assert.equal(ready.releaseReadiness.ready, true);
-  assert.equal(ready.releaseReadiness.status, "ready");
-  assert.equal(ready.releaseReadiness.consecutiveCleanRuns, 2);
-  assert.equal(ready.releaseReadiness.bindingConsistent, true);
-  assert.equal(ready.releaseReadiness.runs.length, 2);
-  assert.equal(ready.promotionAllowed, true);
-  assert.equal(ready.replacesDefault, false);
-
-  const weakened = await evaluateReleaseGate({
-    ...options,
-    "evidence-dir": first,
-    "required-clean-runs": 1,
-  });
-  assert.equal(weakened.releaseReadiness.requiredCleanRuns, 2, "cannot weaken the two-run requirement");
-  assert.equal(weakened.releaseReadiness.ready, false);
+test("a partial platform set remains diagnostic even after two passing runs", async t => {
+  for (const platforms of [[PLATFORM], ["linux-x64", "darwin-arm64"]]) {
+    const runDirs = [1, 2].map(n => writeReleaseRun(t, n, { platforms }));
+    const report = await evaluateReleaseGate({ runDirs, platforms });
+    assert.equal(report.verdict, "pass");
+    assert.equal(report.releaseReadiness.status, "blocked");
+    assert.equal(report.cleanRunCount, 0);
+    assert.match(report.releaseReadiness.blockers.join(" "), /all three desktop platforms/);
+    assert.equal(report.promotionAllowed, false);
+  }
 });
 
-test("release readiness rejects non-consecutive, failing and stale-binding runs", async (t) => {
-  const first = writeCompleteEvidence(t);
-  const second = writeCompleteEvidence(t);
-  // Non-consecutive: clean, failing, clean -> only one clean run at the end.
-  const failingBenchmark = benchmarkReport();
-  failingBenchmark.gates.relative.startupCold.status = "fail";
-  const failingDir = writeCompleteEvidence(t, { mutations: { benchmark: failingBenchmark } });
-  const nonConsecutive = await evaluateReleaseGate({
-    ...BASE_GATE_OPTIONS,
-    runDirs: [first, failingDir, second],
-  });
-  assert.equal(nonConsecutive.releaseReadiness.ready, false);
-  assert.equal(nonConsecutive.releaseReadiness.consecutiveCleanRuns, 1);
-  assert.equal(nonConsecutive.promotionAllowed, false);
-  assert.ok(nonConsecutive.releaseReadiness.blockers.some((line) => /consecutive clean run/.test(line)));
+test("only consecutive fully evaluated desktop runs with matching artifacts count", async t => {
+  const first = writeReleaseRun(t, 1);
+  const second = writeReleaseRun(t, 2);
+  const third = writeReleaseRun(t, 3);
+  const single = await evaluateReleaseGate({ runDirs: [first], "required-clean-runs": 1 });
+  assert.equal(single.verdict, "pass");
+  assert.equal(single.requiredCleanRuns, 2);
+  assert.equal(single.cleanRunCount, 1);
+  assert.equal(single.promotionAllowed, false);
+  const pair = await evaluateReleaseGate({ runDirs: [first, second] });
+  assert.equal(pair.promotionAllowed, true, JSON.stringify(pair.readiness.blockers));
+  assert.equal(pair.releaseReady, true);
+  assert.equal(pair.cleanRunCount, 2);
+  assert.equal(pair.replacesDefault, false);
+  const triple = await evaluateReleaseGate({ runDirs: [first, second, third], requiredCleanRuns: 3 });
+  assert.equal(triple.promotionAllowed, true);
+  assert.equal(triple.cleanRunCount, 3);
 
-  // Latest failing run: not ready and readiness status fail.
-  const latestFailing = await evaluateReleaseGate({
-    ...BASE_GATE_OPTIONS,
-    "evidence-dir": failingDir,
-    "previous-run-dir": second,
-  });
-  assert.equal(latestFailing.verdict, "fail");
-  assert.equal(latestFailing.releaseReadiness.ready, false);
-  assert.equal(latestFailing.releaseReadiness.status, "fail");
-  assert.equal(latestFailing.releaseReadiness.consecutiveCleanRuns, 0);
-  assert.equal(latestFailing.promotionAllowed, false);
-
-  // Two individually clean runs bound to different git revisions cannot be ready.
-  const staleDir = writeCompleteEvidence(t);
-  const spec = platformSpec();
-  for (const name of ["traces-source.json", "traces-bytecode.json", "accessibility.json", "evidence.json"]) {
-    const file = name === "accessibility.json"
-      ? writeJson(path.join(staleDir, PLATFORM, name), accessibilityReport())
-      : null;
-    if (name === "accessibility.json") {
-      const report = JSON.parse(fs.readFileSync(file, "utf8"));
-      report.gitRevision = "e".repeat(40);
-      fs.writeFileSync(file, JSON.stringify(report, null, 2));
-      continue;
-    }
-    const filePath = path.join(staleDir, PLATFORM, name);
-    const report = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    if (name === "evidence.json") report.source.gitRevision = "e".repeat(40);
-    else {
-      report.gitRevision = "e".repeat(40);
-      report.environment.gitRevision = "e".repeat(40);
-    }
-    fs.writeFileSync(filePath, JSON.stringify(report, null, 2));
+  for (const runDirs of [[second, first], [first, third], [first, first]]) {
+    const result = await evaluateReleaseGate({ runDirs });
+    assert.equal(result.verdict, "pass");
+    assert.equal(result.cleanRunCount, 1);
+    assert.equal(result.promotionAllowed, false);
   }
-  const stale = await evaluateReleaseGate({
-    ...BASE_GATE_OPTIONS,
-    "evidence-dir": staleDir,
-    "previous-run-dir": first,
-  });
-  assert.equal(stale.releaseReadiness.ready, false);
-  assert.equal(stale.releaseReadiness.bindingConsistent, false);
-  assert.equal(stale.promotionAllowed, false);
-  assert.ok(stale.releaseReadiness.blockers.some((line) => /do not bind the same source\/artifacts/.test(line)));
+  const changed = writeReleaseRun(t, 2, { revision: "e".repeat(40) });
+  const stale = await evaluateReleaseGate({ runDirs: [first, changed] });
+  assert.equal(stale.verdict, "pass");
+  assert.equal(stale.readiness.bindingConsistent, false);
+  assert.match(stale.readiness.blockers.join(" "), /gitRevision differs/);
+
+  updateReport(second, "darwin-arm64", "installation", r => { r.storagePreserved = false; });
+  const failed = await evaluateReleaseGate({ runDirs: [first, second] });
+  assert.equal(failed.readiness.status, "fail");
+  assert.equal(failed.cleanRunCount, 0);
+  const gap = await evaluateReleaseGate({ runDirs: [first, second, third] });
+  assert.equal(gap.verdict, "pass");
+  assert.equal(gap.cleanRunCount, 1);
+  assert.equal(gap.promotionAllowed, false);
+});
+
+test("an internally consistent rebuild of the same commit resets the clean run count", async t => {
+  const first = writeReleaseRun(t, 1);
+  const second = writeReleaseRun(t, 2);
+  const linux = path.join(second, PLATFORM);
+  for (const file of fs.readdirSync(linux, { recursive: true })) {
+    if (!file.endsWith(".json")) continue;
+    const name = path.join(linux, file);
+    fs.writeFileSync(name, fs.readFileSync(name, "utf8").replaceAll(COMPACT_SHA, "7".repeat(64)));
+  }
+  const result = await evaluateReleaseGate({ runDirs: [first, second] });
+  assert.equal(result.verdict, "pass");
+  assert.equal(result.cleanRunCount, 1);
+  assert.equal(result.promotionAllowed, false);
+  assert.match(result.readiness.blockers.join(" "), /linux-x64 compactSha256 differs/);
+});
+
+test("workflow identity, per-stage times and measurements prevent relabeled replay", async t => {
+  const first = writeReleaseRun(t, 1);
+  const second = writeReleaseRun(t, 2);
+  for (const [name, edit, reason] of [
+    ["evidence", r => { delete r.source.workflowRun; }, /workflow run identity/],
+    ["evidence", r => { r.source.workflowRun.id = "9"; }, /different workflow run/],
+    ["matrix", r => { r.generatedAt = "invalid"; }, /dated matrix/],
+    ["matrix", r => { r.gates.requireComplete = false; }, /complete native compatibility/],
+    ["matrix", r => { r.lanes.frames.compatTests = {}; }, /complete native compatibility/],
+    ["benchmark", r => { r.artifacts.candidate.variant = "D"; }, /same compact variant/],
+    ["matrix", r => { delete r.lanes["wpt-ui"].nodeLane; }, /complete native compatibility/],
+    ["matrix", r => { r.lanes["wpt-canvas"].engine = "chromium"; }, /complete native compatibility/],
+    ["matrix", r => { r.generatedAt = "2026-12-01T01:00:00.000Z"; }, /timestamp did not advance/],
+    ["benchmark", r => { r.workloads.startupCold.baseline.firstPresentedFrameMs.median = 51; }, /observations were replayed/],
+    ["traces-source", r => { delete r.stageTimings; }, /dated source/],
+    ["smoke", r => { r.cases.forEach(c => c.durationMs--); }, /observations were replayed/],
+    ["rollback", r => { r.cases.forEach(c => c.durationMs--); }, /observations were replayed/],
+  ]) {
+    const dir = tempDir(t);
+    fs.cpSync(second, dir, { recursive: true });
+    updateReport(dir, "darwin-arm64", name, edit);
+    const result = await evaluateReleaseGate({ runDirs: [first, dir] });
+    assert.equal(result.verdict, "pass");
+    assert.equal(result.promotionAllowed, false);
+    assert.match(result.readiness.blockers.join(" "), reason);
+  }
+  writeJson(path.join(second, "feature-claims.json"), { features: ["uiir"] });
+  writeJson(path.join(second, "features", "uiir.json"), { schema: SCHEMA.feature, feature: "uiir", ok: true });
+  const claimed = await evaluateReleaseGate({ runDirs: [first, second] });
+  assert.equal(claimed.verdict, "pass");
+  assert.equal(claimed.promotionAllowed, false);
+  assert.match(claimed.readiness.blockers.join(" "), /claims differ/);
 });
 
 test("accessibility evidence must be platform-bound and cannot certify another platform", async (t) => {
@@ -1138,25 +1224,18 @@ test("trace coverage requires source and bytecode reports bound on every require
   assert.ok(fixtureCriterion.missingEvidence.some((line) => /interaction-a11y/.test(line)));
 });
 
-test("release readiness rejects duplicate run paths and accepts a distinct prior gate report", async (t) => {
-  const first = writeCompleteEvidence(t);
-  const single = await evaluateReleaseGate({ ...BASE_GATE_OPTIONS, "evidence-dir": first });
-  assert.equal(single.verdict, "pass");
-  const gatePath = writeJson(path.join(tempDir(t), "prior-gate.json"), single);
-  const fromReport = await evaluateReleaseGate({
-    ...BASE_GATE_OPTIONS,
-    "evidence-dir": first,
-    "previous-run-dir": gatePath,
-  });
-  assert.equal(fromReport.releaseReadiness.ready, true, JSON.stringify(fromReport.releaseReadiness));
-  assert.equal(fromReport.promotionAllowed, true);
-
-  const duplicate = await evaluateReleaseGate({
-    ...BASE_GATE_OPTIONS,
-    "evidence-dir": first,
-    "previous-run-dir": first,
-  });
-  assert.equal(duplicate.releaseReadiness.ready, false);
-  assert.equal(duplicate.promotionAllowed, false);
-  assert.ok(duplicate.releaseReadiness.blockers.some((line) => /duplicate run path/.test(line)));
+test("prior gate summaries cannot substitute for original evidence even when genuine", async t => {
+  const first = writeReleaseRun(t, 1);
+  const second = writeReleaseRun(t, 2);
+  const prior = await evaluateReleaseGate({ "evidence-dir": first });
+  const copy = await evaluateReleaseGate({ "evidence-dir": second });
+  const forged = { ...prior, criteria: [{ id: "fake", status: "pass" }], promotionAllowed: true };
+  for (const summary of [prior, copy, forged]) {
+    const file = writeJson(path.join(tempDir(t), "renamed.json"), summary);
+    const result = await evaluateReleaseGate({ "previous-run-dir": file, "evidence-dir": second });
+    assert.equal(result.verdict, "pass");
+    assert.equal(result.promotionAllowed, false);
+    assert.equal(result.cleanRunCount, 1);
+    assert.match(result.readiness.blockers.join(" "), /original evidence directory/);
+  }
 });
