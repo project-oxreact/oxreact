@@ -11,15 +11,22 @@ import { fileURLToPath } from "node:url";
 import {
   FIXTURES,
   PLATFORMS,
+  REQUIRED_LOCKFILES,
   SCHEMA,
   VARIANTS,
   buildDesktopSizeReport,
 } from "../../../scripts/aot/desktop-size.mjs";
+import {
+  currentCheckoutLockDrift,
+  hasDesktopEvidence,
+  matchingHistoricalLocks,
+  realEvidenceDir,
+} from "./desktop-locks.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const scriptPath = path.join(repoRoot, "scripts/aot/desktop-size.mjs");
 const goldenPath = path.join(repoRoot, "tests/aot/ledger/desktop-size.report.json");
-const realEvidence = path.join(repoRoot, "target/aot/gates");
+const realEvidence = realEvidenceDir;
 
 const sha = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const tempRoot = () => {
@@ -37,11 +44,12 @@ const platformInfo = {
 };
 
 function lockfileBudgets(repoDir, crlfOnWindows) {
-  const files = {
-    "Cargo.lock": "version = 4\nlock-line\n",
-    "package-lock.json": "{\"lockfileVersion\":3}\n",
-    "rust-toolchain.toml": "[toolchain]\nchannel = \"1.98.1\"\n",
-  };
+  const files = Object.fromEntries(REQUIRED_LOCKFILES.map((name) => {
+    if (name === "Cargo.lock") return [name, "version = 4\nlock-line\n"];
+    if (name === "package-lock.json") return [name, "{\"lockfileVersion\":3}\n"];
+    if (name === "rust-toolchain.toml") return [name, "[toolchain]\nchannel = \"1.98.1\"\n"];
+    return [name, `${name} synthetic lockfile\n`];
+  }));
   fs.mkdirSync(repoDir, { recursive: true });
   const raw = {};
   for (const [name, text] of Object.entries(files)) {
@@ -223,25 +231,54 @@ function assertFails(env, label) {
   return report;
 }
 
-test("real downloaded 3-platform evidence produces the sanitized measured report", {
+test("real downloaded 3-platform evidence requires exact original locks and rejects drifted default locks", {
   timeout: 60_000,
 }, (t) => {
-  const inputs = PLATFORMS.flatMap((platformId) => [
-    path.join(realEvidence, platformId, "evidence.json"),
-    path.join(realEvidence, platformId, "apps", "fixtures.json"),
-    path.join(realEvidence, platformId, "installation.json"),
-  ]);
-  const available = inputs.every((file) => fs.existsSync(file));
-  if (!available) return t.skip("requires the three downloaded desktop CI reports");
+  if (!hasDesktopEvidence(realEvidence, PLATFORMS)) {
+    return t.skip("requires the three downloaded desktop CI reports");
+  }
   const dir = tempRoot();
-  try {
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const drift = currentCheckoutLockDrift(realEvidence, PLATFORMS);
+
+  // The default validator (no explicit repo root) always uses the current
+  // checkout. Agreed historical evidence must not override drifted locks.
+  const defaultResult = spawnSync(process.execPath, [
+    scriptPath, "--evidence-dir", realEvidence, "--out", path.join(dir, "default.json"),
+  ], { cwd: repoRoot, encoding: "utf8", timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
+  const defaultReport = JSON.parse(defaultResult.stdout);
+  if (!drift.matches) {
+    assert.notEqual(defaultResult.status, 0, "drifted checkout must reject historical evidence");
+    assert.equal(defaultReport.gate.status, "fail");
+    assert.equal(defaultReport.gate.validation, "fail");
+    assert.equal(defaultReport.gate.provenance, "fail");
+    assert.ok(defaultReport.provenance.errors.some((message) => message.includes("repository lockfile")));
+    for (const name of drift.driftedLockfiles) {
+      assert.ok(defaultReport.gate.reasons.some((reason) => reason.includes(name) && (
+        reason.includes("do not match the repository lockfile") ||
+        reason.includes("entry is missing") ||
+        reason.includes("cannot read repository lockfile"))),
+      `default rejection must identify drifted ${name}`);
+    }
+  } else {
+    assert.equal(defaultResult.status, 0, defaultResult.stderr || defaultResult.stdout.slice(0, 1000));
+    assert.equal(defaultReport.gate.status, "pass");
+  }
+
+  const matched = matchingHistoricalLocks(t, realEvidence, PLATFORMS);
+  if (!matched.available) {
+    return t.skip(matched.reason);
+  }
+  {
     const outPath = path.join(dir, "report.json");
     const result = spawnSync(process.execPath, [
-      scriptPath, "--evidence-dir", realEvidence, "--repo-root", repoRoot, "--out", outPath,
+      scriptPath, "--evidence-dir", realEvidence, "--repo-root", matched.repoRoot, "--out", outPath,
     ], { cwd: repoRoot, encoding: "utf8", timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
     assert.equal(result.status, 0, result.stderr || result.stdout.slice(0, 1000));
     const parsed = JSON.parse(result.stdout);
     assert.deepEqual(JSON.parse(fs.readFileSync(outPath, "utf8")), parsed);
+    assert.equal(JSON.stringify(parsed).includes(matched.repoRoot), false, "report must not leak historical repo path");
+    assert.equal(JSON.stringify(parsed).includes(dir), false, "report must not leak test temp path");
     assert.equal(parsed.schema, SCHEMA);
     assert.equal(parsed.kind, "desktop-size-report");
     assert.equal(parsed.sanitized, true);
@@ -262,7 +299,7 @@ test("real downloaded 3-platform evidence produces the sanitized measured report
     // Provenance: same revision, exact LF/CRLF lockfile equivalence proved.
     assert.equal(parsed.provenance.ok, true);
     assert.equal(parsed.provenance.gitRevision, "edd0c21b9f992b3df9c422dd018f23543454fd4a");
-    for (const lockName of ["Cargo.lock", "package-lock.json", "rust-toolchain.toml"]) {
+    for (const lockName of REQUIRED_LOCKFILES) {
       const lock = parsed.provenance.lockfiles[lockName];
       assert.equal(lock.canonicalLineEnding, "lf");
       assert.equal(lock.platforms["linux-x64"].lineEnding, "lf");
@@ -345,8 +382,6 @@ test("real downloaded 3-platform evidence produces the sanitized measured report
     if (fs.existsSync(goldenPath)) {
       assert.deepEqual(parsed, JSON.parse(fs.readFileSync(goldenPath, "utf8")));
     }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -372,8 +407,49 @@ test("synthetic full 3x18 matrix validates totals, split Mac pack and CRLF prove
     assert.equal(report.provenance.lockfiles["Cargo.lock"].platforms["win32-x64"].lineEnding, "crlf");
     assert.equal(report.provenance.lockfiles["Cargo.lock"].platforms["linux-x64"].lineEnding, "lf");
     assert.equal(report.provenance.lockfiles["Cargo.lock"].platforms["win32-x64"].matchesCanonical, true);
+    assert.deepEqual(Object.keys(report.provenance.lockfiles).sort(), [...REQUIRED_LOCKFILES].sort());
     assert.equal(report.summary.installers["darwin-arm64"].releases[0].imageBytes, 5000);
     assert.equal(report.summary.installers["darwin-arm64"].delta.imageBytes, 100);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("synthetic lockfile drift fails default validation and passes only with exact original locks", () => {
+  const env = createSynthetic();
+  try {
+    const original = env.report();
+    assert.equal(original.gate.status, "pass", JSON.stringify(original.gate.reasons));
+    const driftedLock = "Cargo.lock";
+    const cargoPath = path.join(env.repoDir, driftedLock);
+    const originalCargo = fs.readFileSync(cargoPath);
+    fs.writeFileSync(cargoPath, Buffer.concat([originalCargo, Buffer.from("# drift\n")]));
+    const drifted = env.report();
+    assert.equal(drifted.gate.status, "fail");
+    assert.equal(drifted.gate.validation, "fail");
+    assert.equal(drifted.gate.provenance, "fail");
+    assert.ok(drifted.gate.reasons.some((reason) => reason.includes(driftedLock) &&
+      reason.includes("do not match the repository lockfile")));
+    // Copying the exact original locks to an explicit historical repo restores
+    // reproduction without treating evidence agreement as proof.
+    const exactRepo = path.join(env.root, "exact-old-locks");
+    fs.mkdirSync(exactRepo, { recursive: true });
+    for (const name of REQUIRED_LOCKFILES) {
+      const source = path.join(env.root, "repo", name);
+      fs.writeFileSync(path.join(exactRepo, name), name === driftedLock
+        ? originalCargo
+        : fs.readFileSync(source));
+    }
+    const reproduced = env.report({ repoRoot: exactRepo });
+    assert.equal(reproduced.gate.status, "pass", JSON.stringify(reproduced.gate.reasons));
+    assert.equal(reproduced.provenance.ok, true);
+    // Adding an unrelated new lockfile to the checkout must not disturb proof.
+    fs.writeFileSync(path.join(exactRepo, "future-dependency.lock"), "future\n");
+    assert.equal(env.report({ repoRoot: exactRepo }).gate.status, "pass");
+    fs.rmSync(cargoPath, { force: true });
+    const missing = env.report();
+    assert.equal(missing.gate.status, "fail");
+    assert.ok(missing.gate.reasons.some((reason) => reason.includes("cannot read repository lockfile")));
   } finally {
     env.cleanup();
   }

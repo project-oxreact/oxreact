@@ -33,7 +33,23 @@ pub use window::{
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// WGSL source for `text_coverage(mask, srgb)`, shared by text renderers.
-pub const TEXT_COVERAGE_WGSL: &str = include_str!("../shaders/text_coverage.wgsl");
+/// Match the preblend to the rasterizer used for the grayscale atlas.
+pub const TEXT_COVERAGE_WGSL: &str = if cfg!(target_os = "macos") {
+    concat!(
+        "const text_srgb = false; const text_luma_scale = 0.5; const text_gamma = 140.0 / 64.0; const text_contrast = 0.0;\n",
+        include_str!("../shaders/text_coverage.wgsl")
+    )
+} else if cfg!(target_os = "windows") {
+    concat!(
+        "const text_srgb = true; const text_luma_scale = 1.0; const text_gamma = 1.0; const text_contrast = 1.0;\n",
+        include_str!("../shaders/text_coverage.wgsl")
+    )
+} else {
+    concat!(
+        "const text_srgb = false; const text_luma_scale = 1.0; const text_gamma = 76.0 / 64.0; const text_contrast = 0.2;\n",
+        include_str!("../shaders/text_coverage.wgsl")
+    )
+};
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 

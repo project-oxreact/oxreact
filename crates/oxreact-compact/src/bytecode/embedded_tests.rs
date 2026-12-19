@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crate::{
-    bytecode::{Bytecode, declare_builtin},
+    bytecode::{Bytecode, declare_builtin, test_pack},
     modules::{BOOT, PackLoader, PackResolver},
 };
 use oxreact_assets::Pack;
-#[path = "test_pack.rs"]
-mod test_pack;
 use rquickjs::{
     CatchResultExt, Context, Runtime,
     loader::{ImportAttributes, Loader},

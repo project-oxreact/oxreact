@@ -65,6 +65,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config \
+            fontconfig \
             libfontconfig1-dev \
             libclang-dev \
             mesa-vulkan-drivers \
@@ -230,7 +231,9 @@ jobs:
         shell: bash
         run: |
           export FONTCONFIG_FILE="$PWD/tests/aot/platform/fonts-linux.conf"
-          fc-match -f '%{family}\n' sans-serif | grep -F 'Liberation Sans'
+          for pattern in :family=sans-serif :family=system-ui ''; do
+            fc-match -f '%{family} %{hintstyle}\n' "$pattern" | grep -Fx 'Liberation Sans 1'
+          done
           echo "FONTCONFIG_FILE=$FONTCONFIG_FILE" >> "$GITHUB_ENV"
 
       - name: Select the pinned Windows software adapter for headless comparisons
@@ -338,7 +341,24 @@ jobs:
             --accessibility "$evidence/accessibility.json" || failed=1
           if [ -f "$dir/report.json" ]; then cp "$dir/report.json" "$evidence/matrix.json"; fi
           if [ -f "$dir/summary.md" ]; then cp "$dir/summary.md" "$evidence/matrix.md"; fi
+          if [ "$failed" -ne 0 ]; then
+            node scripts/with-timeout.mjs 60 node scripts/aot/matrix-images.mjs "$dir" "$evidence/matrix-images" || echo "Matrix image capture incomplete"
+          fi
           exit "$failed"
+
+      - name: Verify platform font metrics and text coverage
+        if: ${{ !cancelled() && true && runner.os != 'Linux' && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        env:
+          OXREACT_GPU_TESTS: "1"
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            node scripts/with-timeout.mjs 1500 cargo test --locked --profile dist -p oxreact-text --lib -- directwrite_ windows_metrics_preserve
+            node scripts/with-timeout.mjs 1500 cargo test --locked --profile dist -p oxreact-layout --test static_layout matches_chromium_windows_inline_metrics
+          else
+            node scripts/with-timeout.mjs 1500 cargo test --locked --profile dist -p oxreact-text --lib raster::macos
+          fi
+          node scripts/with-timeout.mjs 1500 cargo test --locked --profile dist -p oxreact-gpu --lib canvas_text_uses_the_foreground_to_correct_glyph_coverage
 
       - name: Remove temporary Windows software adapter registration
         if: ${{ always() && runner.os == 'Windows' && env.OXREACT_REGISTERED_ICD != '' }}
@@ -421,6 +441,14 @@ jobs:
           fi
           node scripts/aot/release-gate.mjs "${args[@]}"
 
+      - name: Retain the measured distribution ledger
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          node scripts/aot/desktop-size.mjs --evidence-dir target/aot-release \
+            --explain-missing --out target/aot-release/desktop-size.json > /dev/null ||
+            test -s target/aot-release/desktop-size.json
+
       - name: Write gate summary
         if: always()
         shell: bash
@@ -454,5 +482,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aot-release-gate
-          path: target/aot-release/gate.json
+          path: |
+            target/aot-release/gate.json
+            target/aot-release/desktop-size.json
           if-no-files-found: warn

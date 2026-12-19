@@ -9,7 +9,7 @@ use super::{
 use oxreact_assets::Pack;
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::Arc,
+    sync::{Arc, Mutex},
     thread,
 };
 
@@ -85,44 +85,57 @@ fn bytes(record: &Record) -> u64 {
     record.bytecode_bytes + record.source_bytes
 }
 
+// A rolling window instead of fixed batches. A large module can occupy
+// one compiler for most of startup. Keep filling the remaining space with
+// independent records as soon as the other compiler releases its input.
 #[derive(Default)]
-struct Lane {
-    cost: u64,
-    jobs: Vec<Job>,
+struct Queue {
+    remaining: VecDeque<Record>,
+    active: u64,
+    paused: bool,
 }
 
-impl Lane {
-    fn verify(&mut self) -> Result<(), String> {
-        for job in &mut self.jobs {
-            job.verified = Verified::check_parallel(&job.image, &job.imports)?;
-            if job.verified.is_none() {
-                break;
-            }
+impl Queue {
+    fn claim(&mut self) -> Option<Record> {
+        if self.paused {
+            return None;
         }
-        Ok(())
+        let room = BATCH_BYTES - self.active;
+        let i = self.remaining.iter().rposition(|r| bytes(r) <= room)?;
+        let record = self.remaining.remove(i)?;
+        self.active += bytes(&record);
+        Some(record)
     }
 }
 
-fn run([mut helper, mut main]: [Lane; 2], modules: &mut Modules) -> Result<(), String> {
-    // Put the largest compiler scratch allocation on the helper. Only
-    // preallocated immutable data and the result cross threads.
-    thread::scope(|scope| {
-        let worker = thread::Builder::new()
-            .name("oxreact-verify".into())
-            .stack_size(4 << 20)
-            .spawn_scoped(scope, || helper.verify());
-        let main_result = main.verify();
-        if let Ok(handle) = worker {
-            handle.join().map_err(|_| "compact verifier failed")??;
+fn drain(pack: &Pack, queue: &Mutex<Queue>, completed: &mut Vec<Job>) -> Result<(), String> {
+    let lock = || queue.lock().map_err(|_| "compact verifier failed");
+    loop {
+        let mut state = lock()?;
+        // If nothing fits, the other compiler owns the outstanding work.
+        // It can drain the tail alone. Never spin or wait on a failed VM.
+        let Some(record) = state.claim() else {
+            return Ok(());
+        };
+        let size = bytes(&record);
+        // Keep file reads and size checks serialized. A bogus pack length
+        // must not multiply unchecked allocations across threads.
+        let mut job = Job::read(pack, record).inspect_err(|_| state.paused = true)?;
+        drop(state);
+
+        // Only ordinary Rust snapshots cross threads. Each compile still
+        // gets a fresh VM and at most half the serial heap.
+        let checked = Verified::check_parallel(&job.image, &job.imports);
+        let mut state = lock()?;
+        state.active -= size;
+        if !matches!(checked, Ok(Some(_))) {
+            // Stop taking records on a mismatch or if the full serial
+            // budget is needed. Only the latter may be retried.
+            state.paused = true;
         }
-        main_result
-    })?;
-    // Failed spawn or a compiler that needs the full budget? finish()
-    // verifies the remaining snapshots serially after the helper exits.
-    for job in helper.jobs.into_iter().chain(main.jobs) {
-        job.finish(modules)?;
+        job.verified = checked?;
+        completed.push(job);
     }
-    Ok(())
 }
 
 pub(super) fn verify(
@@ -133,48 +146,51 @@ pub(super) fn verify(
     let parallel = total >= PARALLEL_MIN
         && records.len() > 1
         && thread::available_parallelism().is_ok_and(|n| n.get() > 1);
-    // Start expensive jobs early, before small snapshots accumulate.
     records.sort_by_key(weight);
-    let mut records = VecDeque::from(records);
+    let mut queue = Queue::default();
     let mut modules = Modules::new();
-    while let Some(record) = records.pop_back() {
-        let mut size = bytes(&record);
-        if !parallel || size >= BATCH_BYTES {
+    for record in records.into_iter().rev() {
+        if !parallel || bytes(&record) >= BATCH_BYTES {
             Job::read(pack, record)?.finish(&mut modules)?;
-            continue;
+        } else {
+            queue.remaining.push_front(record);
         }
-        let mut group = vec![record];
-        while let Some(next) = records.back() {
-            // Fill the tail of a large batch with small independent jobs.
-            let next = if size + bytes(next) <= BATCH_BYTES {
-                records.pop_back().unwrap()
-            } else if records
-                .front()
-                .is_some_and(|r| size + bytes(r) <= BATCH_BYTES)
-            {
-                records.pop_front().unwrap()
-            } else {
-                break;
-            };
-            size += bytes(&next);
-            group.push(next);
+    }
+    if queue.remaining.len() > 1 {
+        let mut helper = Vec::new();
+        let mut main = Vec::new();
+        let shared = Mutex::new(queue);
+        thread::scope(|scope| {
+            let worker = thread::Builder::new()
+                .name("oxreact-verify".into())
+                .stack_size(4 << 20)
+                .spawn_scoped(scope, || drain(pack, &shared, &mut helper));
+            // A failed spawn leaves all records for the calling thread.
+            let result = drain(pack, &shared, &mut main);
+            if let Ok(handle) = worker {
+                handle.join().map_err(|_| "compact verifier failed")??;
+            }
+            result
+        })?;
+        queue = shared.into_inner().map_err(|_| "compact verifier failed")?;
+        // Both compilers have exited. Only now may a pending snapshot
+        // receive the full heap budget, with the original exact checks.
+        for job in helper.into_iter().chain(main) {
+            job.finish(&mut modules)?;
         }
-        let mut lanes = [Lane::default(), Lane::default()];
-        // Read serially. A bogus entry length must not multiply unchecked
-        // file allocations by the number of compilers.
-        for record in group {
-            let lane = lanes.iter_mut().min_by_key(|lane| lane.cost).unwrap();
-            lane.cost += weight(&record);
-            lane.jobs.push(Job::read(pack, record)?);
-        }
-        run(lanes, &mut modules)?;
+    }
+    for record in queue.remaining.into_iter().rev() {
+        Job::read(pack, record)?.finish(&mut modules)?;
     }
     Ok(modules)
 }
 
-#[cfg(test)]
+// The standalone reader harness has its own pack fixtures and adversarial
+// round trips. Run the internal queue tests once in the compact crate.
+#[cfg(all(test, oxreact_dom_table))]
 mod tests {
     use super::*;
+    use crate::bytecode::test_pack;
     use oxreact_assets::AssetBytes;
 
     fn job(source: &[u8], bytes: &[u8]) -> Job {
@@ -187,6 +203,72 @@ mod tests {
             imports: vec![],
             verified: None,
         }
+    }
+
+    fn record(name: &str, source: &[u8], image: &[u8]) -> Record {
+        Record {
+            id: digest(name.as_bytes()),
+            url: name.to_owned(),
+            source_path: None,
+            imports: vec![],
+            artifact: format!("{name}.qbc"),
+            source_bytes: source.len() as u64,
+            source_sha256: digest(source),
+            bytecode_bytes: image.len() as u64,
+            bytecode_sha256: digest(image),
+            cache_key: format::cache_key(name, &digest(source)),
+        }
+    }
+
+    #[test]
+    fn rolling_window_refills_only_released_capacity() {
+        let mut queue = Queue::default();
+        for size in [1, 2, 3, 6] {
+            let mut module = record("/chunk.js", b"", b"");
+            module.bytecode_bytes = size << 20;
+            queue.remaining.push_back(module);
+        }
+        let large = queue.claim().unwrap();
+        let small = queue.claim().unwrap();
+        assert_eq!(bytes(&large), 6 << 20);
+        assert_eq!(bytes(&small), 2 << 20);
+        assert_eq!(queue.active, BATCH_BYTES);
+        assert!(queue.claim().is_none());
+        // Finish the small job while the large one is still compiling.
+        queue.active -= bytes(&small);
+        assert_eq!(bytes(&queue.claim().unwrap()), 1 << 20);
+        assert!(queue.claim().is_none());
+        queue.active -= bytes(&large);
+        assert_eq!(bytes(&queue.claim().unwrap()), 3 << 20);
+        assert!(queue.remaining.is_empty());
+    }
+
+    #[test]
+    fn a_foreign_module_stops_the_queue_without_a_serial_retry() {
+        let source = b"export const value = 1";
+        let bytes = format::compile("/other.js", source).unwrap().bytes;
+        let pack = test_pack::pack(&test_pack::Files::from([
+            ("/lazy.js".into(), source.to_vec()),
+            ("/lazy.js.qbc".into(), bytes.clone()),
+        ]));
+        let queue = Mutex::new(Queue {
+            remaining: VecDeque::from([
+                record("/tail.js", source, &bytes),
+                record("/lazy.js", source, &bytes),
+            ]),
+            ..Queue::default()
+        });
+        let mut done = vec![];
+        let error = drain(&pack, &queue, &mut done).unwrap_err();
+        assert!(
+            error.contains("differs from local compilation of /lazy.js"),
+            "{error}"
+        );
+        assert!(done.is_empty());
+        let mut queue = queue.into_inner().unwrap();
+        assert_eq!(queue.active, 0);
+        assert_eq!(queue.remaining.len(), 1);
+        assert!(queue.claim().is_none());
     }
 
     #[test]
@@ -203,14 +285,33 @@ mod tests {
         assert!(modules.is_empty());
         // A compiler failure in the first job leaves both jobs pending.
         // The full-budget retry is still a real compile and must fail.
-        let mut lane = Lane::default();
-        lane.jobs.push(job(b"const invalid = ;", &bytes));
-        lane.jobs.push(job(source, &bytes));
-        lane.verify().unwrap();
-        assert!(lane.jobs.iter().all(|job| job.verified.is_none()));
-        assert!(lane.jobs.remove(0).finish(&mut modules).is_err());
+        let invalid = b"const invalid = ;";
+        let pack = test_pack::pack(&test_pack::Files::from([
+            ("/invalid.js".into(), invalid.to_vec()),
+            ("/invalid.js.qbc".into(), bytes.clone()),
+            ("/input.js".into(), source.to_vec()),
+            ("/input.js.qbc".into(), bytes.clone()),
+        ]));
+        let queue = Mutex::new(Queue {
+            remaining: VecDeque::from([
+                record("/input.js", source, &bytes),
+                record("/invalid.js", invalid, &bytes),
+            ]),
+            ..Queue::default()
+        });
+        let mut done = vec![];
+        drain(&pack, &queue, &mut done).unwrap();
+        let mut queue = queue.into_inner().unwrap();
+        assert!(queue.paused);
+        assert_eq!(queue.remaining.len(), 1);
+        assert!(queue.claim().is_none());
+        assert_eq!(done.len(), 1);
+        assert!(done[0].verified.is_none());
+        assert!(done.remove(0).finish(&mut modules).is_err());
         assert!(modules.is_empty());
-        lane.jobs.remove(0).finish(&mut modules).unwrap();
+        let tail = Job::read(&pack, queue.remaining.pop_back().unwrap()).unwrap();
+        assert!(tail.verified.is_none());
+        tail.finish(&mut modules).unwrap();
         assert!(modules.contains_key("/input.js"));
     }
 }

@@ -7,13 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use oxreact_assets::Pack;
-use oxreact_compact::CompactDocument;
+use oxreact_compact::{CompactDocument, PreparedPack};
 use oxreact_compositor::{Compositor, FrameMailbox, HitSnapshots, Painter, ScrollOffsets};
 use oxreact_gpu::{CanvasPixels, StaticRenderer};
 use oxreact_paint::CommittedFrame;
 use oxreact_types::{
     DocumentId, NodeId, ScrollOffset,
+    pack::runtime_hooks::RuntimeHooks,
     render::{FrameFocus, FramePainter, FrameTick, ResourceMessage, ResourceSeq, Viewport},
 };
 
@@ -86,23 +86,24 @@ impl Readback {
 
 impl Document {
     pub fn open_with(
-        pack: Arc<Pack>,
+        pack: impl TryInto<PreparedPack, Error: std::fmt::Display>,
         size: Size,
         read: impl Fn(Readback) -> Result<CanvasPixels> + 'static,
         configure: impl FnOnce(&oxreact_compact::bridge::Bridge),
     ) -> Result<(Self, Scene)> {
+        let _open = (cfg!(feature = "developer-tools")
+            && RuntimeHooks::current() != RuntimeHooks::Disabled)
+            .then(|| oxreact_gpu::StartupSpan::new("compact-open"));
         let mut resources = None;
-        #[cfg(feature = "app-runtime")]
-        let native_pack = pack.clone();
-        let doc = CompactDocument::open_configured(
-            pack,
+        let doc = CompactDocument::open_prepared(
+            pack.try_into().map_err(message)?,
             size.width,
             size.height,
             size.scale,
             None,
-            |bridge| {
+            |bridge, _pack| {
                 #[cfg(feature = "app-runtime")]
-                if let Some(dispatcher) = oxreact_compact::native_runtime::start(&native_pack)? {
+                if let Some(dispatcher) = oxreact_compact::native_runtime::start(_pack)? {
                     bridge.set_native(dispatcher);
                 }
                 configure(bridge);
@@ -185,6 +186,13 @@ impl Document {
     ) -> Result<FrameTick> {
         let bridge = self.doc.bridge();
         let last = bridge.tick();
+        // These are CPU document stages. Keep the separate window span,
+        // GPU work and presentation event as the real startup endpoints.
+        let first = cfg!(feature = "developer-tools")
+            && last.sequence == 0
+            && RuntimeHooks::current() != RuntimeHooks::Disabled;
+        let phase = |name| first.then(|| oxreact_gpu::StartupSpan::new(name));
+        let _commit = phase("compact-first-commit");
         let tick = FrameTick {
             sequence: last.sequence + 1,
             vsync,
@@ -193,8 +201,13 @@ impl Document {
             viewport: last.viewport,
         };
         bridge.set_tick(tick);
+        let frame = phase("compact-first-frame-turn");
         self.doc.frame()?;
+        drop(frame);
+        let layout = phase("compact-first-layout");
         bridge.layout()?;
+        drop(layout);
+        let _paint = phase("compact-first-paint");
         let focus = FrameFocus {
             active_document: self.doc.focused_document()?,
             window_active: self.active,

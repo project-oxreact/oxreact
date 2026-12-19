@@ -28,7 +28,8 @@ vendor/stylo/PATCHES.md lists the affected files. They remain under MPL-2.0.
 Linebender Parley Engine 0.13.0, used under MIT, in vendor/parley_engine.
 Commit 32a137efbb228ad0b1c6a46b979dfb55d4584eae. The original MIT and
 Apache-2.0 licence texts remain with the source. See
-vendor/parley_engine/PATCHES.md for the local macOS font metrics change.
+vendor/parley_engine/PATCHES.md for the local macOS and Windows font
+metrics changes.
 
 mac-usernotifications 0.3.1 by Hendrik Sollich, MIT OR Apache-2.0, in
 vendor/mac-usernotifications. From github.com/hoodie/mac-usernotifications

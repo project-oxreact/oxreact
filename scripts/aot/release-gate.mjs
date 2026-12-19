@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkDesktopEvidence } from "./release-desktop.mjs";
+import { buildDesktopSizeReport } from "./desktop-size.mjs";
 
 import {
   DEFAULT_PLATFORMS,
@@ -21,6 +22,7 @@ import {
   hostPlatformId,
   parseArgs,
   readJsonFile,
+  repoRoot,
   sha256Buffer,
   sha256File,
   usageLine,
@@ -1358,17 +1360,80 @@ function validateTraces(criterion, traceFiles, requiredPlatforms, evidenceByPlat
   }
 }
 
-function validateBenchmark(criteria, benchmarkFiles, requiredPlatforms, evidenceByPlatform) {
+// Only the original three-platform inputs can establish size independently.
+// The desktop checker also validates the installer identity and compares each
+// lockfile with this checkout. Never accept a precomputed size summary.
+function validateDesktopSize(size, dir, platforms, paired) {
+  if (!dir || platforms.length !== DEFAULT_PLATFORMS.length ||
+      !DEFAULT_PLATFORMS.every(id => platforms.includes(id)) || !fs.existsSync(dir)) return null;
+  let report;
+  try {
+    report = buildDesktopSizeReport({ evidenceDir: dir });
+  } catch (error) {
+    size.fail(`desktop size validation failed: ${error.message}`);
+    return null;
+  }
+  const { completeDistribution, gate, summary } = report;
+  // Historical ledgers can have a passing executable-only gate.
+  if (!completeDistribution) {
+    size.note("No complete desktop distributionSize records. Executable-only ledgers cannot establish installed size.");
+    return null;
+  }
+  const missing = completeDistribution.missingMeasurements;
+  const reasons = gate.reasons.slice(0, 3).join("; ");
+  if (!completeDistribution.measured || summary.fixtureRuns !== 54) {
+    const first = missing[0];
+    const where = first ? ` (first missing or invalid: ${first.platform}/${first.fixture} ${first.variant})` : "";
+    size.block(`desktop size needs 54 valid distributionSize measurements${where}`);
+    // A missing row elsewhere must not hide an observed regression.
+    for (const id of platforms) {
+      for (const fixture of Object.values(completeDistribution.platforms[id].fixtures)) {
+        if (fixture.gate.bothSmaller === false) size.fail(`${id}: ${fixture.gate.reasons.join("; ")}`);
+      }
+    }
+    if (reasons) size.note(reasons);
+    return null;
+  }
+  if (gate.status !== "pass" || completeDistribution.gate.status !== "pass") {
+    size.fail(`desktop size check failed: ${reasons || "invalid measurements or provenance"}`);
+    return null;
+  }
+  // The comparison tool permits exact LF/CRLF conversion for historical
+  // reports. Release inputs must match the actual checkout byte for byte.
+  for (const [name, lock] of Object.entries(report.provenance.lockfiles)) {
+    const current = sha256File(path.join(repoRoot, name));
+    if (platforms.some(id => lock.platforms[id].rawSha256 !== current)) {
+      size.fail(`desktop size: ${name} differs from the checkout`);
+      return null;
+    }
+  }
+  for (const id of platforms) {
+    const inputs = report.platforms[id].inputs;
+    const file = path.join(dir, id, "evidence.json");
+    if (paired.status !== "pass" || !paired.evidence.some(e => e.path === file && e.sha256 === inputs.evidence.sha256)) {
+      size.fail(`${id}: desktop size requires the same validated paired build evidence`);
+      return null;
+    }
+    for (const [name, key] of [["apps/fixtures.json", "fixtures"], ["installation.json", "installation"]]) {
+      size.evidence.push({ path: path.join(dir, id, name), ...inputs[key] });
+    }
+  }
+  size.pass("54 desktop measurements validated across three platforms. All 18 installed distributions and compressed download proxies are smaller for C than A.");
+  size.note(`50% runtime size objective met across all desktops: ${gate.met50PctRuntimeObjective} (reported separately)`);
+  return gate;
+}
+
+function validateBenchmark(criteria, benchmarkFiles, requiredPlatforms, evidenceByPlatform, desktopSize) {
   const { perf, relative, size } = criteria;
   const all = [perf, relative, size];
+  // Desktop measurements cover absent benchmark files only. Every supplied
+  // benchmark must still pass its own binding and size checks.
+  const needBenchmark = desktopSize ? [perf, relative] : all;
   if (benchmarkFiles.length === 0) {
-    for (const criterion of all) criterion.block("no M0/paired benchmark report supplied (benchmark.mjs --out <dir>)");
-    return { sizeObjective50Met: null, fixtureSizeVerdict: null, candidateReport: null };
+    for (const criterion of needBenchmark) criterion.block("no M0/paired benchmark report supplied (benchmark.mjs --out <dir>)");
+    return desktopSize?.met50PctRuntimeObjective ?? null;
   }
-  let sizeObjective50Met = null;
-  let fixtureSizeFailed = false;
-  let fixtureSizeBlocked = false;
-  let candidateReport = null;
+  let sizeObjective50Met = desktopSize?.met50PctRuntimeObjective ?? null;
   const coveredPlatforms = new Set();
   for (const file of benchmarkFiles) {
     let info;
@@ -1631,48 +1696,44 @@ function validateBenchmark(criteria, benchmarkFiles, requiredPlatforms, evidence
       relative.pass(`${file}: relative startup/typing/pan/memory regression gates passed`);
     }
 
+    if (desktopSize && candidate.variant !== "C") {
+      size.fail(`${file}: candidate variant ${candidate.variant} conflicts with the measured desktop A-to-C comparison`);
+    }
     const sizeGates = gates.size ?? null;
     if (!sizeGates || typeof sizeGates !== "object" || Array.isArray(sizeGates)) {
       size.block(`${file}: benchmark size gate is missing`);
-      fixtureSizeBlocked = true;
     } else {
       const sizeOutcome = gateStatusOutcome(sizeGates.status, "size");
       if (sizeOutcome === "fail") {
         size.fail(`${file}: benchmark size gate is ${sizeGates.status}${(sizeGates.reasons ?? []).length ? `: ${(sizeGates.reasons ?? []).join("; ")}` : ""}`);
-        fixtureSizeFailed = true;
       } else if (sizeOutcome === "blocked") {
         size.block(`${file}: benchmark size gate is ${sizeGates.status ?? "missing"}${(sizeGates.reasons ?? []).length ? `: ${(sizeGates.reasons ?? []).join("; ")}` : ""}`);
-        fixtureSizeBlocked = true;
-      } else if (sizeGates.wholeSmaller !== true) {
+      } else if (sizeGates.wholeSmaller !== true || (typeof sizeGates.wholeDeltaBytes === "number" && sizeGates.wholeDeltaBytes >= 0)) {
         size.fail(`${file}: Excalidraw complete distribution is not smaller than baseline`);
-        fixtureSizeFailed = true;
       } else {
         size.pass(`${file}: Excalidraw whole distribution smaller (${sizeGates.wholeDeltaBytes} bytes; runtime ${sizeGates.runtimeReductionPct}% reduction)`);
       }
-      if (sizeGates.installedSmaller === false) {
+      if (sizeGates.bindingErrors?.length) size.fail(`${file}: benchmark size reports binding errors`);
+      if (sizeGates.installedSmaller === false || sizeGates.movedBytesDetected === true) {
         size.fail(`${file}: installed distribution is not smaller than baseline`);
       }
       if (Array.isArray(sizeGates.failedFixtures) && sizeGates.failedFixtures.length > 0) {
         size.fail(`${file}: benchmark reports failed size fixture(s) ${sizeGates.failedFixtures.join(", ")}`);
-        fixtureSizeFailed = true;
       }
       if (Array.isArray(sizeGates.missingFixtures) && sizeGates.missingFixtures.length > 0) {
         size.block(`${file}: benchmark reports missing size fixture(s) ${sizeGates.missingFixtures.join(", ")}`);
-        fixtureSizeBlocked = true;
       }
       if (sizeGates.allThreeFixturesSmaller === false) {
         size.fail(`${file}: benchmark size gate reports allThreeFixturesSmaller=false`);
-        fixtureSizeFailed = true;
       }
       if (Array.isArray(sizeGates.requiredFixtures)) {
         const absentRequired = BENCHMARK_REQUIRED_SIZE_FIXTURES.filter((fixture) => !sizeGates.requiredFixtures.includes(fixture));
         if (absentRequired.length > 0) {
           size.block(`${file}: benchmark size gate does not require fixture(s) ${absentRequired.join(", ")}`);
-          fixtureSizeBlocked = true;
         }
       }
-      if (sizeObjective50Met === null && typeof sizeGates.met50PctRuntimeObjective === "boolean") {
-        sizeObjective50Met = sizeGates.met50PctRuntimeObjective;
+      if (typeof sizeGates.met50PctRuntimeObjective === "boolean") {
+        sizeObjective50Met = sizeObjective50Met !== false && sizeGates.met50PctRuntimeObjective;
         size.note(`50% stripped runtime size objective met: ${sizeGates.met50PctRuntimeObjective} (reported separately)`);
       }
       const fixtures = sizeGates.fixtures ?? report.fixtures?.sizes ?? report.sizeFixtures ?? null;
@@ -1697,18 +1758,16 @@ function validateBenchmark(criteria, benchmarkFiles, requiredPlatforms, evidence
               continue;
             }
           }
-          const wholeSmaller = entry.wholeSmaller === true ||
-            (typeof entry.wholeDeltaBytes === "number" && entry.wholeDeltaBytes < 0);
+          const wholeSmaller = entry.wholeSmaller !== false && (typeof entry.wholeDeltaBytes === "number"
+            ? entry.wholeDeltaBytes < 0 : entry.wholeSmaller === true);
           if (!wholeSmaller) failedFixtures.push(fixture);
-          if (entry.installedSmaller === false) failedFixtures.push(`${fixture} installed`);
+          if (entry.installedSmaller === false || entry.movedBytesDetected === true) failedFixtures.push(`${fixture} installed`);
         }
         if (failedFixtures.length > 0) {
           size.fail(`${file}: complete distribution is not smaller for fixture(s) ${failedFixtures.join(", ")}`);
-          fixtureSizeFailed = true;
         }
         if (missingFixtures.length > 0) {
           size.block(`${file}: size evidence for fixture(s) ${missingFixtures.join(", ")} is missing`);
-          fixtureSizeBlocked = true;
         }
         if (failedFixtures.length === 0 && missingFixtures.length === 0) {
           size.pass(`${file}: required counter, virtual-list and Excalidraw complete distributions are smaller than baseline`);
@@ -1723,22 +1782,17 @@ function validateBenchmark(criteria, benchmarkFiles, requiredPlatforms, evidence
         }
       } else if (sizeOutcome === "pass") {
         size.block(`${file}: counter, virtual-list and Excalidraw size deltas are missing from the benchmark report`);
-        fixtureSizeBlocked = true;
       }
     }
     perf.note(`${file}: candidate variant ${candidate.variant} paired against baseline variant A on ${reportPlatform} (${report.environment?.host?.platform ?? "unknown host"})`);
-    if (!candidateReport) candidateReport = { file, report };
   }
   for (const platform of requiredPlatforms) {
     if (!coveredPlatforms.has(platform)) {
       const message = `no paired benchmark report covers required platform ${platform}`;
-      for (const criterion of all) criterion.block(message);
+      for (const criterion of needBenchmark) criterion.block(message);
     }
   }
-  const fixtureSizeVerdict = fixtureSizeFailed
-    ? false
-    : (fixtureSizeBlocked || coveredPlatforms.size < requiredPlatforms.length ? null : true);
-  return { sizeObjective50Met, fixtureSizeVerdict, candidateReport };
+  return sizeObjective50Met;
 }
 
 function validateSigning(criterion, signingFiles, requiredPlatforms) {
@@ -2016,15 +2070,17 @@ async function evaluateGateRun({
   validateTraces(tracesCriterion, inputs.traces, requiredPlatforms, evidenceByPlatform);
   criteria.push(tracesCriterion);
 
-  // 6. Performance and relative changes and size from the paired benchmark.
+  // 6. Timed benchmarks and independent desktop distribution measurements.
   const perfCriterion = new Criterion("performance", "performance", "Existing M0/Excalidraw absolute performance budgets");
   const relativeCriterion = new Criterion("relative-changes", "performance", "Relative startup, input latency, frame pacing and memory gates");
   const sizeCriterion = new Criterion("size", "size", "Smaller complete distributions and reported 50% runtime objective");
-  const benchmarkResult = validateBenchmark(
+  const desktopSize = validateDesktopSize(sizeCriterion, inputs.dir, requiredPlatforms, evidenceCriterion);
+  const sizeObjective50Met = validateBenchmark(
     { perf: perfCriterion, relative: relativeCriterion, size: sizeCriterion },
     inputs.benchmarks,
     requiredPlatforms,
     evidenceByPlatform,
+    desktopSize,
   );
   criteria.push(perfCriterion, relativeCriterion, sizeCriterion);
 
@@ -2113,8 +2169,8 @@ async function evaluateGateRun({
     replacesDefault: false,
     criteria: criteria.map((criterion) => criterion.toJson()),
     features: featureVerdicts,
-    sizeObjective50Met: benchmarkResult.sizeObjective50Met,
-    fixtureSizeVerdict: benchmarkResult.fixtureSizeVerdict ?? null,
+    sizeObjective50Met,
+    fixtureSizeVerdict: sizeCriterion.status === "blocked" ? null : sizeCriterion.status === "pass",
     evidence: {
       platformEvidence: Object.fromEntries(
         [...evidenceByPlatform.entries()].map(([platform, data]) => [

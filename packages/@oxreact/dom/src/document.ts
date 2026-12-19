@@ -110,7 +110,7 @@ type NodeTracker = {
   journal: Journal;
   index: Map<number, TrackedNode>;
   cleanup: FinalizationRegistry<TrackedNode>;
-  decodingImages?: Set<HTMLImageElement>;
+  pendingImages?: Map<number, HTMLImageElement>;
 };
 const runtimeNodes = shared("document.runtimeNodes", () => new WeakMap<Journal, NodeTracker>());
 
@@ -4007,6 +4007,7 @@ export function canvasJournal(node: HTMLCanvasElement | Document): Journal | nul
 }
 
 const imageSourceChanged: unique symbol = sharedSymbol("document.imageSourceChanged") as typeof imageSourceChanged;
+const trackImageRequest: unique symbol = sharedSymbol("document.trackImageRequest") as typeof trackImageRequest;
 const finishImage: unique symbol = sharedSymbol("document.finishImage") as typeof finishImage;
 
 export class HTMLImageElement extends HTMLElement {
@@ -4037,27 +4038,32 @@ export class HTMLImageElement extends HTMLElement {
     if (this.#status !== "pending" || this.getAttribute("src") === "") {
       fail("EncodingError", "The image could not be decoded");
     }
-    if (this.#decode === undefined) {
-      this.#decode = Promise.withResolvers<void>();
-      // The resource completion reaches this element through a weak node ID lookup.
-      const tracker = nodeState(this).tracked?.tracker;
-      if (tracker !== undefined) (tracker.decodingImages ??= new Set()).add(this);
-    }
+    this.#decode ??= Promise.withResolvers<void>();
     await this.#decode.promise;
   }
 
   #takeDecode() {
     const pending = this.#decode;
-    if (pending !== undefined) {
-      this.#decode = undefined;
-      nodeState(this).tracked?.tracker.decodingImages?.delete(this);
-    }
+    this.#decode = undefined;
     return pending;
+  }
+
+  [trackImageRequest](adopted = false): void {
+    // A fresh mirror receives just the current src attribute on adoption.
+    if (adopted) this.#generation = this.hasAttribute("src") ? 1 : 0;
+    const tracked = nodeState(this).tracked;
+    if (tracked === undefined || journalFor(this) === null) return;
+    const { tracker, id } = tracked;
+    // The host posts results by weak node ID. A detached Image can be
+    // observable through its load/error handlers even without decode().
+    if (this.#status === "pending") (tracker.pendingImages ??= new Map()).set(id, this);
+    else tracker.pendingImages?.delete(id);
   }
 
   [imageSourceChanged](): void {
     this.#generation = (this.#generation + 1) >>> 0;
     this.#status = this.hasAttribute("src") ? "pending" : "empty";
+    this[trackImageRequest]();
     this.#width = 0;
     this.#height = 0;
     this.#takeDecode()?.reject(new DOMException("The image source changed", "EncodingError"));
@@ -4074,6 +4080,7 @@ export class HTMLImageElement extends HTMLElement {
       [this.#width, this.#height] = size;
       pending?.resolve();
     }
+    this[trackImageRequest]();
     dispatchTrustedEvent(this, new Event(size === null ? "error" : "load"));
     return true;
   }
@@ -5314,6 +5321,7 @@ function demoteSubtree(sourceJournal: Journal, targetDoc: Document, root: Node):
     if (state.shadow !== undefined) detachAndRelease(state.shadow);
     if (id !== 0 && !implementsNode(node, Document)) {
       if (state.tracked !== undefined) {
+        tracker?.pendingImages?.delete(id);
         state.tracked.tracker.cleanup.unregister(state.tracked);
         tracker?.index.delete(id);
         state.tracked = undefined;
@@ -5340,6 +5348,7 @@ function adoptSubtree(targetDoc: Document, root: Node): void {
       state.owner = targetDoc;
       state.id = id;
       rememberNode(targetJournal, state, node, true);
+      if (implementsNode(node, HTMLImageElement)) node[trackImageRequest](true);
       if (state.tracked !== undefined) state.tracked.parent = parentId;
     });
     // Slots list their assigned nodes once every node has an id.
@@ -5640,6 +5649,7 @@ export function bootstrapDocument(
             throw new Error("Cannot release a linked node during bootstrap");
           }
           byId.delete(a);
+          runtimeNodes.get(journal)!.pendingImages?.delete(a);
           runtimeNodes.get(journal)!.index.delete(a);
           sheetOwners.delete(a);
           break;
@@ -5945,6 +5955,7 @@ export function retireFrameDocument(document: Document): void {
   state.view = null;
   state.frameOwner = undefined;
   publishSelection(document);
+  if (state.journal !== null) runtimeNodes.get(state.journal)?.pendingImages?.clear();
   state.journal = null;
   for (const load of state.frames?.loads.values() ?? []) load.abort();
   state.frames?.loads.clear();

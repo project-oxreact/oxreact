@@ -14,9 +14,9 @@ back to V8. Linux is the primary validation platform. The release criteria are u
 | M3 | Unmodified React apps, Excalidraw traces and artifact rejection checks | Linux passed all 12 comparison lanes under the existing exceptions. Multi-window services and OS integration remain incomplete. |
 | M4 | Capability analysis and audited selection of three templates | Developer tools and the optional UIIR receiver can be omitted. Web APIs remain available. |
 | M5 | Control-flow analysis, partial tables, opt-in rewrite tests and bytecode comparisons | Rewrites require explicit opt-in. Dynamic expressions remain generic. |
-| M6 | Validated journal templates, typed pools and equivalence checks across six recordings | Transport shrank by 44–68%. Planned validation sped up virtual list and slowed down Excalidraw. Matching stays off by default. |
+| M6 | Validated journal templates, typed pools and equivalence checks across six recordings | Transport shrank by 44–68%. Selected plans cut validation time by 32–33% on virtual-list and 3% on Workbench. Excalidraw was flat. Matching stays off by default. |
 | M7 | Standalone VM-free counter, keyed list and reducer with CLI selection | Three declared fixtures qualify. Other apps stay on React. |
-| M8 | Manual CI workflow, Linux smoke tests, rollback rehearsal and a release gate | Offline Linux AppImage replacement passed. Production signing and the network updater remain unverified. |
+| M8 | Manual CI workflow, three desktop installer rehearsals and a release gate | Offline replacement and rollback passed with disposable keys. Production signing and the network updater remain unverified. |
 
 ## Try a local preview
 
@@ -504,6 +504,84 @@ the relative gates. All absolute gates passed, with cold peak RSS
 above the reference and recorded separately. This snapshot predates the
 subsequent controller, realm and embedded-module changes.
 
+### Integrated Linux rehearsal
+
+At `4010764` all 18 packaged launches passed, including the Workbench
+diff and the Excalidraw drawing and reopen checks. Both compact modes
+passed the Chromium and V8 interaction traces. The three audited templates
+used the same Counter pack. Their measured sizes include the optional
+receiver only where indicated.
+
+| Template | Runtime bytes | Counter bytes |
+| --- | ---: | ---: |
+| Window only | 42,486,736 | 43,257,616 |
+| Developer tools | 43,106,128 | 43,876,112 |
+| Developer tools and UIIR receiver | 43,233,008 | 44,003,088 |
+
+The window-only package launched in an isolated Wayland session. Its
+audit saw one process and zero helpers. The two developer images ran the
+Counter trace. Selecting the receiver does not install a journal plan.
+In the separate [UIIR replay](aot-uiir.md), the guarded decoder matched
+plain journal records and mirror state across 2,819 frames.
+
+The [stack-policy tests](aot-stack-policy.md) reproduce a difference in
+strict function visibility. QuickJS-ng can hand a callee a caller that V8
+hides. The compact CLI keeps closed-call propagation disabled to preserve
+the result of calls with arguments the compiler could not see.
+
+### Linux image lifetime and compatibility
+
+At `28e6092` all 12 compatibility lanes passed on Linux x64. The compact
+host now keeps an image with pending load or error handlers alive until
+the request finishes or is retired. Previously, collection of a detached
+image left a placeholder in Excalidraw. In scene 08 the difference fell
+from 59,167 pixels to 2,780 out of 1,024,000. All 20 interaction checkpoints
+and 10 scenes passed unchanged. The largest difference was 4,672 pixels
+in scene 10, or 0.45625% against the 0.5% limit.
+
+The source and bytecode runs each passed 225 assertions per engine on
+Chromium, V8 and QuickJS-ng. The React inventory recorded 1,521 passes
+and 119 existing exclusions. DOM passed all 1,184 checks and canvas
+passed all 69. Native UI met expectations in 362 files, with 4,254 of
+4,631 subtests passing outright. This run includes the two popover
+invoker suites as required passes on compact. Scrollbars passed 132 of
+152 checks and 49 of 57 image pairs. All 308 tracked result files
+remained unchanged.
+
+### Ten paired Linux hardware runs
+
+The [hardware samples from `28e6092`](../tests/aot/benchmark/results/linux-x64-28e6092.json)
+match the release evidence for the V8 and compact executable and runtime
+digests. The stripped runtime shrank from 90,542,552 to 43,106,128 bytes
+(52.39%). Packaged Excalidraw shrank from 112,414,256 to 82,432,352 bytes
+(26.67%). All six complete packages were smaller.
+
+| Excalidraw workload | V8 source | Compact bytecode |
+| --- | ---: | ---: |
+| Cold first presentation, median | 315.33 ms | 948.46 ms |
+| Warm first presentation, median | 132.32 ms | 519.82 ms |
+| Cold first working interaction, median | 766.42 ms | 1,112.45 ms |
+| Warm first working interaction, median | 300.29 ms | 669.80 ms |
+| Cold peak process-tree RSS, median | 454.6 MiB | 513.7 MiB |
+| Warm peak process-tree RSS, median | 401.4 MiB | 347.0 MiB |
+| Pan frames on time, worst run | 99.67% | 94.33% |
+| Pan frames on time, median | 100% | 98.67% |
+| Input to presentation, p95 of 1,000 keys | 33.8 ms | 32.5 ms |
+
+Warm memory passed both gates. The approximate 95% paired bootstrap
+interval for the change in medians was −17.05% to −12.24%. Cold RSS
+exceeded 416 MiB for both engines and remains report-only. Both compact
+startup medians were below 1,500 ms and exceeded the relative 5% budget.
+Warm document startup through first commit took 383.49 ms on compact
+and 105.61 ms on V8. Startup stages can overlap.
+
+Compact missed 81 pan deadlines across ten runs, compared with one on V8.
+The worst run missed the absolute 95% target. The paired interval of
+−5.67 to −0.50 percentage points crossed the relative one-point limit.
+Both typing p95 values passed the 50 ms threshold. Key latency varied too
+much for a conclusive relative result. These failures and uncertainties
+keep promotion blocked.
+
 ### Desktop CI rehearsal
 
 The [first full three-platform run](https://github.com/project-oxreact/oxreact/actions/runs/50489802904)
@@ -551,6 +629,36 @@ See the [font diagnostics](aot-fonts.md) for face and rasterization checks.
 Linux comparisons select Liberation Sans and slight hinting for consistent
 metrics. The local frame-preview check then matched all nine checkpoints
 and its screenshot differed on 1,045 of 480,000 pixels (0.218%).
+
+### Complete desktop distributions
+
+The [second three-platform run](https://github.com/project-oxreact/oxreact/actions/runs/50512456292)
+at `87fe3c6` completed all 18 packaged launches per platform and the
+Windows WARP replay. All three V8 exclusion audits passed. The Linux
+AppImage, macOS disk image and Windows per-user NSIS tests installed,
+upgraded, rolled back and reinstalled Counter using disposable keys.
+The [distribution report](../tests/aot/ledger/desktop-size-87fe3c6.report.json)
+covers 54 packages across six fixtures. Each fixture was smaller in C
+than in A on every platform, both installed and in the compression proxy.
+
+| Excalidraw | Installed A, bytes | Installed C, bytes | DEFLATE proxy A, bytes | DEFLATE proxy C, bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Linux x64 | 112,401,968 | 82,288,992 | 55,607,454 | 42,261,920 |
+| macOS arm64 | 100,387,071 | 72,850,895 | 50,073,531 | 38,476,559 |
+| Windows x64 | 109,575,728 | 79,364,448 | 53,618,571 | 40,294,212 |
+
+The macOS compact total includes 732,799 bytes of ancillary files. The
+runtime alone shrank by 52.55% on Linux, 57.86% on macOS and 54.35% on
+Windows. These measurements describe the tested binaries. To reproduce
+the historical report, pass `--repo-root` with a checkout of `87fe3c6`
+to the command above. The release gate always uses current lockfiles.
+
+All three compatibility matrices completed. They reported stale expected
+failures, a collected image and visual differences with Chromium. A
+[subsequent macOS check](https://github.com/project-oxreact/oxreact/actions/runs/50519174243)
+passed both native font tests, the Canvas coverage test and 225 assertions
+per engine in both modes. This check covers the four trace fixtures.
+The full application matrix is a separate requirement.
 
 ## Support and rollout
 

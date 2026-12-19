@@ -1589,10 +1589,14 @@ test("first presentation keeps an incorrect first image even when the next frame
   const emit = (timestamp, png) => cdp.emit("Page.screencastFrame", {
     metadata: { timestamp }, data: png.toString("base64"), sessionId: 1,
   });
-  cdp.send = async (method) => {
+  const commands = [];
+  cdp.send = async (method, params) => {
+    commands.push([method, params]);
+    if (method === "Browser.getWindowForTarget") return { windowId: 7 };
     if (method === "Page.startScreencast") emit(1, green);
   };
   const page = {
+    viewportSize: () => ({ width: 40, height: 40 }),
     evaluateHandle: async () => ({
       evaluate: async () => ({ inputAt: 2000, animationAt: 2004, value: "first DOM" }),
       dispose: async () => {},
@@ -1603,13 +1607,38 @@ test("first presentation keeps an incorrect first image even when the next frame
     emit(2.125, stale);
     emit(2.25, green);
   };
-  const frame = await observeChromiumInput(page, cdp, "click", { screenshot }, dispatch, 1_000);
+  const frame = await observeChromiumInput(page, cdp, "click", { screenshot }, dispatch, 1_000, "darwin");
+  assert.deepEqual(commands.slice(0, 3), [
+    ["Browser.getWindowForTarget", undefined],
+    ["Browser.setContentsSize", { windowId: 7, width: 40, height: 40 }],
+    ["Page.startScreencast", { format: "png", everyNthFrame: 1 }],
+  ]);
   assert.deepEqual(frame, { at: 2125, latencyMs: 125, value: "first DOM" });
   assert.deepEqual(fs.readFileSync(screenshot), stale);
   assert.equal(cdp.listenerCount("Page.screencastFrame"), 0);
+  commands.length = 0;
   await assert.rejects(
-    observeChromiumInput(page, cdp, "click", { screenshot }, async () => {}, 25),
+    observeChromiumInput(page, cdp, "click", { screenshot }, async () => {}, 25, "linux"),
     /Timed out observing first input frame/,
   );
+  assert.equal(commands[0][0], "Page.startScreencast");
+  assert.equal(cdp.listenerCount("Page.screencastFrame"), 0);
+});
+
+test("macOS first presentation fails before input if the viewport cannot be captured", async () => {
+  const cdp = new EventEmitter();
+  const page = { viewportSize: () => ({ width: 800, height: 600 }) };
+  const commands = [];
+  cdp.send = async (method, params) => {
+    commands.push(method);
+    if (method === "Browser.getWindowForTarget") return { windowId: 17 };
+    assert.deepEqual(params, { windowId: 17, width: 800, height: 600 });
+    throw new Error("window unavailable");
+  };
+  await assert.rejects(
+    observeChromiumInput(page, cdp, "click", { screenshot: "unused.png" }, assert.fail, 1_000, "darwin"),
+    /window unavailable/,
+  );
+  assert.deepEqual(commands, ["Browser.getWindowForTarget", "Browser.setContentsSize"]);
   assert.equal(cdp.listenerCount("Page.screencastFrame"), 0);
 });

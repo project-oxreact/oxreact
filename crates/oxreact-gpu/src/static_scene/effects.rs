@@ -460,9 +460,16 @@ mod tests {
             mask.clone(),
             TextPaint::Solid([0.0, 0.0, 0.0, 1.0]),
         );
+        let (dark, light) = if cfg!(target_os = "macos") {
+            (70, 59)
+        } else if cfg!(target_os = "windows") {
+            (119, 94)
+        } else {
+            (125, 72)
+        };
         assert_eq!(
             readback_rgba(device, queue, &black).unwrap(),
-            [0, 0, 0, 125].repeat(2)
+            [0, 0, 0, dark].repeat(2)
         );
 
         let paint = upload([0, 0, 0, 255, 255, 255, 255, 128]);
@@ -472,7 +479,29 @@ mod tests {
                 .canvas_text_coverage(device, queue, mask, TextPaint::Texture(paint));
         assert_eq!(
             readback_rgba(device, queue, &colored).unwrap(),
-            [0, 0, 0, 125, 255, 255, 255, 72],
+            [0, 0, 0, dark, 255, 255, 255, light],
         );
+
+        // Linear masks from synthesized or variable outlines can contain
+        // arbitrary coverage values outside DirectWrite's quantized steps.
+        #[cfg(target_os = "windows")]
+        {
+            let fallback = upload([255, 255, 255, 32, 255, 255, 255, 224]);
+            for (paint, expected) in [
+                ([0.0, 0.0, 0.0, 1.0], [0, 0, 0, 28, 0, 0, 0, 223]),
+                (
+                    [1.0, 1.0, 1.0, 1.0],
+                    [255, 255, 255, 99, 255, 255, 255, 241],
+                ),
+            ] {
+                let result = renderer.effects.canvas_text_coverage(
+                    device,
+                    queue,
+                    fallback.clone(),
+                    TextPaint::Solid(paint),
+                );
+                assert_eq!(readback_rgba(device, queue, &result).unwrap(), expected);
+            }
+        }
     }
 }

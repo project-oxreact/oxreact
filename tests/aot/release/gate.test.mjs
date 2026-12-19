@@ -5,11 +5,13 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
+import { measureDistributionSize } from "../../../scripts/aot/distribution-size.mjs";
 import { evaluateReleaseGate } from "../../../scripts/aot/release-gate.mjs";
 import { SCHEMA, sha256File } from "../../../scripts/aot/release-lib.mjs";
 import {
   descriptorForHost,
   repoRoot,
+  sha256,
   tempDir,
   writeJson,
 } from "./helpers.mjs";
@@ -865,6 +867,166 @@ test("M8 requires the native installer and all packaged variants for the measure
     const result = await evaluate({mutations});
     assert.equal(result.verdict,"fail",String(change));
     assert.equal(result.promotionAllowed,false);
+  }
+});
+
+// Measure tiny deterministic files with the real collector. Mac fixtures have
+// a split pack and a plist, so an ancillary-only regression is observable.
+function measuredDesktopRun(t, { benchmarks = false, largePlist = false, compressibleBaseline = false } = {}) {
+  const dir = writeCompleteEvidence(t, { platforms: DESKTOPS, skip: benchmarks ? [] : ["benchmark"] });
+  const bytes = Buffer.from(Array.from({ length: 80 }, (_, i) => sha256(String(i))).join(""), "hex");
+  const output = tempDir(t);
+  const put = (file, content) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+  };
+  for (const platform of DESKTOPS) {
+    const spec = platformSpec(platform);
+    updateReport(dir, platform, "evidence", r => {
+      r.host = { platform: spec.desktopOs, arch: platform.split("-")[1], archName: spec.arch, os: spec.descriptorOs };
+      r.source.repository = "project-oxreact/oxreact";
+      for (const [name, lock] of Object.entries(r.source.lockfiles)) {
+        const contents = fs.readFileSync(path.join(repoRoot, name));
+        Object.assign(lock, { size: contents.length, sha256: sha256(contents) });
+      }
+      r.toolchain = { node: process.version, cargo: { ok: true, version: "test" }, rustc: { ok: true, version: "test" } };
+      r.build = { profile: "dist", expectedCommands: {} };
+      for (const [role, artifact] of Object.entries(r.artifacts)) {
+        artifact.errors = [];
+        r.build.expectedCommands[role] = artifact.expectedBuildCommand;
+      }
+      r.checks = ["compact-descriptor", "reference-version", "source-provenance", "pack-structure"].map(id => ({ id, ok: true }));
+    });
+    updateReport(dir, platform, "installation", r => { r.method = "offline"; });
+    const mac = spec.desktopOs === "darwin";
+    const hashes = [];
+    updateReport(dir, platform, "apps/fixtures", rows => {
+      for (const row of rows) {
+        const base = path.join(output, platform, row.variant, row.name);
+        row.binary = mac ? base + ".app/Contents/MacOS/main" : base;
+        row.pack = base + ".oxpak";
+        row.bundlePack = mac ? base + ".app/Contents/Resources/app.oxpak" : null;
+        row.packBytes = row.compiled ? 150 : 100;
+        const pack = bytes.subarray(0, row.packBytes);
+        row.packSha256 = sha256(pack);
+        row.outputBytes = row.runtimeBytes + row.packBytes;
+        row.wholeExecutableBytes = mac ? row.runtimeBytes : row.outputBytes;
+        const compressible = compressibleBaseline && row.variant === "A" && row.name === "counter";
+        put(row.binary, compressible ? Buffer.alloc(row.wholeExecutableBytes) : bytes.subarray(0, row.wholeExecutableBytes));
+        if (mac) {
+          put(row.bundlePack, pack);
+          const grow = largePlist && row.name === "workbench" && row.variant === "C";
+          put(base + ".app/Contents/Info.plist", bytes.subarray(0, grow ? 2000 : 50));
+        }
+        row.distributionSize = measureDistributionSize(row.binary, { platform });
+        row.executableSha256 = row.distributionSize.executableSha256;
+        hashes.push(row.executableSha256);
+      }
+    });
+    updateReport(dir, platform, "apps/packaged", rows => rows.forEach((r, i) => { r.sha256 = hashes[i]; }));
+  }
+  return dir;
+}
+
+test("measured desktop distributions establish size independently of timing and compatibility", async t => {
+  const dir = measuredDesktopRun(t);
+  const gate = await evaluateReleaseGate({ evidenceDir: dir });
+  const size = gate.criteria.find(c => c.id === "size");
+  assert.equal(size.status, "pass", JSON.stringify(size));
+  assert.equal(size.evidence.length, 6);
+  assert.match(size.details.join(" "), /54 desktop measurements/);
+  assert.equal(gate.fixtureSizeVerdict, true);
+  assert.equal(gate.sizeObjective50Met, true);
+  assert.equal(gate.verdict, "blocked");
+  assert.equal(gate.promotionAllowed, false);
+  for (const id of ["performance", "relative-changes"]) {
+    assert.equal(gate.criteria.find(c => c.id === id).status, "blocked");
+  }
+  const scoped = await evaluateReleaseGate({ evidenceDir: dir, platforms: PLATFORM });
+  assert.equal(scoped.criteria.find(c => c.id === "size").status, "blocked");
+  updateReport(dir, PLATFORM, "apps/packaged", rows => { rows[0].passed = false; });
+  const failedLaunch = await evaluateReleaseGate({ evidenceDir: dir });
+  assert.equal(failedLaunch.criteria.find(c => c.id === "size").status, "pass");
+  assert.equal(failedLaunch.verdict, "fail");
+});
+
+test("historical, partial and conflicting desktop inputs cannot certify size", async t => {
+  const legacy = writeCompleteEvidence(t, { platforms: DESKTOPS, skip: ["benchmark"] });
+  const old = await evaluateReleaseGate({ evidenceDir: legacy });
+  assert.equal(old.criteria.find(c => c.id === "size").status, "blocked");
+  const source = measuredDesktopRun(t);
+  for (const [file, edit, expected] of [
+    ["apps/fixtures", rows => { delete rows[17].distributionSize; }, "blocked"],
+    ["apps/fixtures", rows => { rows[4].distributionSize.executableSha256 = "8".repeat(64); }, "blocked"],
+    ["apps/fixtures", rows => { rows[3].templateSha256 = "9".repeat(64); }, "fail"],
+    ["installation", r => { r.templateSha256 = "7".repeat(64); }, "fail"],
+    ["evidence", r => { r.source.gitRevision = "8".repeat(40); }, "fail"],
+    ["evidence", r => { r.source.lockfiles["Cargo.lock"].size++; }, "fail"],
+  ]) {
+    const dir = tempDir(t);
+    fs.cpSync(source, dir, { recursive: true });
+    updateReport(dir, "win32-x64", file, edit);
+    const result = await evaluateReleaseGate({ evidenceDir: dir });
+    const size = result.criteria.find(c => c.id === "size");
+    assert.equal(size.status, expected, JSON.stringify(size));
+    assert.equal(result.fixtureSizeVerdict, expected === "fail" ? false : null);
+    assert.equal(result.promotionAllowed, false);
+  }
+  // Even when all three records agree, CRLF normalization is historical only.
+  const original = fs.readFileSync(path.join(repoRoot, "Cargo.lock"), "utf8");
+  const changed = Buffer.from(original.includes("\r\n") ? original.replaceAll("\r\n", "\n") : original.replaceAll("\n", "\r\n"));
+  const converted = tempDir(t);
+  fs.cpSync(source, converted, { recursive: true });
+  for (const platform of DESKTOPS) {
+    updateReport(converted, platform, "evidence", r => {
+      Object.assign(r.source.lockfiles["Cargo.lock"], { size: changed.length, sha256: sha256(changed) });
+    });
+  }
+  const stale = await evaluateReleaseGate({ evidenceDir: converted });
+  assert.equal(stale.criteria.find(c => c.id === "paired-build-evidence").status, "pass");
+  assert.match(stale.criteria.find(c => c.id === "size").failures.join(" "), /Cargo.lock differs from the checkout/);
+  const duplicate = writeJson(path.join(tempDir(t), "other.json"), evidenceReport());
+  const conflict = await evaluateReleaseGate({ evidenceDir: source, evidence: [duplicate] });
+  assert.equal(conflict.criteria.find(c => c.id === "size").status, "fail");
+});
+
+test("desktop and benchmark failures or blockers survive an independent pass", async t => {
+  const compressed = measuredDesktopRun(t, { compressibleBaseline: true });
+  const proxy = await evaluateReleaseGate({ evidenceDir: compressed });
+  const proxyFailure = proxy.criteria.find(c => c.id === "size");
+  assert.equal(proxyFailure.status, "fail");
+  assert.match(proxyFailure.failures.join(" "), /compressed download proxy is not smaller/);
+  const oversized = measuredDesktopRun(t, { benchmarks: true, largePlist: true });
+  const regression = await evaluateReleaseGate({ evidenceDir: oversized });
+  const size = regression.criteria.find(c => c.id === "size");
+  assert.equal(size.status, "fail");
+  assert.match(size.failures.join(" "), /workbench: complete installed distribution is not smaller/);
+  assert.equal(regression.fixtureSizeVerdict, false);
+  updateReport(oversized, PLATFORM, "apps/fixtures", rows => { delete rows[0].distributionSize; });
+  const incomplete = await evaluateReleaseGate({ evidenceDir: oversized });
+  assert.equal(incomplete.criteria.find(c => c.id === "size").status, "fail");
+  const dir = measuredDesktopRun(t);
+  const file = path.join(dir, PLATFORM, "benchmark.json");
+  writeJson(file, benchmarkReport());
+  const partial = await evaluateReleaseGate({ evidenceDir: dir });
+  assert.equal(partial.criteria.find(c => c.id === "size").status, "pass");
+  assert.equal(partial.criteria.find(c => c.id === "performance").status, "blocked");
+  for (const [edit, expected] of [
+    [b => { b.gates.size.status = "fail"; }, "fail"],
+    [b => { b.gates.size.installedSmaller = false; }, "fail"],
+    [b => { b.gates.size.fixtures.counter.wholeSmaller = false; }, "fail"],
+    [b => { b.gates.size.bindingErrors = ["mismatch"]; }, "fail"],
+    [b => { b.artifacts.candidate.variant = "B"; }, "fail"],
+    [b => { delete b.gates.size; }, "blocked"],
+    [b => { b.artifacts.candidate.runtimeSha256 = "8".repeat(64); }, "fail"],
+  ]) {
+    const benchmark = benchmarkReport();
+    edit(benchmark);
+    writeJson(file, benchmark);
+    const result = await evaluateReleaseGate({ evidenceDir: dir });
+    assert.equal(result.criteria.find(c => c.id === "size").status, expected);
+    assert.equal(result.fixtureSizeVerdict, expected === "fail" ? false : null);
+    assert.equal(result.promotionAllowed, false);
   }
 });
 

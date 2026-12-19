@@ -72,9 +72,34 @@ struct CanvasFontMetrics {
     em_descent: f32,
 }
 
+// Use the same Windows line metrics for Canvas and native controls as for
+// inline layout. Canvas em metrics below still use the typographic values.
+fn face_metrics(font: &FontRef<'_>, size: Size, coords: &[NormalizedCoord]) -> Metrics {
+    let metrics = font.metrics(size, coords);
+    #[cfg(target_os = "windows")]
+    if metrics.leading > 0.0
+        && font.table_data(skrifa::Tag::new(b"fvar")).is_none()
+        && let Some(os2) = font.table_data(skrifa::Tag::new(b"OS/2"))
+        && let Some((ascent, descent)) = parley_engine::FontMetrics::windows_line_metrics(
+            os2.as_bytes(),
+            metrics.units_per_em,
+            size.ppem().unwrap_or_default(),
+            metrics.ascent + metrics.descent.abs() + metrics.leading,
+        )
+    {
+        return Metrics {
+            ascent,
+            descent: -descent,
+            leading: 0.0,
+            ..metrics
+        };
+    }
+    metrics
+}
+
 impl CanvasFontMetrics {
     fn new(font: &FontRef<'_>, px: f32, coords: &[NormalizedCoord], canvas: bool) -> Self {
-        let metrics = font.metrics(Size::new(px), coords);
+        let metrics = face_metrics(font, Size::new(px), coords);
         let ascent = metrics.ascent;
         let descent = metrics.descent.abs();
         // Blink's Canvas font cache requests fractional metrics for tiny
@@ -278,7 +303,7 @@ fn control_metrics_from_font(
         };
         (ascent, descent)
     };
-    let line = font.metrics(font_size, coords);
+    let line = face_metrics(font, font_size, coords);
     let (line_ascent, line_descent) = rounded(&line);
 
     // Chromium lays out in device pixels, so character widths come from the
@@ -293,7 +318,7 @@ fn control_metrics_from_font(
     } else {
         zero_width
     };
-    let metrics = font.metrics(size, coords);
+    let metrics = face_metrics(font, size, coords);
     // Scale the advance from font units: a scaled lookup rounds it to 1/64.
     let glyph_metrics = font.glyph_metrics(Size::unscaled(), coords);
     let x_width = font
@@ -733,6 +758,29 @@ mod tests {
 
     const LIBERATION_MONO: &[u8] =
         include_bytes!("../../../tests/reftests/cases/r1/_assets/fonts/LiberationMono-Regular.ttf");
+
+    #[test]
+    fn windows_metrics_preserve_height_and_typographic_overrides() {
+        use parley_engine::FontMetrics;
+
+        // Numeric metrics from Consolas on Windows x64, no installed font required.
+        let mut os2 = [0u8; 96];
+        os2[0..2].copy_from_slice(&4u16.to_be_bytes());
+        os2[74..76].copy_from_slice(&1884u16.to_be_bytes());
+        os2[76..78].copy_from_slice(&514u16.to_be_bytes());
+        for (px, expected) in [(12.0, (11.0, 3.0)), (14.0, (13.0, 4.0))] {
+            let height = (1521.0 + 527.0 + 350.0) * px / 2048.0;
+            let read = |data: &[u8], h| FontMetrics::windows_line_metrics(data, 2048, px, h);
+            let (a, d) = read(&os2, height).unwrap();
+            assert_eq!((a.round(), d.round()), expected);
+            assert_eq!(a + d, height);
+            assert_eq!(read(&os2, height + px / 2048.0), None);
+            assert_eq!(read(&os2[..74], height), None);
+            os2[63] = 0x80; // fsSelection USE_TYPO_METRICS
+            assert_eq!(read(&os2, height), None);
+            os2[63] = 0;
+        }
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

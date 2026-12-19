@@ -8,13 +8,15 @@
 //     with --excalidraw and --workbench two taps each of those apps
 //     (record-apps.mjs);
 //  3. per app, build a UIIR module (templates plus typed SVG path, style and
-//     resource pools) from one tap and benchmark planned validation, the
-//     compact sender and receiver and the pools on the other, both ways
-//     (oxreact-journal's uiir_shadow example, release build);
+//     resource pools) from one tap, keep the templates that paid for
+//     themselves when the same tap is replayed (--select), and benchmark
+//     planned validation, the compact sender and receiver and the pools on
+//     the other tap, both ways (oxreact-journal's uiir_shadow example,
+//     release build);
 //  4. replay every tap into three engines (plain, compact receiver, planned
-//     validation) and compare DOM, fragments, display lists, hit tests,
-//     accessibility and decoder state after every frame
-//     (tests/aot/uiir/tests/mirror.rs).
+//     validation) and a cost-guarded decoder, and compare DOM, fragments,
+//     display lists, hit tests, accessibility and decoder state after every
+//     frame (tests/aot/uiir/tests/mirror.rs).
 //
 // usage: node tests/aot/uiir/run.mjs --oxreact <oxreact CLI> --runtime
 //          <oxreact-runtime> [--out target/aot-uiir] [--repeat 21]
@@ -138,7 +140,7 @@ for (const app of apps) {
       [
         "run", "--offline", "--release", "-q", "-p", "oxreact-journal", "--features", "uiir",
         "--example", "uiir_shadow", "--", "--train", train, "--test", test,
-        "--repeat", values.repeat, "--module-out", module, ...app.args,
+        "--repeat", values.repeat, "--select", "--module-out", module, ...app.args,
       ],
       { timeoutMs: 1_800_000, env: cargoEnv, capture: true },
     );

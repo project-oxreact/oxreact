@@ -14,6 +14,14 @@ use crate::{
     modules::{self, PackLoader, app_url},
 };
 
+// Reuse the benchmark's OXREACT_STARTUP_PROFILE protocol. Only fixed
+// phase names go to stderr. Never print an app URL or its script source.
+pub(super) fn phase(name: &'static str) -> Option<oxreact_gpu::StartupSpan> {
+    use oxreact_types::pack::runtime_hooks::RuntimeHooks;
+    (cfg!(feature = "developer-tools") && RuntimeHooks::current() != RuntimeHooks::Disabled)
+        .then(|| oxreact_gpu::StartupSpan::new(name))
+}
+
 #[derive(Debug)]
 struct Entry {
     node: u32,
@@ -61,6 +69,7 @@ pub(super) fn bootstrap<'js>(
     ctx: &Ctx<'js>,
     loader: &mut PackLoader,
 ) -> Result<(Persistent<Object<'static>>, Startup)> {
+    let decode_document = phase("compact-document-decode");
     let pack = loader.pack.clone();
     let initial = pack
         .document()
@@ -126,8 +135,12 @@ pub(super) fn bootstrap<'js>(
             });
         }
     }
+    drop(decode_document);
+    let dom = phase("compact-dom-modules");
     let (module, ready) = loader.load(ctx, modules::BOOT, None)?.eval()?;
     ready.finish::<()>()?;
+    drop(dom);
+    let _start_dom = phase("compact-dom-start");
     let start: Function = module.get("start")?;
     let hooks: Object = start.call((
         initial.id.raw(),
@@ -154,6 +167,12 @@ impl Startup {
         if self.complete {
             return Ok(());
         }
+        // On re-entry we always have a pending promise. Never relabel a
+        // later turn as startup, or let it overwrite the first sample.
+        let _first_scripts = self
+            .pending
+            .is_none()
+            .then(|| phase("compact-initial-scripts"));
         while self.pending.is_some() || !self.scripts.is_empty() {
             if let Some(root) = &self.pending {
                 let promise = root.clone().restore(ctx)?;
