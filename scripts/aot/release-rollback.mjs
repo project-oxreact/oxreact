@@ -12,8 +12,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  REQUIRED_SIGNING_CASES,
   SCHEMA,
   assertOutputFile,
+  canonicalUpdatePayload,
   commandLine,
   copyTree,
   createTempWorkspace,
@@ -23,6 +25,7 @@ import {
   hostPlatformId,
   hostTargetString,
   parseArgs,
+  parseMlDsa65PublicKey,
   readJsonFile,
   readPack,
   repoRoot,
@@ -32,6 +35,9 @@ import {
   sha256File,
   sha256Text,
   usageLine,
+  verifyMlDsa65Payload,
+  verifySignedFragment,
+  verifySignedManifest,
   writeJsonAtomic,
 } from "./release-lib.mjs";
 
@@ -591,118 +597,576 @@ async function runTool(command, args, { timeoutMs, cwd }) {
   return result;
 }
 
-async function rehearseSignedFixture({ cli, fixturePack, target, timeoutMs, generatedAt }) {
+function expectRejected(label, fn) {
+  let rejected = false;
+  let reason = null;
+  try {
+    fn();
+  } catch (error) {
+    rejected = true;
+    reason = error.message;
+  }
+  if (!rejected) throw new Error(`${label} unexpectedly passed verification`);
+  return reason;
+}
+
+async function rehearseSignedFixture({
+  cli,
+  runtimes,
+  previousPack,
+  nextPack,
+  previousVersion,
+  nextVersion,
+  target,
+  timeoutMs,
+  generatedAt,
+}) {
   const signingWorkspace = createTempWorkspace(null, "oxreact-aot-release-signing-");
   const app = "org.oxreact.aot.rollback-fixture";
-  const version = "1.0.0";
+  const signedVersions = { v1: "1.0.0", v2: "1.1.0" };
+  const cases = [];
+  const observed = {
+    app,
+    target,
+    versions: { ...signedVersions },
+    ephemeralKeyRemoved: false,
+    signatureVerified: false,
+    tamperChecks: {},
+    signedInstall: null,
+  };
+  const recordCase = (id, expectation, outcome) => {
+    cases.push({
+      id,
+      artifact: "signing",
+      required: true,
+      status: outcome.pass ? "pass" : "fail",
+      passed: outcome.pass === true,
+      durationMs: outcome.durationMs ?? 0,
+      expectation,
+      detail: outcome.detail ?? null,
+      observed: outcome.observed ?? null,
+      command: null,
+      generatedAt,
+    });
+  };
+  const runCase = async (id, expectation, fn) => {
+    const start = performance.now();
+    try {
+      const outcome = await fn();
+      recordCase(id, expectation, { ...outcome, pass: true, durationMs: Math.round(performance.now() - start) });
+      return { ok: true, outcome };
+    } catch (error) {
+      recordCase(id, expectation, { pass: false, detail: error.message, durationMs: Math.round(performance.now() - start) });
+      return { ok: false, error };
+    }
+  };
+
+  let fatalError = null;
   try {
     const keyPath = path.join(signingWorkspace.dir, "release.key");
     const pubPath = path.join(signingWorkspace.dir, "release.pub");
-    const sigPath = path.join(signingWorkspace.dir, "release.sig.json");
-    const manifestPath = path.join(signingWorkspace.dir, "latest.json");
-    // The fresh mkdtemp directory is private to this run; --force only makes
-    // keygen tolerate unrelated .git/package.json markers in system temp roots.
-    await runTool(cli, ["update", "keygen", "--out", keyPath, "--pub-out", pubPath, "--force"], {
-      timeoutMs,
-      cwd: signingWorkspace.dir,
-    });
-    if (!fs.existsSync(keyPath) || !fs.existsSync(pubPath)) {
-      throw new Error("ephemeral keygen did not write both key files");
-    }
-    const publicKey = fs.readFileSync(pubPath, "utf8").trim();
-    if (!/^ml-dsa-65:[A-Za-z0-9+/=]+$/.test(publicKey)) {
-      throw new Error("ephemeral public key is not ML-DSA-65 encoded");
-    }
+    const otherKeyPath = path.join(signingWorkspace.dir, "other.key");
+    const otherPubPath = path.join(signingWorkspace.dir, "other.pub");
+    const artifactPaths = {
+      v1: path.join(signingWorkspace.dir, "update-v1.oxpak"),
+      v2: path.join(signingWorkspace.dir, "update-v2.oxpak"),
+    };
+    const sigPaths = {
+      v1: path.join(signingWorkspace.dir, "v1.sig.json"),
+      v2: path.join(signingWorkspace.dir, "v2.sig.json"),
+    };
+    const manifestPaths = {
+      v1: path.join(signingWorkspace.dir, "latest-v1.json"),
+      v2: path.join(signingWorkspace.dir, "latest-v2.json"),
+    };
+    const manifestUrls = {
+      v1: `https://releases.invalid/oxreact-aot-rollback-fixture-${signedVersions.v1}.oxpak`,
+      v2: `https://releases.invalid/oxreact-aot-rollback-fixture-${signedVersions.v2}.oxpak`,
+    };
+    const state = {};
 
-    const artifactPath = fixturePack;
-    const artifact = fileDigest(artifactPath);
-    await runTool(
-      cli,
-      [
-        "update", "sign",
-        artifactPath,
-        "--app", app,
-        "--version", version,
-        "--target", target,
-        "--key", keyPath,
-        "--out", sigPath,
-      ],
-      { timeoutMs, cwd: signingWorkspace.dir },
-    );
-    const fragment = readJsonFile(sigPath);
-    if (fragment.app !== app) throw new Error(`signed fragment app mismatch: ${JSON.stringify(fragment.app)}`);
-    if (fragment.version !== version) throw new Error(`signed fragment version mismatch: ${JSON.stringify(fragment.version)}`);
-    if (fragment.target !== target) throw new Error(`signed fragment target mismatch: ${JSON.stringify(fragment.target)}`);
-    if (fragment.size !== artifact.size) throw new Error("signed fragment size does not match fixture artifact");
-    if (fragment.sha256 !== artifact.sha256) throw new Error("signed fragment digest does not match fixture artifact");
-    if (typeof fragment.signature !== "string" || !fragment.signature.startsWith("ml-dsa-65:")) {
-      throw new Error("signed fragment lacks an ML-DSA-65 signature");
-    }
+    await runCase(
+      "signing:ephemeral-signed-release",
+      "ephemeral ML-DSA-65 key signs disposable update artifacts, builds validated manifests, and signatures verify independently",
+      async () => {
+        copyFileFast(previousPack, artifactPaths.v1);
+        copyFileFast(nextPack, artifactPaths.v2);
+        // The fresh mkdtemp directory is private to this run; --force only makes
+        // keygen tolerate unrelated .git/package.json markers in system temp roots.
+        await runTool(cli, ["update", "keygen", "--out", keyPath, "--pub-out", pubPath, "--force"], {
+          timeoutMs,
+          cwd: signingWorkspace.dir,
+        });
+        await runTool(cli, ["update", "keygen", "--out", otherKeyPath, "--pub-out", otherPubPath, "--force"], {
+          timeoutMs,
+          cwd: signingWorkspace.dir,
+        });
+        if (!fs.existsSync(keyPath) || !fs.existsSync(pubPath)) {
+          throw new Error("ephemeral keygen did not write both key files");
+        }
+        if (process.platform !== "win32") {
+          const mode = fs.statSync(keyPath).mode & 0o777;
+          if ((mode & 0o077) !== 0) throw new Error(`ephemeral private key is readable by others (mode ${mode.toString(8)})`);
+        }
+        const publicKey = parseMlDsa65PublicKey(fs.readFileSync(pubPath, "utf8"));
+        const otherPublicKey = parseMlDsa65PublicKey(fs.readFileSync(otherPubPath, "utf8"));
+        if (publicKey.encoded === otherPublicKey.encoded) throw new Error("two ephemeral keys are identical");
+        state.publicKey = publicKey;
+        state.otherPublicKey = otherPublicKey;
+        state.keyPath = keyPath;
 
-    await runTool(
-      cli,
-      [
-        "update", "manifest",
-        "--version", version,
-        "--entry", `https://releases.invalid/oxreact-aot-rollback-fixture.oxpak=${sigPath}`,
-        "--out", manifestPath,
-      ],
-      { timeoutMs, cwd: signingWorkspace.dir },
-    );
-    const manifest = readJsonFile(manifestPath);
-    if (manifest.version !== version) throw new Error(`manifest version mismatch: ${JSON.stringify(manifest.version)}`);
-    if (!manifest.platforms || !manifest.platforms[target]) {
-      throw new Error(`manifest is missing target ${target}`);
-    }
-    const platform = manifest.platforms[target];
-    if (platform.sha256 !== artifact.sha256 || platform.size !== artifact.size) {
-      throw new Error("manifest platform entry does not match the signed fixture artifact");
-    }
-    if (typeof platform.signature !== "string" || !platform.signature.startsWith("ml-dsa-65:")) {
-      throw new Error("manifest platform entry lacks an ML-DSA-65 signature");
-    }
-    signingWorkspace.cleanup();
-    return {
-      id: "signing:ephemeral-signed-release",
-      artifact: "signing",
-      required: true,
-      status: "pass",
-      passed: true,
-      durationMs: 0,
-      expectation: "ephemeral ML-DSA-65 key signs a disposable artifact and builds a validated manifest with no production secrets",
-      detail: `signed ${artifact.size} byte fixture for ${target}; manifest validated; ephemeral key removed`,
-      observed: {
-        app,
-        version,
-        target,
-        artifactSha256: artifact.sha256,
-        artifactSize: artifact.size,
-        signaturePrefix: "ml-dsa-65:",
-        manifestTargets: Object.keys(manifest.platforms).sort(),
-        ephemeralKeyRemoved: signingWorkspace.removed,
+        const artifacts = {};
+        const fragments = {};
+        const manifests = {};
+        for (const key of ["v1", "v2"]) {
+          const sourcePack = key === "v1" ? previousPack : nextPack;
+          const artifact = fileDigest(artifactPaths[key]);
+          if (artifact.sha256 !== fileDigest(sourcePack).sha256) {
+            throw new Error(`copied signed artifact ${key} does not match fixture pack`);
+          }
+          await runTool(
+            cli,
+            [
+              "update", "sign",
+              artifactPaths[key],
+              "--app", app,
+              "--version", signedVersions[key],
+              "--target", target,
+              "--key", keyPath,
+              "--out", sigPaths[key],
+            ],
+            { timeoutMs, cwd: signingWorkspace.dir },
+          );
+          const fragment = readJsonFile(sigPaths[key]);
+          verifySignedFragment({
+            publicKey: publicKey.encoded,
+            fragment,
+            artifactFile: artifactPaths[key],
+            app,
+            version: signedVersions[key],
+            target,
+          });
+          if (!fragment.signature.startsWith("ml-dsa-65:")) {
+            throw new Error("signed fragment lacks an ML-DSA-65 signature prefix");
+          }
+          const payload = canonicalUpdatePayload({
+            app,
+            target,
+            version: signedVersions[key],
+            size: artifact.size,
+            sha256: artifact.sha256,
+          });
+          if (!verifyMlDsa65Payload({ publicKey: publicKey.encoded, payload, signature: fragment.signature })) {
+            throw new Error(`independent ML-DSA-65 verification failed for ${key}`);
+          }
+          await runTool(
+            cli,
+            [
+              "update", "manifest",
+              "--version", signedVersions[key],
+              "--entry", `${manifestUrls[key]}=${sigPaths[key]}`,
+              "--out", manifestPaths[key],
+            ],
+            { timeoutMs, cwd: signingWorkspace.dir },
+          );
+          const manifest = readJsonFile(manifestPaths[key]);
+          verifySignedManifest({
+            publicKey: publicKey.encoded,
+            manifest,
+            artifactFile: artifactPaths[key],
+            app,
+            version: signedVersions[key],
+            target,
+            expectedUrl: manifestUrls[key],
+          });
+          artifacts[key] = artifact;
+          fragments[key] = fragment;
+          manifests[key] = manifest;
+        }
+        state.artifacts = artifacts;
+        state.fragments = fragments;
+        state.manifests = manifests;
+        observed.signatureVerified = true;
+        observed.artifactSha256 = artifacts.v1.sha256;
+        observed.artifactSize = artifacts.v1.size;
+        observed.artifactV2Sha256 = artifacts.v2.sha256;
+        observed.manifestTargets = Object.keys(manifests.v2.platforms).sort();
+        return {
+          detail: `signed ${artifacts.v1.size} B v1 and ${artifacts.v2.size} B v2 fixture artifacts for ${target}; independent ML-DSA-65 verification and manifests passed`,
+          observed: {
+            app,
+            versions: { ...signedVersions },
+            artifactV1: artifacts.v1,
+            artifactV2: artifacts.v2,
+            manifestTargets: observed.manifestTargets,
+            signaturePrefix: "ml-dsa-65:",
+          },
+        };
       },
-      command: null,
-      generatedAt,
-    };
+    );
+
+    await runCase(
+      "signing:tamper-artifact-rejected",
+      "a modified signed artifact is rejected by digest and ML-DSA-65 verification",
+      async () => {
+        if (!state.manifests) throw new Error("prerequisite signing setup failed");
+        const tampered = path.join(signingWorkspace.dir, "tampered-update-v2.oxpak");
+        const bytes = fs.readFileSync(artifactPaths.v2);
+        bytes[Math.floor(bytes.length / 2)] ^= 0x01;
+        fs.writeFileSync(tampered, bytes);
+        const reason = expectRejected("tampered artifact", () =>
+          verifySignedManifest({
+            publicKey: state.publicKey.encoded,
+            manifest: state.manifests.v2,
+            artifactFile: tampered,
+            app,
+            version: signedVersions.v2,
+            target,
+          }),
+        );
+        observed.tamperChecks.artifact = true;
+        return { detail: `tampered artifact rejected: ${reason}`, observed: { rejection: reason } };
+      },
+    );
+
+    await runCase(
+      "signing:tamper-manifest-rejected",
+      "a manifest with modified digest or size is rejected before installation",
+      async () => {
+        if (!state.manifests) throw new Error("prerequisite signing setup failed");
+        const tampered = JSON.parse(JSON.stringify(state.manifests.v2));
+        tampered.platforms[target].sha256 = "0".repeat(64);
+        const reason = expectRejected("tampered manifest digest", () =>
+          verifySignedManifest({
+            publicKey: state.publicKey.encoded,
+            manifest: tampered,
+            artifactFile: artifactPaths.v2,
+            app,
+            version: signedVersions.v2,
+            target,
+          }),
+        );
+        const tamperedSize = JSON.parse(JSON.stringify(state.manifests.v2));
+        tamperedSize.platforms[target].size += 1;
+        expectRejected("tampered manifest size", () =>
+          verifySignedManifest({
+            publicKey: state.publicKey.encoded,
+            manifest: tamperedSize,
+            artifactFile: artifactPaths.v2,
+            app,
+            version: signedVersions.v2,
+            target,
+          }),
+        );
+        observed.tamperChecks.manifest = true;
+        return { detail: `tampered manifest rejected: ${reason}`, observed: { rejection: reason } };
+      },
+    );
+
+    await runCase(
+      "signing:tamper-signature-rejected",
+      "a manifest with a modified ML-DSA-65 signature is rejected",
+      async () => {
+        if (!state.manifests) throw new Error("prerequisite signing setup failed");
+        const tampered = JSON.parse(JSON.stringify(state.manifests.v2));
+        const encoded = tampered.platforms[target].signature.slice("ml-dsa-65:".length);
+        const raw = Buffer.from(encoded, "base64");
+        raw[Math.floor(raw.length / 2)] ^= 0x01;
+        tampered.platforms[target].signature = `ml-dsa-65:${raw.toString("base64")}`;
+        const reason = expectRejected("tampered signature", () =>
+          verifySignedManifest({
+            publicKey: state.publicKey.encoded,
+            manifest: tampered,
+            artifactFile: artifactPaths.v2,
+            app,
+            version: signedVersions.v2,
+            target,
+          }),
+        );
+        observed.tamperChecks.signature = true;
+        return { detail: `tampered signature rejected: ${reason}`, observed: { rejection: reason } };
+      },
+    );
+
+    await runCase(
+      "signing:wrong-key-rejected",
+      "the same signed manifest is rejected under a different ephemeral public key",
+      async () => {
+        if (!state.manifests) throw new Error("prerequisite signing setup failed");
+        const reason = expectRejected("wrong public key", () =>
+          verifySignedManifest({
+            publicKey: state.otherPublicKey.encoded,
+            manifest: state.manifests.v2,
+            artifactFile: artifactPaths.v2,
+            app,
+            version: signedVersions.v2,
+            target,
+          }),
+        );
+        observed.tamperChecks.wrongKey = true;
+        return { detail: `wrong key rejected: ${reason}`, observed: { rejection: reason } };
+      },
+    );
+
+    await runCase(
+      "signing:wrong-app-rejected",
+      "the signed artifact is rejected for a different application identifier",
+      async () => {
+        if (!state.manifests) throw new Error("prerequisite signing setup failed");
+        const reason = expectRejected("wrong app", () =>
+          verifySignedManifest({
+            publicKey: state.publicKey.encoded,
+            manifest: state.manifests.v2,
+            artifactFile: artifactPaths.v2,
+            app: "org.oxreact.evil",
+            version: signedVersions.v2,
+            target,
+          }),
+        );
+        observed.tamperChecks.wrongApp = true;
+        return { detail: `wrong app rejected: ${reason}`, observed: { rejection: reason } };
+      },
+    );
+
+    await runCase(
+      "signing:wrong-version-rejected",
+      "the signed artifact is rejected for a substituted release version",
+      async () => {
+        if (!state.manifests) throw new Error("prerequisite signing setup failed");
+        const reason = expectRejected("wrong version", () =>
+          verifySignedManifest({
+            publicKey: state.publicKey.encoded,
+            manifest: state.manifests.v2,
+            artifactFile: artifactPaths.v2,
+            app,
+            version: signedVersions.v1,
+            target,
+          }),
+        );
+        observed.tamperChecks.wrongVersion = true;
+        return { detail: `wrong version rejected: ${reason}`, observed: { rejection: reason } };
+      },
+    );
+
+    await runCase(
+      "signing:wrong-target-rejected",
+      "the signed artifact is rejected for a different updater target or cross-target substitution",
+      async () => {
+        if (!state.manifests) throw new Error("prerequisite signing setup failed");
+        const otherTarget = target === "darwin-aarch64" ? "linux-x86_64" : "darwin-aarch64";
+        const missingReason = expectRejected("wrong target", () =>
+          verifySignedManifest({
+            publicKey: state.publicKey.encoded,
+            manifest: state.manifests.v2,
+            artifactFile: artifactPaths.v2,
+            app,
+            version: signedVersions.v2,
+            target: otherTarget,
+          }),
+        );
+        const crossTarget = JSON.parse(JSON.stringify(state.manifests.v2));
+        crossTarget.platforms[otherTarget] = { ...crossTarget.platforms[target] };
+        const signatureReason = expectRejected("cross-target substitution", () =>
+          verifySignedManifest({
+            publicKey: state.publicKey.encoded,
+            manifest: crossTarget,
+            artifactFile: artifactPaths.v2,
+            app,
+            version: signedVersions.v2,
+            target: otherTarget,
+          }),
+        );
+        observed.tamperChecks.wrongTarget = true;
+        return {
+          detail: `wrong target rejected: ${missingReason}; cross-target substitution rejected: ${signatureReason}`,
+          observed: { missingReason, signatureReason },
+        };
+      },
+    );
+
+    await runCase(
+      "signing:signed-install-update-rollback",
+      "verified signed v1 installs, tampered v2 is rejected without changing v1, verified v2 updates, and verified rollback restores v1",
+      async () => {
+        if (!state.manifests) throw new Error("prerequisite signing setup failed");
+        const runtime = runtimes.find((item) => item.name === "compact") ?? runtimes[0];
+        if (!runtime) throw new Error("no runtime available for signed install rehearsal");
+        const installRoot = path.join(signingWorkspace.dir, "signed-install");
+        const targetDir = process.platform === "darwin"
+          ? path.join(installRoot, "OxreactSignedFixture.app")
+          : path.join(installRoot, "current");
+        const parentDir = path.dirname(targetDir);
+        fs.mkdirSync(parentDir, { recursive: true });
+
+        // Install v1 only after independent signature/manifest verification.
+        verifySignedManifest({
+          publicKey: state.publicKey.encoded,
+          manifest: state.manifests.v1,
+          artifactFile: previousPack,
+          app,
+          version: signedVersions.v1,
+          target,
+        });
+        writeLiveFixture(targetDir, {
+          artifactName: runtime.name,
+          binaryPath: runtime.binaryPath,
+          packPath: previousPack,
+          versionLabel: previousVersion,
+          packSha256: fileDigest(previousPack).sha256,
+        });
+        const baseline = treeDigest(targetDir);
+        const snapshotDir = path.join(installRoot, "snapshot-v1");
+        copyFixtureTree(targetDir, snapshotDir, runtime.name);
+        const installSmoke = await smokeFixture({
+          targetDir,
+          artifactName: runtime.name,
+          kind: runtime.name,
+          expectedVersion: previousVersion,
+          timeoutMs,
+        });
+
+        // A tampered update artifact must fail verification before any swap.
+        const tampered = path.join(signingWorkspace.dir, "tampered-install-v2.oxpak");
+        const bytes = fs.readFileSync(nextPack);
+        bytes[Math.floor(bytes.length / 2)] ^= 0x01;
+        fs.writeFileSync(tampered, bytes);
+        let tamperReason = null;
+        let tamperedUpdateRejected = false;
+        try {
+          verifySignedManifest({
+            publicKey: state.publicKey.encoded,
+            manifest: state.manifests.v2,
+            artifactFile: tampered,
+            app,
+            version: signedVersions.v2,
+            target,
+          });
+        } catch (error) {
+          tamperedUpdateRejected = true;
+          tamperReason = error.message;
+        }
+        if (!tamperedUpdateRejected) throw new Error("tampered update artifact was not rejected before install");
+        if (treeDigest(targetDir).digest !== baseline.digest) {
+          throw new Error("rejected tampered update changed the installed v1 fixture");
+        }
+        if (listStagingEntries(parentDir).length > 0) throw new Error("rejected update left staging entries");
+
+        // Verified v2 update and launch.
+        verifySignedManifest({
+          publicKey: state.publicKey.encoded,
+          manifest: state.manifests.v2,
+          artifactFile: nextPack,
+          app,
+          version: signedVersions.v2,
+          target,
+        });
+        const v2Payload = path.join(installRoot, "payload-v2");
+        writeLiveFixture(v2Payload, {
+          artifactName: runtime.name,
+          binaryPath: runtime.binaryPath,
+          packPath: nextPack,
+          versionLabel: nextVersion,
+          packSha256: fileDigest(nextPack).sha256,
+        });
+        const expectedUpdated = treeDigest(v2Payload).digest;
+        applyUpdate({ sourceDir: v2Payload, targetDir, parentDir, artifactName: runtime.name });
+        if (treeDigest(targetDir).digest !== expectedUpdated) {
+          throw new Error("signed update did not install verified v2 bytes");
+        }
+        const updateSmoke = await smokeFixture({
+          targetDir,
+          artifactName: runtime.name,
+          kind: runtime.name,
+          expectedVersion: nextVersion,
+          timeoutMs,
+        });
+
+        // Roll back to the byte-identical verified v1 snapshot.
+        applyUpdate({ sourceDir: snapshotDir, targetDir, parentDir, artifactName: runtime.name });
+        const restored = treeDigest(targetDir);
+        if (restored.digest !== baseline.digest) {
+          throw new Error(`signed rollback digest mismatch: ${restored.digest} != ${baseline.digest}`);
+        }
+        const rollbackSmoke = await smokeFixture({
+          targetDir,
+          artifactName: runtime.name,
+          kind: runtime.name,
+          expectedVersion: previousVersion,
+          timeoutMs,
+        });
+        const leftoverStaging = listStagingEntries(parentDir);
+        if (leftoverStaging.length > 0) throw new Error(`signed install left staging entries: ${leftoverStaging.join(", ")}`);
+        observed.signedInstall = {
+          runtime: runtime.name,
+          initialDigest: baseline.digest,
+          updatedDigest: expectedUpdated,
+          restoredDigest: restored.digest,
+          restoredMatchesInitial: true,
+          tamperRejectedBeforeInstall: true,
+          noStaleStaging: true,
+          versions: { ...signedVersions },
+          tamperReason,
+        };
+        return {
+          detail: `signed v1 installed, tampered v2 rejected, signed v2 updated, signed rollback restored byte-identical v1 on ${runtime.name}`,
+          observed: {
+            runtime: runtime.name,
+            initialDigest: baseline.digest,
+            updatedDigest: expectedUpdated,
+            restoredDigest: restored.digest,
+            tamperReason,
+            installSmoke: installSmoke.observed,
+            updateSmoke: updateSmoke.observed,
+            rollbackSmoke: rollbackSmoke.observed,
+          },
+        };
+      },
+    );
   } catch (error) {
-    try {
-      signingWorkspace.cleanup();
-    } catch {
-      // Best effort cleanup of the ephemeral key directory.
-    }
-    return {
-      id: "signing:ephemeral-signed-release",
-      artifact: "signing",
-      required: true,
-      status: "fail",
-      passed: false,
-      durationMs: 0,
-      expectation: "ephemeral ML-DSA-65 key signs a disposable artifact and builds a validated manifest with no production secrets",
-      detail: error.message,
-      observed: { ephemeralKeyRemoved: signingWorkspace.removed },
-      command: null,
-    };
+    fatalError = error;
   }
+
+  let cleanupError = null;
+  let keyRemoved = false;
+  try {
+    keyRemoved = signingWorkspace.cleanup();
+  } catch (error) {
+    cleanupError = error.message;
+  }
+  observed.ephemeralKeyRemoved = keyRemoved;
+  recordCase(
+    "signing:ephemeral-key-removed",
+    "disposable ephemeral signing workspace and private key are removed after the rehearsal",
+    keyRemoved
+      ? { pass: true, detail: "ephemeral signing workspace removed; no private key retained", observed: { removed: true } }
+      : { pass: false, detail: cleanupError ?? "ephemeral signing workspace still exists", observed: { removed: false } },
+  );
+  for (const id of REQUIRED_SIGNING_CASES) {
+    if (!cases.some((entry) => entry.id === id)) {
+      recordCase(id, "required signing rehearsal case", {
+        pass: false,
+        detail: fatalError ? `not reached after setup failure: ${fatalError.message}` : "not executed",
+      });
+    }
+  }
+  const signingCases = cases.filter((entry) => REQUIRED_SIGNING_CASES.includes(entry.id));
+  const passed = signingCases.length > 0 && signingCases.every((entry) => entry.status === "pass") && !fatalError && keyRemoved;
+  const signedFixture = {
+    id: "signing:ephemeral-signed-release",
+    artifact: "signing",
+    required: true,
+    status: passed ? "pass" : "fail",
+    passed,
+    durationMs: signingCases.reduce((sum, entry) => sum + (entry.durationMs ?? 0), 0),
+    expectation: "ephemeral ML-DSA-65 key signs, installs, updates and rolls back disposable fixtures with tamper rejection and no production secrets",
+    detail: passed
+      ? `signed fixture artifacts for ${target}; independent ML-DSA-65 verification, tamper rejection and signed install/update/rollback passed; ephemeral key removed`
+      : (fatalError?.message ?? signingCases.find((entry) => entry.status !== "pass")?.detail ?? "signing rehearsal failed"),
+    observed,
+    command: null,
+    generatedAt,
+  };
+  return { cases, signedFixture };
 }
 
 export async function runRollback({
@@ -765,11 +1229,13 @@ export async function runRollback({
   };
   const workspace = createTempWorkspace(workDir, "oxreact-aot-rollback-");
   let signedFixture = null;
+  const signedRuntimes = [];
 
   try {
     if (compact) {
       const compactPath = resolveBinaryPath(compact);
       inputs.compact = fileDigest(compactPath);
+      signedRuntimes.push({ name: "compact", binaryPath: compactPath });
       const rehearsal = await rehearseArtifact({
         name: "compact",
         binaryPath: compactPath,
@@ -787,6 +1253,7 @@ export async function runRollback({
     if (reference) {
       const referencePath = resolveBinaryPath(reference);
       inputs.reference = fileDigest(referencePath);
+      signedRuntimes.push({ name: "reference", binaryPath: referencePath });
       const rehearsal = await rehearseArtifact({
         name: "reference",
         binaryPath: referencePath,
@@ -805,14 +1272,19 @@ export async function runRollback({
     if (cli) {
       const cliPath = resolveBinaryPath(cli);
       inputs.cli = fileDigest(cliPath);
-      signedFixture = await rehearseSignedFixture({
+      const signingRehearsal = await rehearseSignedFixture({
         cli: cliPath,
-        fixturePack: previousPackPath,
+        runtimes: signedRuntimes,
+        previousPack: previousPackPath,
+        nextPack: nextPackPath,
+        previousVersion,
+        nextVersion,
         target: inputs.target,
         timeoutMs,
         generatedAt,
       });
-      cases.push(signedFixture);
+      signedFixture = signingRehearsal.signedFixture;
+      cases.push(...signingRehearsal.cases);
       if (signedFixture.status !== "pass") errors.push(`signed fixture rehearsal: ${signedFixture.detail}`);
     } else {
       signedFixture = {
@@ -822,12 +1294,20 @@ export async function runRollback({
         status: "skipped",
         passed: false,
         durationMs: 0,
-        expectation: "ephemeral ML-DSA-65 key signs a disposable artifact and builds a validated manifest",
+        expectation: "ephemeral ML-DSA-65 key signs, installs, updates and rolls back disposable fixtures with tamper rejection",
         detail: "no --cli supplied; signing rehearsal not executed",
         observed: null,
         command: null,
       };
-      cases.push(signedFixture);
+      for (const id of REQUIRED_SIGNING_CASES) {
+        cases.push({
+          ...signedFixture,
+          id,
+          status: "skipped",
+          passed: false,
+          detail: "no --cli supplied; signing rehearsal not executed",
+        });
+      }
       errors.push("signed fixture rehearsal skipped because --cli was not supplied");
     }
 

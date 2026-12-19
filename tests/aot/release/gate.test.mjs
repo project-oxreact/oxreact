@@ -91,7 +91,20 @@ function rollbackReport(overrides = {}) {
       cases.push({ id: `${artifact}:${id}`, artifact, required: true, status: "pass", passed: true, skipped: false, timedOut: false, signal: null });
     }
   }
-  cases.push({ id: "signing:ephemeral-signed-release", artifact: "signing", required: true, status: "pass", passed: true, skipped: false, timedOut: false, signal: null });
+  for (const id of [
+    "signing:ephemeral-signed-release",
+    "signing:tamper-artifact-rejected",
+    "signing:tamper-manifest-rejected",
+    "signing:tamper-signature-rejected",
+    "signing:wrong-key-rejected",
+    "signing:wrong-app-rejected",
+    "signing:wrong-version-rejected",
+    "signing:wrong-target-rejected",
+    "signing:signed-install-update-rollback",
+    "signing:ephemeral-key-removed",
+  ]) {
+    cases.push({ id, artifact: "signing", required: true, status: "pass", passed: true, skipped: false, timedOut: false, signal: null });
+  }
   const artifact = { passed: true, restoredMatchesPrevious: true, noStaleStaging: true };
   return {
     schema: SCHEMA.rollback,
@@ -101,7 +114,23 @@ function rollbackReport(overrides = {}) {
     platform: PLATFORM,
     inputs: { compact: { sha256: COMPACT_SHA }, reference: { sha256: REFERENCE_SHA } },
     artifacts: { compact: { ...artifact }, reference: { ...artifact } },
-    signedFixture: { status: "pass", observed: { ephemeralKeyRemoved: true } },
+    signedFixture: {
+      status: "pass",
+      observed: {
+        ephemeralKeyRemoved: true,
+        signatureVerified: true,
+        tamperChecks: {
+          artifact: true, manifest: true, signature: true, wrongKey: true,
+          wrongApp: true, wrongVersion: true, wrongTarget: true,
+        },
+        signedInstall: {
+          runtime: "compact",
+          restoredMatchesInitial: true,
+          tamperRejectedBeforeInstall: true,
+          noStaleStaging: true,
+        },
+      },
+    },
     cases,
     summary: { total: cases.length, passed: cases.length, failed: 0, skipped: 0 },
     cleanup: { workDirRemoved: true },
@@ -119,7 +148,7 @@ function auditReport(overrides = {}) {
     verdict: "pass",
     passed: true,
     requiredEvidence: { rustGraph: true, imports: true, linkMap: true, runtimeTrace: true, helpers: true },
-    evidence: { binary: { sha256: COMPACT_SHA } },
+    evidence: { binary: { sha256: COMPACT_SHA, v8Detected: false } },
     violations: [],
     missingEvidence: [],
     errors: [],
@@ -202,10 +231,10 @@ function benchmarkReport(overrides = {}) {
     schemaVersion: 1,
     mode: "paired",
     generatedAt: "2026-12-19T00:00:00.000Z",
-    environment: { host: { platform: "linux" }, display: { lavapipe: false, headless: false } },
+    environment: { host: { platform: "linux", platformId: PLATFORM }, display: { lavapipe: false, headless: false } },
     artifacts: {
-      baseline: { variant: "A", engineId: "v8", sha256: "e".repeat(64) },
-      candidate: { variant: "C", engineId: "quickjs-ng", sha256: "f".repeat(64) },
+      baseline: { variant: "A", engineId: "v8", sha256: "e".repeat(64), runtimeSha256: REFERENCE_SHA },
+      candidate: { variant: "C", engineId: "quickjs-ng", sha256: "f".repeat(64), runtimeSha256: COMPACT_SHA },
     },
     pairVerification: { passed: true },
     gates: {
@@ -463,4 +492,105 @@ test("malformed evidence JSON fails closed and evidence directory reports missin
   const blocked = await evaluateReleaseGate({ ...BASE_GATE_OPTIONS, "evidence-dir": empty });
   assert.equal(blocked.verdict, "blocked");
   assert.ok(blocked.criteria.find((criterion) => criterion.id === "paired-build-evidence").missingEvidence.length > 0);
+});
+
+test("failing frames lane keeps unrelated matrix lane diagnostics independent", async (t) => {
+  const matrix = matrixReport();
+  matrix.gates.verdict = "fail";
+  matrix.gates.promotionVerdict = "fail";
+  matrix.gates.promotionAllowed = false;
+  matrix.gates.blockers = ["frames: launch-or-script — test-control RPC dom.eval failed"];
+  matrix.lanes.frames = {
+    status: "failing",
+    firstDivergence: { lane: "frames", reason: "test-control RPC dom.eval failed" },
+  };
+  matrix.domains = {
+    reactAndDom: {
+      status: "pass",
+      lanes: ["react-inventory", "wpt-dom", "wpt-ui", "wpt-canvas", "wpt-scrollbars"],
+      blockers: [],
+      missingEvidence: [],
+    },
+    existingApplications: {
+      status: "fail",
+      lanes: ["react-apps", "interactive-apps", "library-apps", "workbench", "frames"],
+      nonFrameApps: { status: "pass", lanes: ["react-apps", "interactive-apps", "library-apps", "workbench"], passedApps: 19, totalApps: 19 },
+      blockers: ["frames: launch-or-script failed"],
+      missingEvidence: [],
+    },
+    excalidraw: { status: "pass", lanes: ["excalidraw"], blockers: [], missingEvidence: [] },
+    accessibilityAndInput: { status: "pass", source: "attached-report", blockers: [], missingEvidence: [] },
+    negatives: { status: "pass", lanes: ["negatives"], blockers: [], missingEvidence: [] },
+  };
+  const dir = writeCompleteEvidence(t, { mutations: { matrix } });
+  const gate = await evaluateReleaseGate({ ...BASE_GATE_OPTIONS, "evidence-dir": dir });
+  assert.equal(gate.verdict, "fail");
+  assert.equal(gate.promotionAllowed, false);
+  const statuses = Object.fromEntries(gate.criteria.map((criterion) => [criterion.id, criterion.status]));
+  assert.equal(statuses["react-and-dom"], "pass");
+  assert.equal(statuses["existing-applications"], "fail");
+  assert.equal(statuses["excalidraw"], "pass");
+  assert.equal(statuses["matrix-negatives"], "pass");
+  assert.equal(statuses["accessibility-and-input"], "pass");
+  const apps = gate.criteria.find((criterion) => criterion.id === "existing-applications");
+  assert.ok(apps.failures.some((message) => message.includes("frames")));
+  assert.ok(apps.informational.some((message) => message.includes("non-frame app lanes status=pass")));
+  const react = gate.criteria.find((criterion) => criterion.id === "react-and-dom");
+  assert.ok(react.informational.some((message) => message.includes("matrix gate on linux-x64")));
+});
+
+test("matrix gate blocked by a missing lane only blocks the lane that owns it", async (t) => {
+  const matrix = matrixReport();
+  matrix.gates.verdict = "blocked";
+  matrix.gates.promotionVerdict = "blocked";
+  matrix.gates.promotionAllowed = false;
+  matrix.gates.missingEvidence = ["wpt-ui: not executed in this run"];
+  delete matrix.lanes["wpt-ui"];
+  const dir = writeCompleteEvidence(t, { mutations: { matrix } });
+  const gate = await evaluateReleaseGate({ ...BASE_GATE_OPTIONS, "evidence-dir": dir });
+  assert.equal(gate.verdict, "blocked");
+  const statuses = Object.fromEntries(gate.criteria.map((criterion) => [criterion.id, criterion.status]));
+  assert.equal(statuses["react-and-dom"], "blocked");
+  assert.equal(statuses["existing-applications"], "pass");
+  assert.equal(statuses["excalidraw"], "pass");
+  assert.equal(statuses["matrix-negatives"], "pass");
+});
+
+test("evidence must bind to the signed platform artifacts before promotion", async (t) => {
+  // Benchmark runtime digest mismatch fails performance, relative and size.
+  const wrongBenchmark = benchmarkReport();
+  wrongBenchmark.artifacts.candidate.runtimeSha256 = "0".repeat(64);
+  const dirBenchmark = writeCompleteEvidence(t, { mutations: { benchmark: wrongBenchmark } });
+  const failedBenchmark = await evaluateReleaseGate({ ...BASE_GATE_OPTIONS, "evidence-dir": dirBenchmark });
+  assert.equal(failedBenchmark.verdict, "fail");
+  for (const id of ["performance", "relative-changes", "size"]) {
+    assert.equal(failedBenchmark.criteria.find((criterion) => criterion.id === id).status, "fail");
+  }
+  // A benchmark without a required platform identity is only blocked.
+  const unboundBenchmark = benchmarkReport();
+  delete unboundBenchmark.environment.host.platformId;
+  const dirUnbound = writeCompleteEvidence(t, { mutations: { benchmark: unboundBenchmark } });
+  const blockedBenchmark = await evaluateReleaseGate({ ...BASE_GATE_OPTIONS, "evidence-dir": dirUnbound });
+  assert.equal(blockedBenchmark.verdict, "blocked");
+  // Audit missing required evidence layer fails closed even if verdict claims pass.
+  const incompleteAudit = auditReport();
+  delete incompleteAudit.requiredEvidence.helpers;
+  const dirAudit = writeCompleteEvidence(t, { mutations: { audit: incompleteAudit } });
+  const failedAudit = await evaluateReleaseGate({ ...BASE_GATE_OPTIONS, "evidence-dir": dirAudit });
+  assert.equal(failedAudit.verdict, "fail");
+  assert.equal(failedAudit.criteria.find((criterion) => criterion.id === "v8-exclusion").status, "fail");
+  // Smoke/rollback reports without input digests cannot satisfy their criteria.
+  const unboundSmoke = smokeReport();
+  delete unboundSmoke.inputs;
+  const dirSmoke = writeCompleteEvidence(t, { mutations: { smoke: unboundSmoke } });
+  const blockedSmoke = await evaluateReleaseGate({ ...BASE_GATE_OPTIONS, "evidence-dir": dirSmoke });
+  assert.equal(blockedSmoke.verdict, "blocked");
+  assert.equal(blockedSmoke.criteria.find((criterion) => criterion.id === "smoke-and-negatives").status, "blocked");
+  // Missing tamper evidence keeps rollback blocked rather than promoted.
+  const weakRollback = rollbackReport();
+  weakRollback.cases = weakRollback.cases.filter((entry) => entry.id !== "signing:tamper-signature-rejected");
+  const dirRollback = writeCompleteEvidence(t, { mutations: { rollback: weakRollback } });
+  const blockedRollback = await evaluateReleaseGate({ ...BASE_GATE_OPTIONS, "evidence-dir": dirRollback });
+  assert.equal(blockedRollback.verdict, "blocked");
+  assert.equal(blockedRollback.criteria.find((criterion) => criterion.id === "rollback-rehearsal").status, "blocked");
 });

@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   DEFAULT_PLATFORMS,
+  REQUIRED_SIGNING_CASES,
   SCHEMA,
   assertOutputFile,
   hostPlatformId,
@@ -367,7 +368,7 @@ function validateEvidencePlatform(criterion, platform, entry) {
   }
   const revision = report.source?.gitRevision;
   if (!revision) criterion.fail(`${platform} evidence has no git revision`);
-  for (const lockName of ["Cargo.lock", "package-lock.json"]) {
+  for (const lockName of ["Cargo.lock", "package-lock.json", "rust-toolchain.toml"]) {
     if (!report.source?.lockfiles?.[lockName]?.present) criterion.fail(`${platform} evidence is missing ${lockName} digest`);
   }
   for (const check of report.checks ?? []) {
@@ -409,10 +410,14 @@ function validateSmokePlatform(criterion, platform, entry, evidence) {
     return;
   }
   if (report.platform !== platform) criterion.fail(`${platform} smoke report is labeled ${JSON.stringify(report.platform)}`);
-  if (evidence?.compactSha && report.inputs?.compact?.sha256 && report.inputs.compact.sha256 !== evidence.compactSha) {
+  if (!report.inputs?.compact?.sha256) {
+    criterion.block(`${platform} smoke report is not bound to a compact artifact digest`);
+  } else if (evidence?.compactSha && report.inputs.compact.sha256 !== evidence.compactSha) {
     criterion.fail(`${platform} smoke compact digest does not match evidence`);
   }
-  if (evidence?.referenceSha && report.inputs?.reference?.sha256 && report.inputs.reference.sha256 !== evidence.referenceSha) {
+  if (!report.inputs?.reference?.sha256) {
+    criterion.block(`${platform} smoke report is not bound to a reference artifact digest`);
+  } else if (evidence?.referenceSha && report.inputs.reference.sha256 !== evidence.referenceSha) {
     criterion.fail(`${platform} smoke reference digest does not match evidence`);
   }
   const cases = new Map((report.cases ?? []).map((item) => [item.id, item]));
@@ -471,11 +476,17 @@ function validateRollbackPlatform(criterion, platform, entry, evidence) {
     return;
   }
   if (report.platform !== platform) criterion.fail(`${platform} rollback report is labeled ${JSON.stringify(report.platform)}`);
-  if (evidence?.compactSha && report.inputs?.compact?.sha256 && report.inputs.compact.sha256 !== evidence.compactSha) {
+  if (!report.inputs?.compact?.sha256) {
+    criterion.block(`${platform} rollback report is not bound to a compact artifact digest`);
+  } else if (evidence?.compactSha && report.inputs.compact.sha256 !== evidence.compactSha) {
     criterion.fail(`${platform} rollback compact digest does not match evidence`);
   }
-  if (evidence?.referenceSha && report.inputs?.reference?.sha256 && report.inputs.reference.sha256 !== evidence.referenceSha) {
-    criterion.fail(`${platform} rollback reference digest does not match evidence`);
+  if (report.artifacts?.reference) {
+    if (!report.inputs?.reference?.sha256) {
+      criterion.block(`${platform} rollback report is not bound to a reference artifact digest`);
+    } else if (evidence?.referenceSha && report.inputs.reference.sha256 !== evidence.referenceSha) {
+      criterion.fail(`${platform} rollback reference digest does not match evidence`);
+    }
   }
   const cases = new Map((report.cases ?? []).map((item) => [item.id, item]));
   const failed = (report.cases ?? []).filter((item) => item.status === "fail");
@@ -504,9 +515,29 @@ function validateRollbackPlatform(criterion, platform, entry, evidence) {
       else if (item.status !== "pass") criterion.block(`${platform} rollback case ${fullId} is ${item.status}`);
     }
   }
+  for (const id of REQUIRED_SIGNING_CASES) {
+    const item = cases.get(id);
+    if (!item) criterion.block(`${platform} rollback is missing required signing case ${id}`);
+    else if (item.status !== "pass") criterion.block(`${platform} rollback signing case ${id} is ${item.status}`);
+    if (item && (item.timedOut || item.signal)) criterion.fail(`${platform} rollback signing case ${id} timed out or crashed`);
+  }
   const signing = report.signedFixture;
-  if (signing?.status === "pass" && signing?.observed?.ephemeralKeyRemoved === true) {
-    criterion.pass(`${platform}: ephemeral ML-DSA-65 fixture signing and manifest validated`, signing.observed);
+  const observed = signing?.observed ?? null;
+  const tamperKeys = ["artifact", "manifest", "signature", "wrongKey", "wrongApp", "wrongVersion", "wrongTarget"];
+  const missingTamper = tamperKeys.filter((key) => observed?.tamperChecks?.[key] !== true);
+  if (signing?.status === "pass" && observed?.ephemeralKeyRemoved === true && observed?.signatureVerified === true) {
+    if (missingTamper.length > 0) {
+      criterion.fail(`${platform} signed fixture did not confirm tamper rejection for: ${missingTamper.join(", ")}`);
+    } else if (
+      observed?.signedInstall?.restoredMatchesInitial !== true ||
+      observed?.signedInstall?.tamperRejectedBeforeInstall !== true ||
+      observed?.signedInstall?.noStaleStaging !== true ||
+      typeof observed?.signedInstall?.runtime !== "string"
+    ) {
+      criterion.fail(`${platform} signed install/update/rollback rehearsal evidence is incomplete`);
+    } else {
+      criterion.pass(`${platform}: ephemeral ML-DSA-65 signing, tamper rejection and signed ${observed.signedInstall.runtime} install/update/rollback validated`, observed);
+    }
   } else if (signing?.status === "fail") {
     criterion.fail(`${platform} ephemeral signed fixture failed: ${signing.detail}`);
   } else {
@@ -545,8 +576,19 @@ function validateAudit(criterion, auditFiles, requiredPlatforms, evidenceByPlatf
     if (!Array.isArray(report.missingEvidence) || report.missingEvidence.length > 0) criterion.fail(`${file}: audit has missing evidence`);
     if (!Array.isArray(report.violations) || report.violations.length > 0) criterion.fail(`${file}: audit has V8 violations`);
     if (!Array.isArray(report.errors) || report.errors.length > 0) criterion.fail(`${file}: audit has errors`);
+    for (const key of ["rustGraph", "imports", "linkMap", "runtimeTrace", "helpers"]) {
+      if (report.requiredEvidence?.[key] !== true) {
+        criterion.fail(`${file}: audit required evidence ${key} is not satisfied`);
+      }
+    }
     for (const [key, value] of Object.entries(report.requiredEvidence ?? {})) {
       if (value !== true) criterion.fail(`${file}: audit required evidence ${key} is not satisfied`);
+    }
+    if (report.evidence?.binary?.v8Detected !== false) {
+      criterion.fail(`${file}: audit binary evidence does not confirm v8Detected=false`);
+    }
+    if (typeof report.summary?.v8Findings === "number" && report.summary.v8Findings !== 0) {
+      criterion.fail(`${file}: audit summary reports ${report.summary.v8Findings} V8 finding(s)`);
     }
     const sha = report.evidence?.binary?.sha256 ?? null;
     const platform = requiredPlatforms.find((name) => evidenceByPlatform.get(name)?.compactSha === sha);
@@ -563,6 +605,30 @@ function validateAudit(criterion, auditFiles, requiredPlatforms, evidenceByPlatf
   }
 }
 
+const MATRIX_LANE_OWNERS = Object.freeze({
+  "react-inventory": "react",
+  "wpt-dom": "react",
+  "wpt-ui": "react",
+  "wpt-canvas": "react",
+  "wpt-scrollbars": "react",
+  "react-apps": "apps",
+  "interactive-apps": "apps",
+  "library-apps": "apps",
+  "workbench": "apps",
+  "frames": "apps",
+  "excalidraw": "excal",
+  negatives: "negatives",
+});
+
+function matrixGatePrefix(text) {
+  const match = String(text ?? "").match(/^\s*([A-Za-z0-9_-]+)\s*:/);
+  if (!match) return null;
+  const key = match[1];
+  if (MATRIX_LANE_OWNERS[key]) return key;
+  if (["accessibility", "accessibilityAndInput", "accessibility-and-input"].includes(key)) return key;
+  return null;
+}
+
 function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlatform, accessibilityFiles) {
   const { react, apps, excal, a11y, negatives } = criteria;
   const all = [react, apps, excal, a11y, negatives];
@@ -572,6 +638,7 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
     return null;
   }
   let best = null;
+  const coveredPlatforms = new Set();
   const accessibilityEvidence = { explicit: false, matrix: false, failed: false };
   for (const file of matrixFiles) {
     let loaded;
@@ -617,24 +684,9 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
       failAll(`${file}: matrix milestone is ${JSON.stringify(gates.milestone)}, expected M8`);
       continue;
     }
-    if (gates.promotionAllowed !== true || gates.promotionVerdict !== "pass" || gates.verdict !== "pass") {
-      const detail = [...(gates.blockers ?? []), ...(gates.missingEvidence ?? [])].join("; ");
-      if ((gates.blockers ?? []).length > 0 || gates.promotionVerdict === "fail" || gates.verdict === "fail" || gates.verdict === "invalid") {
-        failAll(`${file}: matrix gates did not pass (verdict=${gates.verdict}, promotion=${gates.promotionVerdict}): ${detail}`);
-      } else {
-        blockAll(`${file}: matrix promotion evidence is incomplete (verdict=${gates.verdict}, promotion=${gates.promotionVerdict}): ${detail}`);
-      }
-      continue;
-    }
-    if ((gates.blockers ?? []).length > 0) {
-      failAll(`${file}: matrix has blockers: ${gates.blockers.join("; ")}`);
-      continue;
-    }
-    if ((gates.missingEvidence ?? []).length > 0) {
-      blockAll(`${file}: matrix has missing evidence: ${gates.missingEvidence.join("; ")}`);
-      continue;
-    }
+    coveredPlatforms.add(platform);
     const lanes = report.lanes ?? {};
+    const domains = report.domains ?? {};
     const checkLanes = (criterion, names) => {
       for (const lane of names) {
         const data = lanes[lane];
@@ -645,7 +697,8 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
         } else if (data.status === "blocked") {
           criterion.block(`matrix lane ${lane} is blocked: ${data.reason ?? data.firstDivergence?.reason ?? "blocked"}`);
         } else {
-          criterion.fail(`matrix lane ${lane} is ${data.status}`);
+          const reason = data.reason ?? data.firstDivergence?.reason ?? "";
+          criterion.fail(`matrix lane ${lane} is ${data.status}${reason ? `: ${reason}` : ""}`);
         }
       }
     };
@@ -653,6 +706,36 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
     checkLanes(apps, ["react-apps", "interactive-apps", "library-apps", "workbench", "frames"]);
     checkLanes(excal, ["excalidraw"]);
     checkLanes(negatives, ["negatives"]);
+
+    // New matrix reports publish independent per-domain diagnostics. Keep
+    // unrelated domains actionable when one lane (for example frames) fails.
+    const applyDomain = (criterion, domainName, laneNames) => {
+      const domain = domains[domainName];
+      if (!domain || typeof domain !== "object") return;
+      const laneStatuses = laneNames.map((lane) => lanes[lane]?.status ?? "missing");
+      const lanesAllPass = laneStatuses.every((status) => status === "passing");
+      if (["fail", "failing"].includes(domain.status) && lanesAllPass) {
+        const detail = [
+          ...(domain.blockers ?? []),
+          domain.firstDivergence?.reason,
+        ].filter(Boolean).slice(0, 3).join("; ");
+        criterion.fail(`domain ${domainName} failed${detail ? `: ${detail}` : ""}`);
+      } else if (["blocked", "missing-evidence"].includes(domain.status) && lanesAllPass) {
+        const detail = [...(domain.missingEvidence ?? []), ...(domain.blockers ?? [])].slice(0, 3).join("; ");
+        criterion.block(`domain ${domainName} is ${domain.status}${detail ? `: ${detail}` : ""}`);
+      }
+      if (["pass", "passing"].includes(domain.status)) {
+        criterion.note(`domain ${domainName}: ${domain.status}`);
+      }
+    };
+    applyDomain(react, "reactAndDom", ["react-inventory", "wpt-dom", "wpt-ui", "wpt-canvas", "wpt-scrollbars"]);
+    applyDomain(apps, "existingApplications", ["react-apps", "interactive-apps", "library-apps", "workbench", "frames"]);
+    applyDomain(excal, "excalidraw", ["excalidraw"]);
+    applyDomain(negatives, "negatives", ["negatives"]);
+    const nonFrame = domains.existingApplications?.nonFrameApps;
+    if (nonFrame && typeof nonFrame === "object") {
+      apps.note(`non-frame app lanes status=${nonFrame.status ?? "unknown"} (${nonFrame.passedApps ?? "?"}/${nonFrame.totalApps ?? "?"} apps)`);
+    }
 
     const reactLane = lanes["react-inventory"];
     if (reactLane) {
@@ -702,9 +785,70 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
         accessibilityEvidence.failed = true;
         a11y.fail(`${file}: accessibility/input evidence in matrix report did not pass`);
       }
+    } else if (domains.accessibilityAndInput) {
+      const domain = domains.accessibilityAndInput;
+      if (domain.status === "pass" && domain.source && domain.source !== "not-supplied") {
+        accessibilityEvidence.matrix = true;
+        a11y.pass(`accessibility/input domain passed in matrix report ${file} (${domain.source})`);
+      } else if (["fail", "failing"].includes(domain.status)) {
+        accessibilityEvidence.failed = true;
+        a11y.fail(`${file}: accessibility/input domain in matrix report failed`);
+      }
     }
-    react.pass(`${file}: M8 matrix passed on ${platform} variant ${runtime.variant} (${Object.keys(lanes).length} lanes)`);
+
+    // Matrix gates may fail because one unrelated lane (for example frames)
+    // failed. Evaluate every lane independently above, then apply gate status
+    // only where it is not already explained by a specific lane criterion.
+    const blockers = Array.isArray(gates.blockers) ? gates.blockers : [];
+    const missingEvidence = Array.isArray(gates.missingEvidence) ? gates.missingEvidence : [];
+    const gatePassed = gates.promotionAllowed === true && gates.promotionVerdict === "pass" && gates.verdict === "pass";
+    if (gatePassed && blockers.length === 0 && missingEvidence.length === 0) {
+      react.pass(`${file}: verified compact M8 matrix on ${platform} variant ${runtime.variant} (${Object.keys(lanes).length} lanes)`);
+    } else {
+      const detail = [...blockers, ...missingEvidence].join("; ");
+      const failingGate = blockers.length > 0 ||
+        gates.promotionVerdict === "fail" ||
+        gates.verdict === "fail" ||
+        gates.verdict === "invalid";
+      const unmappedBlockers = blockers.filter((item) => !matrixGatePrefix(item));
+      const unmappedMissing = missingEvidence.filter((item) => !matrixGatePrefix(item));
+      for (const item of blockers) {
+        const prefix = matrixGatePrefix(item);
+        const owner = prefix ? MATRIX_LANE_OWNERS[prefix] : null;
+        if (owner) {
+          const criterion = criteria[owner];
+          if (criterion.status === "pass") criterion.fail(`matrix gate blocker (${prefix}): ${item}`);
+          else criterion.note(`matrix gate blocker (${prefix}): ${item}`);
+        }
+      }
+      for (const item of missingEvidence) {
+        const prefix = matrixGatePrefix(item);
+        const owner = prefix ? MATRIX_LANE_OWNERS[prefix] : null;
+        if (owner) {
+          const criterion = criteria[owner];
+          if (criterion.status === "pass") criterion.block(`matrix gate missing evidence (${prefix}): ${item}`);
+          else criterion.note(`matrix gate missing evidence (${prefix}): ${item}`);
+        }
+      }
+      const anyNonPass = all.some((criterion) => criterion.status !== "pass");
+      if (unmappedBlockers.length > 0 || (failingGate && !anyNonPass)) {
+        failAll(`${file}: matrix gates did not pass${detail ? `: ${detail}` : ""}`);
+      } else if (!anyNonPass) {
+        blockAll(`${file}: matrix promotion evidence is incomplete${detail ? `: ${detail}` : ""}`);
+      }
+      for (const criterion of all) {
+        criterion.note(
+          `matrix gate on ${platform}: verdict=${gates.verdict ?? "unknown"} promotion=${gates.promotionVerdict ?? "unknown"} allowed=${gates.promotionAllowed === true}`,
+        );
+      }
+    }
     if (!best) best = { file, report, platform };
+  }
+  for (const platform of requiredPlatforms) {
+    if (!coveredPlatforms.has(platform)) {
+      const message = `no compact M8 compatibility matrix report covers required platform ${platform}`;
+      for (const criterion of all) criterion.block(message);
+    }
   }
   if (!best) {
     const message = "no valid compact M8 compatibility matrix report matched a required platform binary";
@@ -737,7 +881,7 @@ function validateMatrix(criteria, matrixFiles, requiredPlatforms, evidenceByPlat
   return best;
 }
 
-function validateBenchmark(criteria, benchmarkFiles) {
+function validateBenchmark(criteria, benchmarkFiles, requiredPlatforms, evidenceByPlatform) {
   const { perf, relative, size } = criteria;
   const all = [perf, relative, size];
   if (benchmarkFiles.length === 0) {
@@ -747,6 +891,7 @@ function validateBenchmark(criteria, benchmarkFiles) {
   let sizeObjective50Met = null;
   let fixtureSizeVerdict = null;
   let candidateReport = null;
+  const coveredPlatforms = new Set();
   for (const file of benchmarkFiles) {
     let info;
     let report;
@@ -773,6 +918,74 @@ function validateBenchmark(criteria, benchmarkFiles) {
     const candidate = report.artifacts?.candidate;
     if (!baseline || !candidate) {
       const message = `${file}: paired benchmark report lacks baseline or candidate artifacts`;
+      for (const criterion of all) criterion.block(message);
+      continue;
+    }
+    const reportPlatform = report.releaseBinding?.platform ??
+      report.environment?.host?.platformId ??
+      (report.environment?.host?.platform && report.environment?.host?.arch
+        ? `${report.environment.host.platform}-${report.environment.host.arch}`
+        : null);
+    if (!reportPlatform || !requiredPlatforms.includes(reportPlatform)) {
+      const message = `${file}: benchmark report platform ${JSON.stringify(reportPlatform)} does not identify a required platform (${requiredPlatforms.join(", ")})`;
+      for (const criterion of all) criterion.block(message);
+      continue;
+    }
+    coveredPlatforms.add(reportPlatform);
+    const expectedEvidence = evidenceByPlatform.get(reportPlatform) ?? null;
+    const bindingFailures = [];
+    const bindingMissing = [];
+    if (baseline.runtimeSha256) {
+      if (expectedEvidence?.referenceSha && baseline.runtimeSha256 !== expectedEvidence.referenceSha) {
+        bindingFailures.push(`baseline runtime SHA-256 ${baseline.runtimeSha256} does not match release reference ${expectedEvidence.referenceSha}`);
+      }
+    } else {
+      bindingMissing.push("baseline artifact lacks runtimeSha256");
+    }
+    if (candidate.runtimeSha256) {
+      if (expectedEvidence?.compactSha && candidate.runtimeSha256 !== expectedEvidence.compactSha) {
+        bindingFailures.push(`candidate runtime SHA-256 ${candidate.runtimeSha256} does not match release compact ${expectedEvidence.compactSha}`);
+      }
+    } else {
+      bindingMissing.push("candidate artifact lacks runtimeSha256");
+    }
+    const releaseBinding = report.releaseBinding ?? null;
+    if (releaseBinding) {
+      if (Array.isArray(releaseBinding.errors) && releaseBinding.errors.length > 0) {
+        bindingFailures.push(`release binding errors: ${releaseBinding.errors.join("; ")}`);
+      }
+      if (releaseBinding.platform && releaseBinding.platform !== reportPlatform) {
+        bindingFailures.push(`release binding platform ${JSON.stringify(releaseBinding.platform)} differs from report platform ${JSON.stringify(reportPlatform)}`);
+      }
+      if (releaseBinding.bound !== true) {
+        if (releaseBinding.evidenceProvided === true || releaseBinding.evidenceFile) {
+          bindingFailures.push("release evidence binding did not pass");
+        } else {
+          bindingMissing.push("benchmark report release binding is unverified");
+        }
+      }
+      if (releaseBinding.compact?.runtimeSha256 && expectedEvidence?.compactSha &&
+        releaseBinding.compact.runtimeSha256 !== expectedEvidence.compactSha) {
+        bindingFailures.push("release binding compact runtime digest differs from release evidence");
+      }
+      if (releaseBinding.reference?.runtimeSha256 && expectedEvidence?.referenceSha &&
+        releaseBinding.reference.runtimeSha256 !== expectedEvidence.referenceSha) {
+        bindingFailures.push("release binding reference runtime digest differs from release evidence");
+      }
+    } else {
+      perf.note(`benchmark report ${file} has no releaseBinding object; bound directly by runtime digests and platform`);
+    }
+    if (typeof report.environment?.git?.head === "string" && expectedEvidence?.gitRevision &&
+      report.environment.git.head !== expectedEvidence.gitRevision) {
+      bindingFailures.push(`benchmark git revision ${report.environment.git.head} differs from release evidence ${expectedEvidence.gitRevision}`);
+    }
+    if (bindingFailures.length > 0) {
+      const message = `${file}: ${bindingFailures.join("; ")}`;
+      for (const criterion of all) criterion.fail(message);
+      continue;
+    }
+    if (bindingMissing.length > 0) {
+      const message = `${file}: ${bindingMissing.join("; ")}`;
       for (const criterion of all) criterion.block(message);
       continue;
     }
@@ -899,8 +1112,14 @@ function validateBenchmark(criteria, benchmarkFiles) {
       size.block(`${file}: counter and virtual-list size deltas are missing from the benchmark report`);
     }
 
-    perf.pass(`${file}: candidate variant ${candidate.variant} paired against baseline variant A on ${report.environment?.host?.platform ?? "unknown host"}`);
+    perf.pass(`${file}: candidate variant ${candidate.variant} paired against baseline variant A on ${reportPlatform} (${report.environment?.host?.platform ?? "unknown host"})`);
     if (!candidateReport) candidateReport = { file, report };
+  }
+  for (const platform of requiredPlatforms) {
+    if (!coveredPlatforms.has(platform)) {
+      const message = `no paired benchmark report covers required platform ${platform}`;
+      for (const criterion of all) criterion.block(message);
+    }
   }
   return { sizeObjective50Met, fixtureSizeVerdict, candidateReport };
 }
@@ -1167,6 +1386,8 @@ export async function evaluateReleaseGate({
   const benchmarkResult = validateBenchmark(
     { perf: perfCriterion, relative: relativeCriterion, size: sizeCriterion },
     inputs.benchmarks,
+    requiredPlatforms,
+    evidenceByPlatform,
   );
   criteria.push(perfCriterion, relativeCriterion, sizeCriterion);
 

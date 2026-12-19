@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { collectEvidence } from "../../../scripts/aot/release-evidence.mjs";
-import { createFixtures } from "../../../scripts/aot/release-fixtures.mjs";
+import { createFixtures, resolveBuiltApp } from "../../../scripts/aot/release-fixtures.mjs";
 import { runRollback } from "../../../scripts/aot/release-rollback.mjs";
 import { runSmoke } from "../../../scripts/aot/release-smoke.mjs";
 import {
@@ -81,6 +81,71 @@ test("release-fixtures creates dom, counter-source and counter-bytecode packs vi
     /counter app build output not found/,
   );
   assert.equal(JSON.parse(fs.readFileSync(missingReport, "utf8")).ok, false);
+});
+
+test("release-fixtures resolves Linux files, Windows .exe and split macOS .app bundles", (t) => {
+  const dir = tempDir(t);
+  const linuxOut = path.join(dir, "counter-linux");
+  fs.writeFileSync(linuxOut, "binary");
+  assert.equal(resolveBuiltApp(linuxOut).kind, "file");
+  assert.equal(resolveBuiltApp(linuxOut).executable, path.resolve(linuxOut));
+
+  const windowsOut = path.join(dir, "counter-windows");
+  fs.writeFileSync(`${windowsOut}.exe`, "pe");
+  const windows = resolveBuiltApp(windowsOut);
+  assert.equal(windows.kind, "file");
+  assert.equal(windows.path, path.resolve(`${windowsOut}.exe`));
+  assert.equal(windows.executable, path.resolve(`${windowsOut}.exe`));
+
+  const macOut = path.join(dir, "counter-mac");
+  const bundle = `${macOut}.app`;
+  fs.mkdirSync(path.join(bundle, "Contents", "MacOS"), { recursive: true });
+  fs.mkdirSync(path.join(bundle, "Contents", "Resources"), { recursive: true });
+  fs.writeFileSync(path.join(bundle, "Contents", "Info.plist"), "<plist/>");
+  const executable = path.join(bundle, "Contents", "MacOS", "counter-mac");
+  fs.writeFileSync(executable, "macho");
+  const pack = path.join(bundle, "Contents", "Resources", "app.oxpak");
+  fs.writeFileSync(pack, "pack");
+  const mac = resolveBuiltApp(macOut);
+  assert.equal(mac.kind, "bundle");
+  assert.equal(mac.path, path.resolve(bundle));
+  assert.equal(mac.executable, path.resolve(executable));
+  assert.equal(mac.pack, path.resolve(pack));
+  fs.rmSync(pack);
+  assert.throws(() => resolveBuiltApp(macOut), /split Contents\/Resources\/app\.oxpak/);
+  assert.throws(() => resolveBuiltApp(path.join(dir, "missing")), /compact build output not found/);
+});
+
+test("release-fixtures handles a CLI that emits a split macOS .app bundle instead of a file", async (t) => {
+  if (process.platform === "win32") {
+    t.skip("fake CLI script uses a POSIX shebang");
+    return;
+  }
+  const dir = tempDir(t);
+  const cli = fakeCliScript(t, dir, { macBundle: true });
+  const compact = fakeCompactScript(t, dir);
+  const counterDist = path.join(dir, "counter-dist");
+  fs.mkdirSync(counterDist, { recursive: true });
+  fs.writeFileSync(path.join(counterDist, "index.html"), "<!DOCTYPE html><div id='root'></div>");
+  const outDir = path.join(dir, "fixtures");
+  const report = await createFixtures({
+    cli,
+    outDir,
+    compact,
+    counterDir: dir,
+    counterDist,
+    timeoutMs: 15_000,
+    reportPath: path.join(outDir, "fixtures.json"),
+  });
+  assert.equal(report.ok, true, report.errors.join("; "));
+  assert.equal(report.counterBuild.kind, "bundle");
+  assert.ok(report.counterBuild.artifactPath.endsWith("counter-compact-bin.app"));
+  assert.ok(report.counterBuild.executablePath.endsWith(path.join("Contents", "MacOS", "counter-compact-bin")));
+  assert.ok(report.counterBuild.packPath.endsWith(path.join("Contents", "Resources", "app.oxpak")));
+  assert.equal(report.counterBuild.binary.kind, "bundle");
+  assert.equal(report.counterBuild.binary.entries, 3);
+  assert.equal(report.counterBuild.pack.sha256, report.packs.counterBytecode.sha256);
+  assert.equal(fs.existsSync(path.join(outDir, "counter-compact-bin")), false, "no bare file is expected for a macOS bundle build");
 });
 
 test("release-evidence collects descriptors, digests and provenance for paired binaries", async (t) => {
@@ -241,8 +306,27 @@ test("release-rollback restores byte-identical fixtures and signs with an epheme
   assert.equal(report.artifacts.reference.restoredMatchesPrevious, true);
   assert.equal(report.signedFixture.status, "pass");
   assert.equal(report.signedFixture.observed.ephemeralKeyRemoved, true);
+  assert.equal(report.signedFixture.observed.signatureVerified, true);
   assert.equal(report.signedFixture.observed.artifactSha256, beforeV1);
-  assert.equal(report.signedFixture.observed.target, `${process.platform === "darwin" ? "darwin" : process.platform}-${process.arch === "arm64" ? "aarch64" : "x86_64"}`);
+  assert.equal(report.signedFixture.observed.target, `${process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "windows" : process.platform}-${process.arch === "arm64" ? "aarch64" : "x86_64"}`);
+  for (const key of ["artifact", "manifest", "signature", "wrongKey", "wrongApp", "wrongVersion", "wrongTarget"]) {
+    assert.equal(report.signedFixture.observed.tamperChecks[key], true, `tamper check ${key}`);
+  }
+  assert.equal(report.signedFixture.observed.signedInstall.runtime, "compact");
+  assert.equal(report.signedFixture.observed.signedInstall.restoredMatchesInitial, true);
+  assert.equal(report.signedFixture.observed.signedInstall.tamperRejectedBeforeInstall, true);
+  assert.equal(report.signedFixture.observed.signedInstall.noStaleStaging, true);
+  const signingIds = report.cases.filter((entry) => entry.id.startsWith("signing:")).map((entry) => entry.id);
+  for (const id of [
+    "signing:ephemeral-signed-release", "signing:tamper-artifact-rejected",
+    "signing:tamper-manifest-rejected", "signing:tamper-signature-rejected",
+    "signing:wrong-key-rejected", "signing:wrong-app-rejected",
+    "signing:wrong-version-rejected", "signing:wrong-target-rejected",
+    "signing:signed-install-update-rollback", "signing:ephemeral-key-removed",
+  ]) {
+    assert.ok(signingIds.includes(id), `missing signing case ${id}`);
+    assert.equal(report.cases.find((entry) => entry.id === id).status, "pass", id);
+  }
   assert.equal(sha256File(JSON.parse(fs.readFileSync(reportPath, "utf8")).packs.previous.path), beforeV1);
   assert.equal(sha256File(JSON.parse(fs.readFileSync(reportPath, "utf8")).packs.next.path), beforeV2);
   assert.equal(JSON.parse(fs.readFileSync(out, "utf8")).complete, true);

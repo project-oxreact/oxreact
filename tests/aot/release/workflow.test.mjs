@@ -43,3 +43,17 @@ test("AOT workflow builds paired V8 and compact dist binaries on the desktop mat
   assert.match(workflow, /actions\/upload-artifact@/);
   assert.match(workflow, /actions\/download-artifact@/);
 });
+
+test("AOT workflow collects full cross-platform V8 exclusion audit evidence", () => {
+  assert.match(workflow, /release-audit\.mjs build-map/);
+  assert.match(workflow, /-out "target\/aot-release\/\$\{\{ matrix\.id \}\}\/audit\/compact\.map"/);
+  assert.match(workflow, /release-audit\.mjs collect/);
+  assert.match(workflow, /--binary target\/dist\/oxreact-compact/);
+  assert.match(workflow, /--map target\/aot-release\/\$\{\{ matrix\.id \}\}\/audit\/compact\.map/);
+  assert.match(workflow, /--out target\/aot-release\/\$\{\{ matrix\.id \}\}\/audit\.json/);
+  assert.match(workflow, /--pack target\/aot-release\/\$\{\{ matrix\.id \}\}\/fixtures\/v1\.oxpak/);
+  assert.match(workflow, /--platform \$\{\{ matrix\.id \}\}/);
+  assert.match(workflow, /strace/);
+  assert.match(workflow, /binutils/);
+  assert.match(workflow, /--audit-timeout 300/);
+});

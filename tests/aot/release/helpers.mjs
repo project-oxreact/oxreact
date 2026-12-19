@@ -190,7 +190,7 @@ export function fakePng(width, height, padding = 2048) {
   return Buffer.concat([header, Buffer.alloc(padding)]);
 }
 
-export function fakeCliSource() {
+export function fakeCliSource(options = {}) {
   const libUrl = releaseLibUrl;
   return `
 import fs from "node:fs";
@@ -242,7 +242,20 @@ if (command === "build") {
     { path: "/__oxreact_aot/m.qbc", mime: "application/octet-stream", data: Buffer.from("bytecode") },
   ];
   fs.mkdirSync(path.dirname(oxpak), { recursive: true });
-  fs.writeFileSync(oxpak, encodePack(entries));
+  const packBytes = encodePack(entries);
+  fs.writeFileSync(oxpak, packBytes);
+  const fakeOptions = ${JSON.stringify({ macBundle: options.macBundle === true })};
+  if (fakeOptions.macBundle) {
+    const bundle = out.endsWith(".app") ? out : out + ".app";
+    const exeName = path.basename(bundle).replace(/\\.app$/, "");
+    fs.mkdirSync(path.join(bundle, "Contents", "MacOS"), { recursive: true });
+    fs.mkdirSync(path.join(bundle, "Contents", "Resources"), { recursive: true });
+    fs.writeFileSync(path.join(bundle, "Contents", "Info.plist"), "<plist/>\\n");
+    fs.writeFileSync(path.join(bundle, "Contents", "MacOS", exeName), Buffer.from("fake-macho-binary"));
+    fs.writeFileSync(path.join(bundle, "Contents", "Resources", "app.oxpak"), packBytes);
+    console.log("built " + bundle);
+    process.exit(0);
+  }
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, Buffer.from("fake-compact-app-binary"));
   console.log("built " + out);
@@ -253,9 +266,14 @@ if (command === "update") {
   if (sub === "keygen") {
     const out = take(args, "--out");
     const pubOut = take(args, "--pub-out");
+    const pair = crypto.generateKeyPairSync("ml-dsa-65");
+    const privateDer = pair.privateKey.export({ format: "der", type: "pkcs8" });
+    const spki = pair.publicKey.export({ format: "der", type: "spki" });
+    const rawPublic = spki.subarray(spki.length - 1952);
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out, "ml-dsa-65-seed:AAAA\\n");
-    if (pubOut) fs.writeFileSync(pubOut, "ml-dsa-65:AAAA\\n");
+    fs.writeFileSync(out, Buffer.from(privateDer).toString("base64") + "\\n", { mode: 0o600 });
+    if (process.platform !== "win32") fs.chmodSync(out, 0o600);
+    if (pubOut) fs.writeFileSync(pubOut, "ml-dsa-65:" + rawPublic.toString("base64") + "\\n");
     console.log("wrote key " + out);
     process.exit(0);
   }
@@ -265,8 +283,25 @@ if (command === "update") {
     const version = take(args, "--version");
     const target = take(args, "--target");
     const out = take(args, "--out");
+    const keyFile = take(args, "--key");
     const bytes = fs.readFileSync(artifact);
-    const fragment = { app, version, target, size: bytes.length, sha256: digest(bytes), signature: "ml-dsa-65:BBBB" };
+    const size = bytes.length;
+    const sha256 = digest(bytes);
+    const privateKey = crypto.createPrivateKey({
+      key: Buffer.from(fs.readFileSync(keyFile, "utf8").trim(), "base64"),
+      format: "der",
+      type: "pkcs8",
+    });
+    const payload = Buffer.from(
+      "oxreact-updater-v1\\napp=" + app + "\\ntarget=" + target + "\\nversion=" + version +
+      "\\nsize=" + size + "\\nsha256=" + sha256 + "\\n",
+      "utf8",
+    );
+    const signature = crypto.sign(null, payload, { key: privateKey, context: Buffer.from("oxreact-updater-v1") });
+    const fragment = {
+      app, version, target, size, sha256,
+      signature: "ml-dsa-65:" + signature.toString("base64"),
+    };
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, JSON.stringify(fragment, null, 2) + "\\n");
     console.log("signed " + artifact);
@@ -295,8 +330,8 @@ function encodePackSource() {
   return encodePack.toString();
 }
 
-export function fakeCliScript(t, dir) {
-  const source = `${encodePackSource()}\n${fakeCliSource()}`;
+export function fakeCliScript(t, dir, options = {}) {
+  const source = `${encodePackSource()}\n${fakeCliSource(options)}`;
   return writeExecutableScript(dir, "oxreact.mjs", source);
 }
 

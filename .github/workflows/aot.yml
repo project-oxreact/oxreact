@@ -62,6 +62,8 @@ jobs:
             libclang-dev \
             mesa-vulkan-drivers \
             libvulkan1 \
+            strace \
+            binutils \
             fonts-dejavu-core \
             fonts-liberation
           icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
@@ -90,12 +92,12 @@ jobs:
         shell: bash
         run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
 
-      - name: Install workspace dependencies and build apps/counter
+      - name: Install and build npm workspaces
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then NPM=npm.cmd; else NPM=npm; fi
           node scripts/with-timeout.mjs 300 "$NPM" ci
-          node scripts/with-timeout.mjs 300 "$NPM" run build --workspace apps/counter
+          node scripts/with-timeout.mjs 300 "$NPM" run build --workspaces --if-present
 
       - name: Build V8 reference runtime (dist, paired)
         shell: bash
@@ -104,6 +106,13 @@ jobs:
       - name: Build experimental compact runtime (dist, paired)
         shell: bash
         run: node scripts/with-timeout.mjs 2700 cargo build --locked --profile dist -p oxreact-compact --bin oxreact-compact
+
+      - name: Build compact runtime with matching linker map for the V8 audit
+        shell: bash
+        run: |
+          node scripts/with-timeout.mjs 2700 node scripts/aot/release-audit.mjs build-map \
+            --out "target/aot-release/${{ matrix.id }}/audit/compact.map" \
+            --timeout 2400
 
       - name: Build CLI for fixture packing and signing rehearsal
         shell: bash
@@ -155,6 +164,18 @@ jobs:
             --timeout 90 \
             --work-dir target/aot-release/${{ matrix.id }}/rollback-work
 
+      - name: Collect full V8 exclusion audit evidence
+        shell: bash
+        run: |
+          node scripts/with-timeout.mjs 900 node scripts/aot/release-audit.mjs collect \
+            --binary target/dist/oxreact-compact \
+            --map target/aot-release/${{ matrix.id }}/audit/compact.map \
+            --out target/aot-release/${{ matrix.id }}/audit.json \
+            --pack target/aot-release/${{ matrix.id }}/fixtures/v1.oxpak \
+            --platform ${{ matrix.id }} \
+            --timeout 120 \
+            --audit-timeout 300
+
       - name: Upload platform release evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -198,7 +219,7 @@ jobs:
             mkdir -p "target/aot-release/$platform"
             cp -R "$dir"/. "target/aot-release/$platform"/
           done
-          ls -R target/aot-release | head -80
+          ls -R target/aot-release | sed -n '1,80p'
 
       - name: Evaluate M8 release gate from collected evidence
         shell: bash

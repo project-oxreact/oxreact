@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   SCHEMA,
+  artifactDigest,
   assertOutputFile,
   commandLine,
   excerpt,
@@ -38,6 +39,51 @@ const CLI_SPEC = {
   "skip-counter": { type: "boolean" },
   timeout: { type: "number" },
 };
+
+/**
+ * Locate the build output produced by the real CLI from the requested `--out`
+ * path. macOS Mach-O outputs become `<out>.app` bundles (or a directory if the
+ * caller already named one); Windows PE outputs gain `.exe`; Linux outputs are
+ * the exact file. Returns the shipped artifact, executable and split pack.
+ */
+export function resolveBuiltApp(outPath) {
+  const requested = path.resolve(outPath);
+  const asFile = (candidate) => {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+    return null;
+  };
+  const direct = asFile(requested);
+  if (direct) return { kind: "file", path: direct, executable: direct, pack: null };
+  const withExe = asFile(`${requested}.exe`);
+  if (withExe) return { kind: "file", path: withExe, executable: withExe, pack: null };
+  const bundle = fs.existsSync(requested) && fs.statSync(requested).isDirectory() && requested.endsWith(".app")
+    ? requested
+    : `${requested}.app`;
+  if (fs.existsSync(bundle) && fs.statSync(bundle).isDirectory()) {
+    const plist = path.join(bundle, "Contents", "Info.plist");
+    const macosDir = path.join(bundle, "Contents", "MacOS");
+    const pack = path.join(bundle, "Contents", "Resources", "app.oxpak");
+    if (!fs.existsSync(plist) || !fs.statSync(plist).isFile()) {
+      throw new Error(`macOS build output is not an app bundle (missing Info.plist): ${bundle}`);
+    }
+    if (!fs.existsSync(macosDir) || !fs.statSync(macosDir).isDirectory()) {
+      throw new Error(`macOS app bundle has no Contents/MacOS: ${bundle}`);
+    }
+    const executables = fs.readdirSync(macosDir)
+      .map((name) => path.join(macosDir, name))
+      .filter((candidate) => fs.statSync(candidate).isFile());
+    if (executables.length !== 1) {
+      throw new Error(`macOS app bundle must contain one executable, found ${executables.length}: ${bundle}`);
+    }
+    if (!fs.existsSync(pack) || !fs.statSync(pack).isFile()) {
+      throw new Error(`macOS app bundle has no split Contents/Resources/app.oxpak: ${bundle}`);
+    }
+    return { kind: "bundle", path: bundle, executable: executables[0], pack };
+  }
+  throw new Error(
+    `compact build output not found from ${requested} (expected a file, ${requested}.exe, or ${requested}.app bundle)`,
+  );
+}
 
 function fixtureHtml(label) {
   return `<!-- SPDX-License-Identifier: MIT -->
@@ -249,9 +295,23 @@ export async function createFixtures({
         entryHtml: manifest.entryHtml ?? null,
         descriptor: manifest.descriptor,
       };
+      const builtApp = resolveBuiltApp(compactBinary);
+      const executableDigest = fileDigest(builtApp.executable);
+      const splitPackDigest = builtApp.pack ? fileDigest(builtApp.pack) : null;
+      if (builtApp.kind === "bundle" && splitPackDigest?.sha256 !== report.packs.counterBytecode.sha256) {
+        // The split Resources/app.oxpak and the standalone --oxpak-out copy are
+        // produced from the same bytes; mismatch means the bundle is stale.
+        throw new Error("macOS app bundle split app.oxpak digest does not match the built counter bytecode pack");
+      }
       report.counterBuild = {
-        binary: fileDigest(compactBinary),
-        executable: buildResult.status === 0,
+        binary: artifactDigest(builtApp.path, "compact counter build output"),
+        kind: builtApp.kind,
+        artifactPath: path.resolve(builtApp.path),
+        executablePath: path.resolve(builtApp.executable),
+        executable: executableDigest,
+        packPath: builtApp.pack ? path.resolve(builtApp.pack) : null,
+        pack: splitPackDigest,
+        buildOk: buildResult.status === 0,
         bytecodeModules: manifest.modules.length,
       };
     }
