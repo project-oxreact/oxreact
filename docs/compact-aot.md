@@ -457,6 +457,39 @@ exceeded the 416 MiB reference. Cold memory is report-only. The pinned V8
 host predates the per-frame GPU upload counters, so those comparisons
 require a separate instrumented reference. Keep promotion blocked.
 
+### Instrumented Linux comparison
+
+The [paired samples with GPU counters](../tests/aot/benchmark/results/linux-x64-instrumented.json)
+use a 90,509,784-byte V8 reference and a 43,023,408-byte compact runtime
+on the same hardware. The harness matched the executable and runtime
+digests to the paired build evidence. All six complete applications
+shrank. Excalidraw went from 112,381,488 to 82,350,432 bytes.
+The Windows and macOS CI checks do not measure these hardware workloads.
+
+| Workload | Samples per engine | Instrumented V8 | Compact bytecode |
+| --- | ---: | ---: | ---: |
+| Cold first presentation, median | 10 | 331.65 ms | 990.39 ms |
+| Warm first presentation, median | 10 | 139.16 ms | 539.81 ms |
+| Cold first working interaction, median | 5 | 830.03 ms | 1,224.74 ms |
+| Warm first working interaction, median | 5 | 309.27 ms | 736.84 ms |
+| Cold peak process-tree RSS, median | 10 | 429.1 MiB | 565.6 MiB |
+| Warm peak process-tree RSS, median | 10 | 353.7 MiB | 385.5 MiB |
+| Pan on-time frames, worst run | 3 | 100% | 95% |
+| Excalidraw input to presentation, p95 | 300 keys | 36.1 ms | 28.5 ms |
+| Pan upload bytes per frame, p95 | 3 runs | 77,008 | 77,008 |
+| Excalidraw typing upload bytes per frame, p95 | 3 runs | 150,320 | 150,086 |
+
+GPU counters measure buffer and texture payloads submitted by Oxreact.
+They exclude driver allocations and physical bus traffic. The three pan
+runs per engine covered 900 V8 and 898 compact frames in total.
+The compact host missed 18 frame deadlines. The 95% interval for the
+on-time change was −5.00 to −0.33 percentage points, crossing the
+one-point gate. Typing dispersion was too high for a relative verdict.
+Both startup medians and the 9% increase in warm peak memory failed
+the relative gates. All absolute gates passed, with cold peak RSS
+above the reference and recorded separately. This snapshot predates the
+subsequent controller, realm and embedded-module changes.
+
 ## Support and rollout
 
 QuickJS-ng is the working experimental backend. The small semantic probe
