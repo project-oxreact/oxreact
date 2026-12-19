@@ -7,16 +7,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { exitCodeForVerdict } from "../../../scripts/aot/benchmark.mjs";
-import { evaluateGates, evaluateSizeComparison } from "../../../scripts/aot/benchmark-gates.mjs";
+import { evaluateGates, evaluateSizeComparison, ingestLedgers } from "../../../scripts/aot/benchmark-gates.mjs";
 
 const MIB = 1024 * 1024;
+const BASE_SHA = "a".repeat(64);
+const CAND_SHA = "b".repeat(64);
 
 function makePassingPairedReport() {
   return {
     schemaVersion: 1,
     mode: "paired",
     environment: {
-      host: { platform: "linux", arch: "x64", cpuWeight: 10000 },
+      host: { platform: "linux", arch: "x64", platformId: "linux-x64", cpuWeight: 10000 },
       display: { adapter: "hardware", headless: false, lavapipe: false, panHz: 180, typingHz: 60 },
       excalidraw: { head: "a2ec2889", clean: true },
     },
@@ -26,6 +28,7 @@ function makePassingPairedReport() {
         engineId: "v8",
         profile: "dist",
         stripped: true,
+        runtimeSha256: BASE_SHA,
         runtimeBytes: 78 * MIB,
         runtimeWithHelpersBytes: 78 * MIB,
         packBytes: 22 * MIB,
@@ -38,6 +41,7 @@ function makePassingPairedReport() {
         engineId: "quickjs-ng",
         profile: "dist",
         stripped: true,
+        runtimeSha256: CAND_SHA,
         runtimeBytes: 34 * MIB,
         runtimeWithHelpersBytes: 34 * MIB,
         packBytes: 22 * MIB,
@@ -47,6 +51,18 @@ function makePassingPairedReport() {
       },
     },
     pairVerification: { mode: "paired", passed: true, errors: [], warnings: [] },
+    fixtures: {
+      sizes: {
+        counter: {
+          baseline: { runtimeBytes: 78 * MIB, appBytes: 1 * MIB, wholeBytes: 79 * MIB, runtimeSha256: BASE_SHA },
+          candidate: { runtimeBytes: 34 * MIB, appBytes: 1 * MIB, wholeBytes: 35 * MIB, runtimeSha256: CAND_SHA },
+        },
+        "virtual-list": {
+          baseline: { runtimeBytes: 78 * MIB, appBytes: 2 * MIB, wholeBytes: 80 * MIB, runtimeSha256: BASE_SHA },
+          candidate: { runtimeBytes: 34 * MIB, appBytes: 2 * MIB, wholeBytes: 36 * MIB, runtimeSha256: CAND_SHA },
+        },
+      },
+    },
     workloads: {
       startupCold: {
         status: "measured",
@@ -273,4 +289,114 @@ test("evaluateGates distinguishes missing evidence (<10 pairs, lavapipe, missing
   const badVariant = makePassingPairedReport();
   badVariant.pairVerification = { passed: false, errors: ["distinct-binaries: identical SHA-256"] };
   assert.equal(evaluateGates(badVariant).verdict, "invalid");
+});
+
+test("three-fixture size gate enforces counter, virtual-list, and excalidraw with ledger binding", () => {
+  // Missing counter & virtual-list -> missing-evidence, promotion blocked
+  const missingTwo = makePassingPairedReport();
+  delete missingTwo.fixtures;
+  const gMissing = evaluateGates(missingTwo);
+  assert.equal(gMissing.verdict, "missing-evidence");
+  assert.equal(gMissing.promotionVerdict, "blocked");
+  assert.equal(gMissing.promotionAllowed, false);
+  assert.deepEqual(gMissing.size.missingFixtures, ["counter", "virtual-list"]);
+  assert.equal(gMissing.size.allThreeFixturesSmaller, false);
+  assert.equal(gMissing.size.met50PctRuntimeObjective, true);
+
+  // Larger virtual-list candidate -> fail
+  const largerVL = makePassingPairedReport();
+  largerVL.fixtures.sizes["virtual-list"].candidate.wholeBytes = 85 * MIB;
+  const gFail = evaluateGates(largerVL);
+  assert.equal(gFail.verdict, "fail");
+  assert.equal(gFail.promotionVerdict, "fail");
+  assert.deepEqual(gFail.size.failedFixtures, ["virtual-list"]);
+
+  // Real ledger-delta (compare) across all 3 fixtures passes when runtime SHA-256s match
+  const makeDelta = (fixture, baseWhole, candWhole, baseSha = BASE_SHA, candSha = CAND_SHA) => ({
+    schemaVersion: 1,
+    kind: "ledger-delta",
+    baseline: {
+      variant: "A",
+      fixture,
+      artifact: { runtime: { sha256: baseSha } },
+      runtimeBytes: 90 * MIB,
+      packBytes: baseWhole - 90 * MIB,
+      wholeExecutableBytes: baseWhole,
+      wholeBytes: baseWhole,
+    },
+    candidate: {
+      variant: "C",
+      fixture,
+      artifact: { runtime: { sha256: candSha } },
+      runtimeBytes: 41 * MIB,
+      packBytes: candWhole - 41 * MIB,
+      wholeExecutableBytes: candWhole,
+      wholeBytes: candWhole,
+    },
+    delta: { wholeDeltaBytes: candWhole - baseWhole },
+  });
+
+  const rep = makePassingPairedReport();
+  delete rep.fixtures;
+  rep.artifacts.candidate.variant = "C";
+  const ledgers = [
+    makeDelta("counter", 91 * MIB, 42 * MIB),
+    makeDelta("virtual-list", 92 * MIB, 43 * MIB),
+    makeDelta("excalidraw", 102 * MIB, 58 * MIB),
+  ];
+  const gLedger = evaluateGates(rep, { ledgers });
+  assert.equal(gLedger.verdict, "pass");
+  assert.equal(gLedger.promotionVerdict, "pass");
+  assert.equal(gLedger.size.allThreeFixturesSmaller, true);
+  assert.equal(gLedger.size.fixtures.counter.wholeSmaller, true);
+  assert.equal(gLedger.size.fixtures["virtual-list"].wholeSmaller, true);
+  assert.equal(gLedger.size.fixtures.excalidraw.wholeSmaller, true);
+  assert.equal(gLedger.size.met50PctRuntimeObjective, true);
+
+  // Mismatched ledger runtime SHA-256 -> fails closed (invalid)
+  const badLedgers = [
+    makeDelta("counter", 91 * MIB, 42 * MIB, BASE_SHA, "f".repeat(64)),
+    makeDelta("virtual-list", 92 * MIB, 43 * MIB),
+    makeDelta("excalidraw", 102 * MIB, 58 * MIB),
+  ];
+  const ingestedBad = ingestLedgers(badLedgers, {
+    expectedBaselineVariant: "A",
+    expectedCandidateVariant: "C",
+    expectedBaselineRuntimeSha256: BASE_SHA,
+    expectedCandidateRuntimeSha256: CAND_SHA,
+  });
+  assert.ok(ingestedBad.bindingErrors.some((e) => e.includes("counter")));
+  const gBadLedger = evaluateGates(rep, { ledgers: badLedgers });
+  assert.equal(gBadLedger.verdict, "invalid");
+  assert.equal(gBadLedger.promotionAllowed, false);
+});
+
+test("headless-rss memory diagnostics and release binding failures never pass release gates", () => {
+  // Diagnostic headless-rss memory is explicitly excluded from 416 MiB windowed gate
+  const diagMem = makePassingPairedReport();
+  diagMem.workloads.memoryWarm.diagnostic = "headless-rss";
+  diagMem.workloads.memoryWarm.promotionEligible = false;
+  const gDiag = evaluateGates(diagMem);
+  assert.equal(gDiag.verdict, "missing-evidence");
+  assert.equal(gDiag.promotionAllowed, false);
+  assert.equal(gDiag.absolute.memoryWarm.status, "missing-evidence");
+  assert.equal(gDiag.absolute.memoryWarm.diagnosticOnly, true);
+  assert.equal(gDiag.absolute.memoryWarm.diagnosticMedianPeakMiB, 260);
+  assert.equal(gDiag.absolute.memoryWarm.medianPeakMiB, null);
+
+  // Release binding mismatch fails closed as invalid
+  const badBind = makePassingPairedReport();
+  badBind.releaseBinding = {
+    evidenceProvided: true,
+    bound: false,
+    passed: false,
+    platform: "linux-x64",
+    errors: ["release-compact-sha256: mismatch"],
+    warnings: [],
+  };
+  const gBind = evaluateGates(badBind);
+  assert.equal(gBind.verdict, "invalid");
+  assert.equal(gBind.promotionVerdict, "fail");
+  assert.equal(gBind.promotionAllowed, false);
+  assert.equal(gBind.releaseBinding.status, "invalid");
 });

@@ -18,6 +18,18 @@ import {
 } from "./ledger-common.mjs";
 import { attributeLldMapFile, parseContainer } from "./ledger-map.mjs";
 import {
+  buildResourcesDelta,
+  compareBuildEvidence,
+  containerOs,
+  deriveModuleAttribution,
+  inferPlatform,
+  measureBuildSupplement,
+  mergeSupplementalBuildResources,
+  normalizeArch,
+  parsePlatformId,
+  summarizeBuildResources,
+} from "./ledger-build.mjs";
+import {
   compressBufferToSize,
   compressFileToSize,
   locatePackTrailer,
@@ -260,8 +272,23 @@ export async function measureArtifact(options = {}) {
   if (packPath) statOrThrow(packPath, "pack");
   if (mapPath) statOrThrow(mapPath, "map");
   if (installerPath) statOrThrow(installerPath, "installer");
+  let explicitPlatform = null;
+  if (options.platform !== undefined && options.platform !== null && options.platform !== "") {
+    explicitPlatform = parsePlatformId(options.platform);
+    if (!explicitPlatform) {
+      throw new LedgerError("BAD_ARGUMENT", `invalid platform id ${JSON.stringify(options.platform)} (expected e.g. linux-x64, darwin-arm64, win32-x64)`);
+    }
+  }
 
   const warnings = [];
+  const buildSupplement = await measureBuildSupplement({
+    buildReportPath: options.buildReportPath ?? options.buildReport ?? options.reportPath,
+    cachePaths: options.cachePaths ?? options.cache,
+    coldCachePaths: options.coldCachePaths ?? options.coldCache,
+    buildMs: options.buildMs,
+    compilerPeakMemoryBytes: options.compilerPeakMemoryBytes,
+  }, baseDir);
+  warnings.push(...buildSupplement.buildResources.warnings);
   const distributionRefs = []; // actual files included in the installed/download distribution
   const addRef = (abs, role, tarPath = null) => {
     const stat = statOrThrow(abs, `${role} file`);
@@ -395,6 +422,7 @@ export async function measureArtifact(options = {}) {
         prePackPaddingBytes = foundTrailer.packOffset - runtimeBytes;
         trailerBytes = foundTrailer.trailerBytes;
         runtimeFileBytes = runtimeBytes;
+        runtimeFileSha256 = sha256Buffer(containerBuffer.subarray(0, runtimeBytes));
         addRef(executablePath, "executable", path.relative(artifactPath, executablePath).replaceAll(path.sep, "/"));
       } else {
         runtimeBytes = executableFileBytes;
@@ -893,6 +921,7 @@ export async function measureArtifact(options = {}) {
     container: container ? {
       kind: container.kind,
       bits: container.bits ?? null,
+      arch: container.arch ?? null,
       fileBytes: container.fileBytes,
       imageEnd: container.imageEnd,
       sections: container.sections.length,
@@ -941,6 +970,63 @@ export async function measureArtifact(options = {}) {
     files: distributionRefs.map((ref) => ({ path: ref.path, role: ref.role, bytes: ref.bytes })),
   };
 
+  const inferredPlatform = inferPlatform(
+    { artifact: artifactInfo },
+    buildSupplement.buildResources,
+  );
+  let platformRecord = null;
+  if (explicitPlatform) {
+    const mismatches = [];
+    if (inferredPlatform.containerOs && inferredPlatform.containerOs !== explicitPlatform.os) {
+      mismatches.push(`container is ${inferredPlatform.containerOs}, expected ${explicitPlatform.os}`);
+    }
+    if (inferredPlatform.reportOs && inferredPlatform.reportOs !== explicitPlatform.os) {
+      mismatches.push(`build report descriptor os is ${inferredPlatform.reportOs}, expected ${explicitPlatform.os}`);
+    }
+    if (inferredPlatform.arch && inferredPlatform.arch !== explicitPlatform.arch) {
+      mismatches.push(`artifact/report arch is ${inferredPlatform.arch}, expected ${explicitPlatform.arch}`);
+    }
+    if (inferredPlatform.bits !== null && inferredPlatform.bits !== explicitPlatform.bits) {
+      mismatches.push(`artifact/report bit width is ${inferredPlatform.bits}, expected ${explicitPlatform.bits}`);
+    }
+    if (mismatches.length > 0) {
+      throw new LedgerError("PLATFORM_MISMATCH", `explicit platform ${explicitPlatform.id} contradicts measured artifact: ${mismatches.join("; ")}`);
+    }
+    platformRecord = {
+      id: explicitPlatform.id,
+      os: explicitPlatform.os,
+      arch: explicitPlatform.arch,
+      bits: explicitPlatform.bits,
+      source: "explicit",
+      verified: Boolean(inferredPlatform.containerOs || inferredPlatform.reportOs),
+      inferredId: inferredPlatform.id,
+      containerKind: inferredPlatform.containerKind,
+    };
+  } else if (inferredPlatform.id) {
+    const parsedInferred = parsePlatformId(inferredPlatform.id);
+    platformRecord = {
+      id: inferredPlatform.id,
+      os: parsedInferred.os,
+      arch: parsedInferred.arch,
+      bits: parsedInferred.bits,
+      source: "inferred",
+      verified: true,
+      inferredId: inferredPlatform.id,
+      containerKind: inferredPlatform.containerKind,
+    };
+  } else if (inferredPlatform.containerOs || inferredPlatform.reportOs) {
+    platformRecord = {
+      id: null,
+      os: inferredPlatform.os ?? inferredPlatform.containerOs ?? inferredPlatform.reportOs,
+      arch: inferredPlatform.arch,
+      bits: inferredPlatform.bits,
+      source: "partial",
+      verified: false,
+      inferredId: inferredPlatform.inferredId,
+      containerKind: inferredPlatform.containerKind,
+    };
+  }
+  const buildResources = buildSupplement.buildResources;
   const ledger = {
     schemaVersion: SCHEMA_VERSION,
     kind: "ledger",
@@ -948,6 +1034,7 @@ export async function measureArtifact(options = {}) {
     fixture: options.fixture ?? null,
     label: options.label ?? null,
     variant: options.variant ?? null,
+    platform: platformRecord,
     artifact: artifactInfo,
     distribution,
     runtimeBytes,
@@ -967,9 +1054,148 @@ export async function measureArtifact(options = {}) {
     pack: pack ? packMetadataSummary(pack) : null,
     map: mapInfo,
     attribution,
+    buildResources,
+    moduleAttribution: null,
     warnings,
   };
+  ledger.moduleAttribution = deriveModuleAttribution(ledger, buildResources);
   return ledger;
+}
+
+function componentMapOfLedger(ledger) {
+  const map = {};
+  for (const entry of ledger?.distribution?.components ?? []) {
+    if (entry && typeof entry.component === "string" && Number.isFinite(entry.bytes)) {
+      map[entry.component] = (map[entry.component] ?? 0) + entry.bytes;
+    }
+  }
+  return map;
+}
+
+function packEntryMap(pack) {
+  const map = new Map();
+  for (const entry of pack?.entries ?? []) {
+    if (entry && typeof entry.path === "string") map.set(entry.path, entry);
+  }
+  return map;
+}
+
+function computeDistributionDelta(baseline, candidate) {
+  const base = componentMapOfLedger(baseline);
+  const cand = componentMapOfLedger(candidate);
+  const names = [...new Set([...Object.keys(base), ...Object.keys(cand)])].sort();
+  const components = {};
+  for (const name of names) {
+    const b = base[name] ?? 0;
+    const c = cand[name] ?? 0;
+    components[name] = {
+      baseline: b,
+      candidate: c,
+      deltaBytes: c - b,
+      deltaPct: round(relativeDelta(b, c)),
+      reductionPct: round(reductionPercent(b, c)),
+    };
+  }
+  return components;
+}
+
+function computeMovedAssets(baseline, candidate, runtimeDeltaBytes, wholeDeltaBytes) {
+  const distributionComponents = computeDistributionDelta(baseline, candidate);
+  const nonRuntimeDeltaBytes = wholeDeltaBytes - runtimeDeltaBytes;
+  const baseGroups = baseline.pack?.byGroup ?? {};
+  const candGroups = candidate.pack?.byGroup ?? {};
+  const packGroupDeltas = {};
+  for (const group of [...new Set([...Object.keys(baseGroups), ...Object.keys(candGroups)])].sort()) {
+    const b = baseGroups[group] ?? 0;
+    const c = candGroups[group] ?? 0;
+    if (b === c) continue;
+    packGroupDeltas[group] = {
+      baseline: b,
+      candidate: c,
+      deltaBytes: c - b,
+      deltaPct: round(relativeDelta(b, c)),
+      reductionPct: round(reductionPercent(b, c)),
+    };
+  }
+  const baseEntries = packEntryMap(baseline.pack);
+  const candEntries = packEntryMap(candidate.pack);
+  const added = [];
+  const removed = [];
+  const changed = [];
+  let addedBytes = 0;
+  let removedBytes = 0;
+  let grownBytes = 0;
+  let shrunkBytes = 0;
+  for (const [entryPath, entry] of candEntries) {
+    const prior = baseEntries.get(entryPath);
+    if (!prior) {
+      added.push({ path: entryPath, group: entry.group ?? null, bytes: entry.bytes });
+      addedBytes += entry.bytes;
+    } else if (prior.bytes !== entry.bytes) {
+      const deltaBytes = entry.bytes - prior.bytes;
+      changed.push({
+        path: entryPath,
+        group: entry.group ?? prior.group ?? null,
+        baselineBytes: prior.bytes,
+        candidateBytes: entry.bytes,
+        deltaBytes,
+      });
+      if (deltaBytes > 0) grownBytes += deltaBytes;
+      else shrunkBytes += -deltaBytes;
+    }
+  }
+  for (const [entryPath, entry] of baseEntries) {
+    if (!candEntries.has(entryPath)) {
+      removed.push({ path: entryPath, group: entry.group ?? null, bytes: entry.bytes });
+      removedBytes += entry.bytes;
+    }
+  }
+  const assetGroups = ["fonts", "images", "document", "wasm", "assets", "codecs", "sourcemaps"];
+  const movedAssetGroups = {};
+  for (const [group, delta] of Object.entries(packGroupDeltas)) {
+    if (delta.deltaBytes > 0 && assetGroups.includes(group)) movedAssetGroups[group] = delta;
+  }
+  const baselineCompressed = baseline.compressedBytes ?? null;
+  const candidateCompressed = candidate.compressedBytes ?? null;
+  return {
+    runtimeDeltaBytes,
+    packDeltaBytes: candidate.packBytes - baseline.packBytes,
+    nonRuntimeDeltaBytes,
+    movedAssetBytes: nonRuntimeDeltaBytes > 0 ? nonRuntimeDeltaBytes : 0,
+    movedAssetsDetected: nonRuntimeDeltaBytes > 0,
+    runtimeShrank: runtimeDeltaBytes < 0,
+    wholeDeltaBytes,
+    wholeShrank: wholeDeltaBytes < 0,
+    runtimeSavedBytes: runtimeDeltaBytes < 0 ? -runtimeDeltaBytes : 0,
+    addedBytes,
+    removedBytes,
+    grownBytes,
+    shrunkBytes,
+    distributionComponents,
+    packGroupDeltas,
+    packAssetGroupsGrownBytes: movedAssetGroups,
+    movedAssetGroups,
+    packEntries: {
+      added,
+      removed,
+      changed,
+      addedBytes,
+      removedBytes,
+      grownBytes,
+      shrunkBytes,
+      addedCount: added.length,
+      removedCount: removed.length,
+      changedCount: changed.length,
+    },
+    compressed: {
+      baseline: baselineCompressed,
+      candidate: candidateCompressed,
+      deltaBytes: baselineCompressed !== null && candidateCompressed !== null
+        ? candidateCompressed - baselineCompressed : null,
+      reductionPct: baselineCompressed !== null && candidateCompressed !== null
+        ? round(reductionPercent(baselineCompressed, candidateCompressed)) : null,
+    },
+  };
 }
 
 export function compareLedgers(baseline, candidate, options = {}) {
@@ -1012,6 +1238,20 @@ export function compareLedgers(baseline, candidate, options = {}) {
     (wholeDeltaBytes < 0 && runtimeReduction !== null && runtimeReduction < 0)
   );
   const paired = summarizePairedResults(options.pairedResults ?? null, options.pairedSource ?? null);
+  const movedAssets = computeMovedAssets(baseline, candidate, runtimeDeltaBytes, wholeDeltaBytes);
+  const buildEvidence = compareBuildEvidence(
+    baseline,
+    candidate,
+    options.baselineSupplement ?? null,
+    options.candidateSupplement ?? null,
+  );
+  const buildResources = {
+    baseline: buildEvidence.baseline,
+    candidate: buildEvidence.candidate,
+    delta: buildEvidence.delta.metrics,
+    moduleDelta: buildEvidence.delta.moduleAttribution,
+    errors: buildEvidence.errors,
+  };
   return {
     schemaVersion: SCHEMA_VERSION,
     kind: "ledger-delta",
@@ -1020,6 +1260,7 @@ export function compareLedgers(baseline, candidate, options = {}) {
       label: baseline.label,
       variant: baseline.variant,
       fixture: baseline.fixture,
+      platform: baseline.platform ?? null,
       artifact: baseline.artifact,
       runtimeBytes: baseline.runtimeBytes,
       packBytes: baseline.packBytes,
@@ -1034,6 +1275,7 @@ export function compareLedgers(baseline, candidate, options = {}) {
       label: candidate.label,
       variant: candidate.variant,
       fixture: candidate.fixture,
+      platform: candidate.platform ?? null,
       artifact: candidate.artifact,
       runtimeBytes: candidate.runtimeBytes,
       packBytes: candidate.packBytes,
@@ -1048,6 +1290,8 @@ export function compareLedgers(baseline, candidate, options = {}) {
       metrics,
       compression,
       categories,
+      distribution: movedAssets.distributionComponents,
+      movedAssets,
       runtimeDeltaBytes,
       runtimeReductionPct: round(runtimeReduction),
       wholeDeltaBytes,
@@ -1061,6 +1305,7 @@ export function compareLedgers(baseline, candidate, options = {}) {
         wholeReductionPct: round(wholeReduction),
       },
     },
+    buildResources,
     pairedFixtureResults: paired,
     warnings: [
       ...(baseline.warnings ?? []).map((warning) => `baseline: ${typeof warning === "string" ? warning : warning.message}`),
@@ -1069,21 +1314,173 @@ export function compareLedgers(baseline, candidate, options = {}) {
   };
 }
 
-function resolveFixtureSpec(spec, baseDir, fixtureName, side) {
+function resolveSupplementalSpec(spec, baseDir) {
+  if (!spec || typeof spec !== "object") return null;
+  const resolve = (p) => p ? path.resolve(baseDir, p) : null;
+  const pathList = (value) => {
+    if (value === undefined || value === null) return undefined;
+    const list = Array.isArray(value) ? value : String(value).split(",");
+    const resolved = list.map((entry) => entry.trim()).filter(Boolean).map(resolve);
+    return resolved.length ? resolved : undefined;
+  };
+  return {
+    buildReportPath: resolve(spec.buildReport ?? spec.buildReportPath),
+    cachePaths: pathList(spec.cache ?? spec.caches ?? spec.cachePaths),
+    coldCachePaths: pathList(spec.coldCache ?? spec.coldCaches ?? spec.coldCachePaths),
+    mapPath: resolve(spec.map ?? spec.mapPath ?? null),
+    buildMs: spec.buildMs,
+    compilerPeakMemoryBytes: spec.compilerPeakMemoryBytes,
+  };
+}
+
+const ledgerMapCache = new Map();
+
+function resolveLedgerFilePath(rawPath, searchDirs) {
+  if (!rawPath || typeof rawPath !== "string") return null;
+  if (path.isAbsolute(rawPath)) return fs.existsSync(rawPath) ? rawPath : null;
+  for (const dir of searchDirs) {
+    if (!dir) continue;
+    const candidate = path.resolve(dir, rawPath);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+async function attachLedgerMapAttribution(ledger, mapPath, baseDir) {
+  if (ledger.attribution || !mapPath) return;
+  const mapAbs = path.resolve(baseDir, mapPath);
+  if (!fs.existsSync(mapAbs)) {
+    throw new LedgerError("MISSING_FILE", `map not found: ${mapPath}`, { path: mapAbs });
+  }
+  const searchDirs = [baseDir, process.cwd()];
+  const runtimeRaw = ledger.artifact?.runtime?.path ?? null;
+  const runtimeAbs = resolveLedgerFilePath(runtimeRaw, searchDirs) ??
+    resolveLedgerFilePath(ledger.artifact?.path, searchDirs);
+  if (!runtimeAbs) {
+    throw new LedgerError("MISSING_FILE", `cannot locate runtime executable for map attribution: ${runtimeRaw ?? ledger.artifact?.path ?? "unknown"}`);
+  }
+  const totalBytes = ledger.runtimeBytes;
+  if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0) {
+    throw new LedgerError("MALFORMED_LEDGER", "ledger runtimeBytes is missing for map attribution");
+  }
+  const cacheKey = `${mapAbs}\u0000${runtimeAbs}\u0000${totalBytes}`;
+  let promise = ledgerMapCache.get(cacheKey);
+  if (!promise) {
+    promise = (async () => {
+      const runtimeBuffer = fs.readFileSync(runtimeAbs);
+      const container = parseContainer(runtimeBuffer);
+      if (container.kind === "unknown") {
+        throw new LedgerError("MAP_REQUIRES_CONTAINER", `${runtimeAbs} is not a recognized ELF, PE/COFF or Mach-O executable`);
+      }
+      if (totalBytes > runtimeBuffer.length) {
+        throw new LedgerError("MAP_CONTAINER_MISMATCH", `map attribution domain ${totalBytes} exceeds runtime file length ${runtimeBuffer.length}`);
+      }
+      const mapSha256 = await sha256File(mapAbs);
+      const attribution = await attributeLldMapFile(mapAbs, {
+        container,
+        runtimeBytes: totalBytes,
+        mapPath: displayPath(mapAbs),
+        mapSha256,
+      });
+      return { attribution, mapSha256, containerKind: container.kind, mapPath: displayPath(mapAbs) };
+    })();
+    ledgerMapCache.set(cacheKey, promise);
+  }
+  const cached = await promise;
+  ledger.attribution = cached.attribution;
+  ledger.map = {
+    path: cached.mapPath,
+    sha256: cached.mapSha256,
+    format: "lld",
+    containerKind: cached.containerKind,
+    totalBytes,
+    categories: cached.attribution.categories,
+  };
+}
+
+export async function enrichLoadedLedger(ledger, spec, baseDir, options = {}) {
+  const supplemental = resolveSupplementalSpec(spec, baseDir);
+  const hasSupplement = supplemental && (
+    supplemental.buildReportPath || supplemental.cachePaths || supplemental.coldCachePaths ||
+    supplemental.buildMs !== undefined || supplemental.compilerPeakMemoryBytes !== undefined ||
+    supplemental.mapPath
+  );
+  const result = { ledger, supplemental: null };
+  if (supplemental?.mapPath && !ledger.attribution) {
+    await attachLedgerMapAttribution(ledger, supplemental.mapPath, baseDir);
+  }
+  if (hasSupplement && (supplemental.buildReportPath || supplemental.cachePaths || supplemental.coldCachePaths ||
+      supplemental.buildMs !== undefined || supplemental.compilerPeakMemoryBytes !== undefined)) {
+    result.supplemental = await measureBuildSupplement(supplemental, baseDir);
+    const merged = mergeSupplementalBuildResources(ledger, result.supplemental);
+    ledger.buildResources = merged;
+    ledger.moduleAttribution = deriveModuleAttribution(ledger, merged);
+    ledger.warnings = [
+      ...(ledger.warnings ?? []),
+      ...(result.supplemental.buildResources.warnings ?? []),
+    ];
+  } else if (ledger.buildResources && !ledger.moduleAttribution) {
+    ledger.moduleAttribution = deriveModuleAttribution(ledger, ledger.buildResources);
+  }
+  const platformId = options.platform ?? spec?.platform ?? null;
+  if (platformId) {
+    const parsed = parsePlatformId(platformId);
+    if (!parsed) throw new LedgerError("BAD_ARGUMENT", `invalid platform id ${JSON.stringify(platformId)}`);
+    const inferred = inferPlatform(ledger, ledger.buildResources ?? null);
+    const mismatches = [];
+    if (ledger.platform?.id && ledger.platform.id !== platformId) mismatches.push(`ledger records ${ledger.platform.id}`);
+    if (inferred.containerOs && inferred.containerOs !== parsed.os) mismatches.push(`container is ${inferred.containerOs}`);
+    if (inferred.reportOs && inferred.reportOs !== parsed.os) mismatches.push(`build report os is ${inferred.reportOs}`);
+    if (inferred.arch && inferred.arch !== parsed.arch) mismatches.push(`artifact/report arch is ${inferred.arch}`);
+    if (inferred.bits !== null && inferred.bits !== parsed.bits) mismatches.push(`bit width is ${inferred.bits}`);
+    if (mismatches.length > 0) {
+      throw new LedgerError("PLATFORM_MISMATCH", `platform ${platformId} contradicts ledger: ${mismatches.join("; ")}`);
+    }
+    ledger.platform = {
+      id: parsed.id,
+      os: parsed.os,
+      arch: parsed.arch,
+      bits: parsed.bits,
+      source: "manifest",
+      verified: Boolean(ledger.platform?.verified || inferred.containerOs || inferred.reportOs),
+      inferredId: inferred.id,
+      containerKind: inferred.containerKind,
+    };
+  } else if (!ledger.platform) {
+    const inferred = inferPlatform(ledger, ledger.buildResources ?? null);
+    if (inferred.id) {
+      const parsed = parsePlatformId(inferred.id);
+      ledger.platform = {
+        id: parsed.id,
+        os: parsed.os,
+        arch: parsed.arch,
+        bits: parsed.bits,
+        source: "inferred",
+        verified: true,
+        inferredId: inferred.id,
+        containerKind: inferred.containerKind,
+      };
+    }
+  }
+  return result;
+}
+
+export function resolveFixtureSpec(spec, baseDir, fixtureName, side, defaultPlatform = null) {
   if (spec === null || spec === undefined) {
     throw new LedgerError("MALFORMED_MANIFEST", `fixture ${fixtureName} is missing ${side}`);
   }
-  if (typeof spec === "string") return { kind: "ledgerPath", path: path.resolve(baseDir, spec) };
+  if (typeof spec === "string") return { kind: "ledgerPath", path: path.resolve(baseDir, spec), spec: { ledger: spec } };
   if (typeof spec !== "object" || Array.isArray(spec)) {
     throw new LedgerError("MALFORMED_MANIFEST", `fixture ${fixtureName} ${side} must be an object or ledger path`);
   }
   if (spec.ledgerPath || spec.ledger) {
-    return { kind: "ledgerPath", path: path.resolve(baseDir, spec.ledgerPath ?? spec.ledger) };
+    return { kind: "ledgerPath", path: path.resolve(baseDir, spec.ledgerPath ?? spec.ledger), spec };
   }
   if (!spec.artifact) {
     throw new LedgerError("MALFORMED_MANIFEST", `fixture ${fixtureName} ${side} is missing an artifact path`);
   }
   const resolve = (p) => p ? path.resolve(baseDir, p) : null;
+  const supplemental = resolveSupplementalSpec(spec, baseDir);
   return {
     kind: "artifact",
     options: {
@@ -1096,6 +1493,14 @@ function resolveFixtureSpec(spec, baseDir, fixtureName, side) {
       label: spec.label ?? `${fixtureName}:${side}`,
       variant: spec.variant ?? null,
       fixture: fixtureName,
+      platform: spec.platform ?? defaultPlatform ?? null,
+      buildReportPath: supplemental?.buildReportPath ?? null,
+      cachePaths: supplemental?.cachePaths ?? null,
+      coldCachePaths: supplemental?.coldCachePaths ?? null,
+      buildMs: spec.buildMs,
+      compilerPeakMemoryBytes: spec.compilerPeakMemoryBytes,
+      compression: spec.compression,
+      timeoutMs: spec.timeoutMs,
       baseDir,
     },
   };
@@ -1148,20 +1553,24 @@ export async function measureSuite(manifestPath, options = {}) {
   }
   const compression = options.compression ?? manifest.compression;
   const timeoutMs = options.timeoutMs ?? manifest.timeoutMs ?? 180_000;
+  const defaultPlatform = options.platform ?? manifest.platform ?? null;
   const fixtures = [];
   for (const [name, spec] of fixtureEntries) {
-    const baselineSpec = resolveFixtureSpec(spec.baseline ?? spec.baselineLedger, manifestDir, name, "baseline");
-    const candidateSpec = resolveFixtureSpec(spec.candidate ?? spec.candidateLedger, manifestDir, name, "candidate");
+    const baselineSpec = resolveFixtureSpec(spec.baseline ?? spec.baselineLedger, manifestDir, name, "baseline", defaultPlatform);
+    const candidateSpec = resolveFixtureSpec(spec.candidate ?? spec.candidateLedger, manifestDir, name, "candidate", defaultPlatform);
     const loadSide = async (resolved, side) => {
       if (resolved.kind === "ledgerPath") {
         const ledger = loadLedgerFile(resolved.path, `${name} ${side} ledger`);
         if (!ledger.fixture) ledger.fixture = name;
+        await enrichLoadedLedger(ledger, resolved.spec ?? {}, manifestDir, {
+          platform: defaultPlatform,
+        });
         return ledger;
       }
       return measureArtifact({
         ...resolved.options,
-        compression: compression ?? options.compression,
-        timeoutMs,
+        compression: resolved.options.compression ?? compression ?? options.compression,
+        timeoutMs: resolved.options.timeoutMs ?? timeoutMs,
       });
     };
     const baseline = await loadSide(baselineSpec, "baseline");

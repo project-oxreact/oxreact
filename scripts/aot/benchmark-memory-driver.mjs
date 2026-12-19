@@ -47,6 +47,8 @@ assert.ok(!diagnostic || (!lavapipe && !process.argv.includes("--samples")),
   "--headless-rss uses process accounting only and cannot be combined with adapter samples");
 const headless = lavapipe || diagnostic;
 const sampleMemory = lavapipe || process.argv.includes("--samples");
+const packIdx = process.argv.indexOf("--pack");
+const externalPack = packIdx !== -1 && process.argv[packIdx + 1] ? path.resolve(process.argv[packIdx + 1]) : null;
 const work = path.resolve(output);
 fs.mkdirSync(work, { recursive: true });
 const timeline = path.join(work, "timeline.json");
@@ -79,10 +81,24 @@ let pid;
 let finalTree = null;
 const loadStart = loadAverage();
 
+let sampleMemoryUnavailableReason = null;
+
 async function recordPhase(id) {
   const tree = readProcessTreeRss(pid);
-  const memory = sampleMemory ? await driver.driver.request("memory.sample") : null;
-  if (lavapipe && memory?.gpu) memory.gpu.touchedBytes = readLavapipeTouchedBytes(pid);
+  let memory = null;
+  if (sampleMemory && !sampleMemoryUnavailableReason) {
+    try {
+      memory = await driver.driver.request("memory.sample");
+      if (lavapipe && memory?.gpu) memory.gpu.touchedBytes = readLavapipeTouchedBytes(pid);
+    } catch (err) {
+      const msg = String(err?.message ?? err);
+      if (/unsupported compact control method|unknown method|method not found/i.test(msg)) {
+        sampleMemoryUnavailableReason = msg.split("\n")[0];
+      } else {
+        throw err;
+      }
+    }
+  }
   phases.push({
     id,
     ...(memory ? { memory } : {}),
@@ -98,6 +114,7 @@ async function recordPhase(id) {
 try {
   driver = await NativeExcalidraw.launch({
     binaryPath: path.resolve(binary),
+    ...(externalPack ? { args: [externalPack] } : {}),
     workDir: work,
     xdgDataHome: xdg,
     headless,
@@ -207,11 +224,18 @@ try {
   }
 
   const sampledMaxBytes = {};
-  if (sampleMemory) {
-    for (const [owner, fields] of Object.entries({
-      gpu: lavapipe ? ["allocatedBytes", "reservedBytes", "touchedBytes"] : ["allocatedBytes", "reservedBytes"],
+  if (sampleMemory && !sampleMemoryUnavailableReason) {
+    const owners = {
+      gpu: lavapipe
+        ? ["allocatedBytes", "reservedBytes", "canvasTextureBytes", "touchedBytes"]
+        : ["allocatedBytes", "reservedBytes", "canvasTextureBytes"],
       v8: ["usedBytes", "totalBytes", "physicalBytes", "externalBytes"],
-    })) {
+      process: ["vmHwmBytes", "vmRssBytes"],
+      engine: ["usedBytes", "totalBytes", "mallocSize", "memoryUsedSize"],
+    };
+    for (const [owner, fields] of Object.entries(owners)) {
+      const hasOwner = phases.some((p) => p.memory && p.memory[owner] && typeof p.memory[owner] === "object");
+      if (!hasOwner && owner !== "gpu") continue;
       sampledMaxBytes[owner] = Object.fromEntries(
         fields.map((field) => {
           const values = phases.map((p) => p.memory?.[owner]?.[field]).filter(Number.isFinite);
@@ -225,6 +249,7 @@ try {
     valid: reasons.length === 0,
     headless,
     ...(diagnostic ? { diagnostic: "headless-rss", promotionEligible: false } : {}),
+    ...(sampleMemoryUnavailableReason ? { sampleMemoryUnavailableReason } : {}),
     invalidReasons: reasons,
     peakBytes: peakProcessTreeRssBytes,
     peakProcessTreeRssBytes,

@@ -18,17 +18,25 @@ import {
 } from "./ledger-map.mjs";
 import {
   compareLedgers,
+  enrichLoadedLedger,
   measureArtifact,
   measureSuite,
 } from "./ledger-lib.mjs";
+import { aggregateLedgers } from "./ledger-aggregate.mjs";
+import {
+  inferPlatform,
+  verifyLedger,
+} from "./ledger-build.mjs";
 
 const USAGE = `Usage: node scripts/aot/ledger.mjs <command> [options]
 
 Commands:
-  measure  Measure one artifact (binary, appended binary, bundle, or .oxpak pack)
-  compare  Compute relative deltas and size-objective results from two ledgers
-  suite    Measure baseline/candidate pairs from a fixture manifest
-  map      Attribute a linker map (with optional --runtime container translation)
+  measure    Measure one artifact (binary, appended binary, bundle, or .oxpak pack)
+  compare    Compute relative deltas and size-objective results from two ledgers
+  suite      Measure baseline/candidate pairs from a fixture manifest
+  aggregate  Verify and aggregate fixture size evidence across platforms
+  verify     Verify ledger arithmetic, artifact digests and build-report binding
+  map        Attribute a linker map (with optional --runtime container translation)
 
 Run "node scripts/aot/ledger.mjs <command> --help" for command options.
 All commands print JSON on stdout and exit nonzero on malformed input.
@@ -46,6 +54,12 @@ const COMMAND_USAGE = {
   --label NAME            Human label recorded in the ledger
   --variant A|B|...       Variant identifier
   --fixture NAME          Fixture identifier (e.g. counter, virtual-list, excalidraw)
+  --platform ID           Verified platform id (linux-x64, darwin-arm64, win32-x64, ...)
+  --build-report PATH     oxreact build-report.json for compiler/build resources
+  --cache PATH            Compiler/runtime cache directory (repeatable)
+  --cold-cache PATH       Cold compiler cache directory (repeatable)
+  --build-ms N            Recorded wall build time in milliseconds
+  --compiler-peak-memory-bytes N  Recorded compiler peak process-tree RSS
   --compression LIST      Comma list from xz-9,zstd-19,gzip-9,brotli-11,none
                           (default: xz-9,zstd-19)
   --no-compress           Shorthand for --compression none
@@ -60,9 +74,22 @@ const COMMAND_USAGE = {
 `,
   suite: `suite options:
   --manifest PATH         Fixture manifest JSON (required)
+  --platform ID           Default platform for artifact/ledger entries
   --compression LIST      Override compression methods for measured artifacts
   --no-compress           Shorthand for --compression none
   --timeout-ms N          Compression timeout in milliseconds
+  --out PATH              Also write the JSON report to PATH
+`,
+  aggregate: `aggregate options:
+  --manifest PATH         Cross-platform aggregate manifest JSON (required)
+  --platform ID           Platform for a flat manifest without one
+  --out PATH              Also write the JSON report to PATH
+`,
+  verify: `verify options:
+  --ledger PATH           Ledger JSON to verify (required)
+  --build-report PATH     Supplemental build-report.json to bind and verify
+  --cache PATH            Supplemental cache directory (repeatable)
+  --cold-cache PATH       Supplemental cold cache directory (repeatable)
   --out PATH              Also write the JSON report to PATH
 `,
   map: `map options:
@@ -135,6 +162,15 @@ function parseTimeout(value) {
   return parsed;
 }
 
+function parseNonNegativeInteger(value, flag, allowDecimal = false) {
+  if (value === undefined) return undefined;
+  const pattern = allowDecimal ? /^[0-9]+(?:\.[0-9]+)?$/ : /^[0-9]+$/;
+  if (!pattern.test(value)) throw new LedgerError("BAD_ARGUMENT", `${flag} must be a non-negative number`);
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) throw new LedgerError("BAD_ARGUMENT", `${flag} must be a non-negative number`);
+  return parsed;
+}
+
 function compressionOption(flags) {
   if (flags["no-compress"] && flags.compression !== undefined) {
     throw new LedgerError("BAD_ARGUMENT", "cannot combine --no-compress with --compression");
@@ -171,8 +207,9 @@ function writeOutput(result, outPath) {
 async function runMeasure(args) {
   const { flags, positional } = parseFlags(args, {
     values: ["artifact", "binary", "runtime", "pack", "oxpak", "map", "helper", "helpers",
-      "installer", "label", "variant", "fixture", "compression", "timeout-ms", "out"],
-    repeats: ["helper", "helpers"],
+      "installer", "label", "variant", "fixture", "platform", "build-report", "cache",
+      "cold-cache", "build-ms", "compiler-peak-memory-bytes", "compression", "timeout-ms", "out"],
+    repeats: ["helper", "helpers", "cache", "cold-cache"],
     boolean: ["no-compress"],
     aliases: { binary: "artifact", oxpak: "pack", h: "help" },
   });
@@ -197,6 +234,12 @@ async function runMeasure(args) {
     label: flags.label ?? null,
     variant: flags.variant ?? null,
     fixture: flags.fixture ?? null,
+    platform: flags.platform ?? null,
+    buildReportPath: flags["build-report"] ?? null,
+    cachePaths: flags.cache,
+    coldCachePaths: flags["cold-cache"],
+    buildMs: parseNonNegativeInteger(flags["build-ms"], "--build-ms", true),
+    compilerPeakMemoryBytes: parseNonNegativeInteger(flags["compiler-peak-memory-bytes"], "--compiler-peak-memory-bytes"),
     compression: compressionOption(flags),
     timeoutMs: parseTimeout(flags["timeout-ms"]),
   });
@@ -231,7 +274,7 @@ async function runCompare(args) {
 
 async function runSuite(args) {
   const { flags, positional } = parseFlags(args, {
-    values: ["manifest", "compression", "timeout-ms", "out"],
+    values: ["manifest", "platform", "compression", "timeout-ms", "out"],
     boolean: ["no-compress"],
     aliases: { h: "help" },
   });
@@ -248,8 +291,92 @@ async function runSuite(args) {
   const result = await measureSuite(manifestPath, {
     compression: compressionOption(flags) ?? undefined,
     timeoutMs: parseTimeout(flags["timeout-ms"]),
+    platform: flags.platform ?? null,
   });
   writeOutput(result, flags.out);
+  return result;
+}
+
+async function runAggregate(args) {
+  const { flags, positional } = parseFlags(args, {
+    values: ["manifest", "platform", "out"],
+    boolean: [],
+    aliases: { h: "help" },
+  });
+  if (flags.help) {
+    process.stdout.write(COMMAND_USAGE.aggregate);
+    return null;
+  }
+  let manifestPath = flags.manifest;
+  if (!manifestPath && positional.length === 1) manifestPath = positional[0];
+  if (!manifestPath) throw new LedgerError("BAD_ARGUMENT", "aggregate requires --manifest PATH");
+  if (positional.length > (flags.manifest ? 0 : 1)) {
+    throw new LedgerError("BAD_ARGUMENT", `unexpected positional arguments: ${positional.join(" ")}`);
+  }
+  const result = await aggregateLedgers(manifestPath, { platform: flags.platform ?? null });
+  writeOutput(result, flags.out);
+  return result;
+}
+
+async function runVerify(args) {
+  const { flags, positional } = parseFlags(args, {
+    values: ["ledger", "build-report", "cache", "cold-cache", "out"],
+    repeats: ["cache", "cold-cache"],
+    boolean: [],
+    aliases: { h: "help" },
+  });
+  if (flags.help) {
+    process.stdout.write(COMMAND_USAGE.verify);
+    return null;
+  }
+  let ledgerPath = flags.ledger;
+  if (!ledgerPath && positional.length === 1) ledgerPath = positional[0];
+  if (!ledgerPath) throw new LedgerError("BAD_ARGUMENT", "verify requires --ledger PATH");
+  if (positional.length > (flags.ledger ? 0 : 1)) {
+    throw new LedgerError("BAD_ARGUMENT", `unexpected positional arguments: ${positional.join(" ")}`);
+  }
+  const raw = readJsonFile(ledgerPath, "ledger");
+  if (!raw || raw.kind !== "ledger" || raw.schemaVersion !== SCHEMA_VERSION) {
+    throw new LedgerError("MALFORMED_LEDGER", `ledger is not a schemaVersion ${SCHEMA_VERSION} size ledger`);
+  }
+  const spec = {
+    buildReport: flags["build-report"],
+    cache: flags.cache,
+    coldCache: flags["cold-cache"],
+  };
+  const enriched = await enrichLoadedLedger(raw, spec, process.cwd(), {});
+  const verification = await verifyLedger(raw, {
+    baseDir: process.cwd(),
+    ledgerDir: path.dirname(path.resolve(ledgerPath)),
+    buildResources: raw.buildResources ?? null,
+    verifyFiles: true,
+  });
+  const result = {
+    schemaVersion: SCHEMA_VERSION,
+    kind: "ledger-verification",
+    generatedAt: new Date().toISOString(),
+    ledger: cwdRelative(path.resolve(ledgerPath)),
+    platform: raw.platform ?? inferPlatform(raw, raw.buildResources ?? null),
+    supplemental: enriched.supplemental ? {
+      report: enriched.supplemental.report ? {
+        path: enriched.supplemental.report.path,
+        sha256: enriched.supplemental.report.sha256,
+      } : null,
+      coldCaches: enriched.supplemental.coldCaches,
+    } : null,
+    buildResources: raw.buildResources ? {
+      reportPath: raw.buildResources.report?.path ?? null,
+      reportSha256: raw.buildResources.report?.sha256 ?? null,
+      totals: raw.buildResources.totals,
+    } : null,
+    moduleAttribution: raw.moduleAttribution ? {
+      source: raw.moduleAttribution.source,
+      totals: raw.moduleAttribution.totals,
+    } : null,
+    verification,
+  };
+  writeOutput(result, flags.out);
+  if (!verification.ok) process.exitCode = 1;
   return result;
 }
 
@@ -321,9 +448,12 @@ async function main(argv) {
     case "measure": return runMeasure(rest);
     case "compare": return runCompare(rest);
     case "suite": return runSuite(rest);
+    case "aggregate":
+    case "summary": return runAggregate(rest);
+    case "verify": return runVerify(rest);
     case "map": return runMap(rest);
     default:
-      throw new LedgerError("BAD_ARGUMENT", `unknown command ${JSON.stringify(command)} (expected measure, compare, suite, or map)`);
+      throw new LedgerError("BAD_ARGUMENT", `unknown command ${JSON.stringify(command)} (expected measure, compare, suite, aggregate, verify, or map)`);
   }
 }
 

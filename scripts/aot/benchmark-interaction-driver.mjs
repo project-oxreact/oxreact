@@ -111,6 +111,12 @@ try {
   fs.rmSync(xdg, { recursive: true, force: true });
 }
 
+const observedEngine = Object.keys(phases).some((k) => /\bv8\b/i.test(k))
+  ? "v8"
+  : Object.keys(phases).some((k) => /\bcompact\b/i.test(k))
+    ? "quickjs-ng"
+    : null;
+
 const summary = {
   valid: reasons.length === 0 && verified && firstWorkingInteractionMs !== null,
   invalidReasons: reasons,
@@ -121,7 +127,7 @@ const summary = {
   rootVmHwmBytes: memory?.rootVmHwmBytes ?? null,
   observedChildPids: memory?.observedChildPids ?? [],
   phases,
-  observedEngine: Object.keys(phases).some((k) => /\bv8\b/i.test(k)) ? "v8" : null,
+  observedEngine,
   loadStart,
   loadEnd: loadAverage(),
 };

@@ -14,6 +14,128 @@ import { findLavapipeIcd } from "../lavapipe.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, "../..");
 
+const RUNTIME_HOOK_PREFIX = Buffer.from("Oxreact.RuntimeHookPolicy/0001=", "ascii");
+const RUNTIME_HOOK_CAPABILITY = Buffer.from("OXPKv2OK", "ascii");
+const RUNTIME_HOOK_RECORD_LEN = RUNTIME_HOOK_PREFIX.length + 1 + RUNTIME_HOOK_CAPABILITY.length; // 40 bytes
+
+/** Host platform identifier matching release-lib.mjs (e.g. linux-x64, darwin-arm64, win32-x64). */
+export function hostPlatformId(platform = process.platform, arch = process.arch) {
+  return `${platform}-${arch}`;
+}
+
+/**
+ * Streaming SHA-256 of the first `prefixBytes` of `filePath`, also computing a
+ * template-normalized SHA-256 where ONLY the 1-byte RuntimeHooks policy slot
+ * inside `Oxreact.RuntimeHookPolicy/0001=<T|0|1>OXPKv2OK` is normalized back
+ * to `'T'` (Template). Also checks that any pre-pack alignment gap bytes in
+ * `[prefixBytes, packOffset)` are all zero.
+ */
+export function inspectRuntimePrefix(filePath, prefixBytes, { packOffset = null } = {}) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  const stat = fs.statSync(filePath);
+  if (!stat.isFile()) return null;
+  const targetLen = typeof prefixBytes === "number" ? prefixBytes : stat.size;
+  if (targetLen <= 0 || targetLen > stat.size) {
+    return {
+      ok: false,
+      error: `prefix length ${targetLen} out of bounds for file size ${stat.size}`,
+      rawPrefixSha256: null,
+      templateNormalizedSha256: null,
+      runtimeHooksPolicy: null,
+      policyRecordCount: 0,
+      paddingAllZero: null,
+    };
+  }
+
+  const rawHash = crypto.createHash("sha256");
+  const normHash = crypto.createHash("sha256");
+  const fd = fs.openSync(filePath, "r");
+  const chunkSize = 1024 * 1024;
+  const readBuf = Buffer.allocUnsafe(chunkSize);
+  let carry = Buffer.alloc(0);
+  let remaining = targetLen;
+  let policy = null;
+  let policyRecordCount = 0;
+
+  const normalizeSlice = (buf, flushLen) => {
+    // Only normalize occurrences whose 40-byte record starts within [0, flushLen).
+    // Copy before mutating so rawHash sees untouched bytes.
+    let copy = null;
+    let searchFrom = 0;
+    while (searchFrom < flushLen) {
+      const idx = buf.indexOf(RUNTIME_HOOK_PREFIX, searchFrom);
+      if (idx === -1 || idx >= flushLen) break;
+      if (idx + RUNTIME_HOOK_RECORD_LEN <= buf.length) {
+        const capStart = idx + RUNTIME_HOOK_PREFIX.length + 1;
+        if (buf.subarray(capStart, capStart + RUNTIME_HOOK_CAPABILITY.length).equals(RUNTIME_HOOK_CAPABILITY)) {
+          const policyByte = buf[idx + RUNTIME_HOOK_PREFIX.length];
+          policyRecordCount += 1;
+          if (policyByte === 0x54) policy = "template"; // 'T'
+          else if (policyByte === 0x31) policy = "enabled"; // '1'
+          else if (policyByte === 0x30) policy = "disabled"; // '0'
+          else policy = "unknown";
+          if (policyByte !== 0x54) {
+            if (!copy) copy = Buffer.from(buf);
+            copy[idx + RUNTIME_HOOK_PREFIX.length] = 0x54; // normalize to 'T'
+          }
+        }
+      }
+      searchFrom = idx + 1;
+    }
+    return (copy ?? buf).subarray(0, flushLen);
+  };
+
+  try {
+    let filePos = 0;
+    while (remaining > 0) {
+      const toRead = Math.min(chunkSize, remaining);
+      const n = fs.readSync(fd, readBuf, 0, toRead, filePos);
+      if (n <= 0) break;
+      filePos += n;
+      remaining -= n;
+      const piece = n === readBuf.length ? readBuf : readBuf.subarray(0, n);
+      rawHash.update(piece);
+
+      const combined = carry.length > 0 ? Buffer.concat([carry, piece]) : piece;
+      const keep = remaining > 0 ? Math.min(RUNTIME_HOOK_RECORD_LEN - 1, combined.length) : 0;
+      const flushLen = combined.length - keep;
+      if (flushLen > 0) {
+        normHash.update(normalizeSlice(combined, flushLen));
+      }
+      carry = keep > 0 ? Buffer.from(combined.subarray(flushLen)) : Buffer.alloc(0);
+    }
+    if (carry.length > 0) {
+      normHash.update(normalizeSlice(carry, carry.length));
+    }
+
+    let paddingAllZero = null;
+    if (typeof packOffset === "number" && packOffset >= targetLen && packOffset <= stat.size) {
+      const gapLen = packOffset - targetLen;
+      if (gapLen === 0) {
+        paddingAllZero = true;
+      } else if (gapLen <= 65536) {
+        const gap = Buffer.allocUnsafe(gapLen);
+        fs.readSync(fd, gap, 0, gapLen, targetLen);
+        paddingAllZero = gap.every((b) => b === 0);
+      } else {
+        paddingAllZero = false;
+      }
+    }
+
+    return {
+      ok: true,
+      prefixBytes: targetLen,
+      rawPrefixSha256: rawHash.digest("hex"),
+      templateNormalizedSha256: normHash.digest("hex"),
+      runtimeHooksPolicy: policy,
+      policyRecordCount,
+      paddingAllZero,
+    };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Streaming SHA-256 hex digest of a file, or null if unreadable. */
 export function sha256File(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
@@ -220,6 +342,7 @@ export function collectEnvironmentPin({
   const lockfilePaths = [
     ["Cargo.lock", path.join(repoRoot, "Cargo.lock")],
     ["package-lock.json", path.join(repoRoot, "package-lock.json")],
+    ["rust-toolchain.toml", path.join(repoRoot, "rust-toolchain.toml")],
     ["vendor/excalidraw/yarn.lock", path.join(repoRoot, "vendor/excalidraw/yarn.lock")],
   ];
   const lockfiles = {};
@@ -284,6 +407,7 @@ export function collectEnvironmentPin({
     host: {
       platform: process.platform,
       arch: process.arch,
+      platformId: hostPlatformId(),
       release: os.release(),
       osVersion: typeof os.version === "function" ? os.version() : null,
       cpuModel: cpus[0]?.model ?? null,

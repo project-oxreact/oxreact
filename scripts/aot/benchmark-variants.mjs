@@ -3,10 +3,29 @@
 // runtime descriptor probing, and fail-closed variant/pair verification.
 
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { detectStrippedBinary, sha256File } from "./benchmark-env.mjs";
+import {
+  detectStrippedBinary,
+  hostPlatformId,
+  inspectRuntimePrefix,
+  sha256File,
+} from "./benchmark-env.mjs";
+
+/** Deterministic JSON serialization with sorted object keys for descriptor hashing. */
+export function canonicalJsonString(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((v) => canonicalJsonString(v)).join(",")}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJsonString(value[k])}`).join(",")}}`;
+}
+
+export function canonicalJsonSha256(value) {
+  if (value === null || value === undefined) return null;
+  return crypto.createHash("sha256").update(canonicalJsonString(value)).digest("hex");
+}
 
 const TRAILER_MAGIC = Buffer.from("OXPACK\0\0", "ascii");
 const TRAILER_SIZE = 32;
@@ -585,6 +604,88 @@ export function inspectArtifact({
 
   const profile = inferBuildProfile(resolvedRuntime ?? resolvedBinary);
 
+  // Verify embedded runtime binding for appended executables against the
+  // explicit --*-runtime binary (or build-report selectedRuntime template SHA).
+  let runtimeHooksPolicy = null;
+  let embeddedRuntimeBinding = null;
+  if (exists) {
+    const expectedRtBytes = runtimeBytes ?? buildReport?.selectedRuntimeBytes ?? null;
+    const expectedRtSha = runtimeSha256 ?? buildReport?.selectedRuntimeSha256 ?? null;
+    if (runtimeExists && resolvedRuntime === resolvedBinary) {
+      const selfPrefix = inspectRuntimePrefix(resolvedBinary, runtimeBytes);
+      runtimeHooksPolicy = selfPrefix?.runtimeHooksPolicy ?? null;
+      embeddedRuntimeBinding = {
+        checked: true,
+        matched: binarySha256 === runtimeSha256,
+        method: "identical-file",
+        expectedRuntimeSha256: runtimeSha256,
+        actualTemplateNormalizedSha256: selfPrefix?.templateNormalizedSha256 ?? binarySha256,
+        runtimeHooksPolicy,
+        error: binarySha256 === runtimeSha256 ? null : "runtime and binary SHA-256 mismatch",
+      };
+    } else if (
+      packInfo.found &&
+      packInfo.container === "appended" &&
+      typeof packInfo.packOffset === "number" &&
+      typeof expectedRtBytes === "number" &&
+      expectedRtBytes > 0
+    ) {
+      if (expectedRtBytes > packInfo.packOffset) {
+        embeddedRuntimeBinding = {
+          checked: true,
+          matched: false,
+          method: "appended-prefix",
+          expectedRuntimeSha256: expectedRtSha,
+          actualTemplateNormalizedSha256: null,
+          runtimeHooksPolicy: null,
+          error: `runtime binary size (${expectedRtBytes} B) exceeds appended pack offset (${packInfo.packOffset} B)`,
+        };
+      } else {
+        const exePrefix = inspectRuntimePrefix(resolvedBinary, expectedRtBytes, {
+          packOffset: packInfo.packOffset,
+        });
+        const rtPrefix = runtimeExists ? inspectRuntimePrefix(resolvedRuntime, expectedRtBytes) : null;
+        runtimeHooksPolicy = exePrefix?.runtimeHooksPolicy ?? null;
+        const expectedNormSha = rtPrefix?.templateNormalizedSha256 ?? expectedRtSha;
+        const shaMatched = Boolean(
+          exePrefix?.ok && expectedNormSha && exePrefix.templateNormalizedSha256 === expectedNormSha,
+        );
+        const padOk = exePrefix?.paddingAllZero !== false;
+        const matched = shaMatched && padOk;
+        embeddedRuntimeBinding = {
+          checked: true,
+          matched,
+          method: "appended-prefix-template-normalized",
+          expectedRuntimeSha256: expectedRtSha,
+          expectedTemplateNormalizedSha256: expectedNormSha,
+          actualRawPrefixSha256: exePrefix?.rawPrefixSha256 ?? null,
+          actualTemplateNormalizedSha256: exePrefix?.templateNormalizedSha256 ?? null,
+          runtimeHooksPolicy,
+          policyRecordCount: exePrefix?.policyRecordCount ?? 0,
+          paddingAllZero: exePrefix?.paddingAllZero ?? null,
+          error: matched
+            ? null
+            : !shaMatched
+              ? `embedded runtime prefix (${exePrefix?.templateNormalizedSha256?.slice(0, 12) ?? "none"}) does not match release runtime (${expectedNormSha?.slice(0, 12) ?? "none"})`
+              : "non-zero bytes found in pre-pack alignment padding",
+        };
+      }
+    } else if (exists && launchable?.executableBytes) {
+      const scanBytes =
+        packInfo.found && packInfo.container === "appended" && typeof packInfo.packOffset === "number"
+          ? packInfo.packOffset
+          : launchable.executableBytes;
+      if (scanBytes <= 256 * 1024 * 1024) {
+        const info = inspectRuntimePrefix(resolvedBinary, scanBytes);
+        runtimeHooksPolicy = info?.runtimeHooksPolicy ?? null;
+      }
+    }
+  }
+
+  const descriptorSha256 = descriptorProbe.descriptor
+    ? canonicalJsonSha256(descriptorProbe.descriptor)
+    : null;
+
   const artifact = {
     variant: variantId,
     variantSpec: VARIANTS[variantId],
@@ -599,6 +700,8 @@ export function inspectArtifact({
     runtimeSha256,
     runtimeBytes: derivedRuntimeBytes,
     runtimeWithHelpersBytes: derivedRuntimeBytes !== null ? derivedRuntimeBytes + helperBytes : null,
+    runtimeHooksPolicy,
+    embeddedRuntimeBinding,
     packPath: packPath ? path.resolve(packPath) : launchable?.bundlePackPath ?? null,
     packBytes,
     helpers,
@@ -612,6 +715,7 @@ export function inspectArtifact({
     features,
     capabilities,
     descriptor: descriptorProbe.descriptor,
+    descriptorSha256,
     descriptorSupported: descriptorProbe.supported,
     descriptorError: descriptorProbe.supported ? null : descriptorProbe.error,
     version: versionProbe.version,
@@ -682,6 +786,16 @@ export function verifyVariant(artifact, { expectedVariant = artifact?.variant, a
       artifact.pack.valid
         ? `valid v${artifact.pack.packVersion} ${artifact.pack.container} pack (${artifact.pack.entryCount} entries)`
         : `invalid pack: ${artifact.pack.error}`,
+    );
+  }
+
+  if (artifact?.embeddedRuntimeBinding?.checked) {
+    add(
+      "embedded-runtime-binding",
+      artifact.embeddedRuntimeBinding.matched === true,
+      artifact.embeddedRuntimeBinding.matched
+        ? `embedded runtime matches release template (${artifact.embeddedRuntimeBinding.expectedRuntimeSha256?.slice(0, 12)}, hooks=${artifact.runtimeHooksPolicy ?? "none"})`
+        : artifact.embeddedRuntimeBinding.error ?? "embedded runtime does not match supplied runtime binary",
     );
   }
 
@@ -944,4 +1058,216 @@ export function assertRuntimeLaunch(artifact, observed) {
     }
   }
   return { passed: reasons.length === 0, reasons };
+}
+
+/**
+ * Cryptographically binds benchmark artifacts, runtime templates, descriptors,
+ * and ingested fixture ledgers to a release-evidence.mjs report
+ * (`oxreact-aot-release-evidence/1`). Always returns structured provenance;
+ * fails closed when `releaseEvidence` is supplied and any artifact/platform/
+ * descriptor/ledger runtime digest mismatches.
+ */
+export function bindReleaseEvidence({
+  baseline,
+  candidate = null,
+  environment = null,
+  releaseEvidence = null,
+  releaseEvidencePath = null,
+  ledgerEntries = [],
+} = {}) {
+  const platform = environment?.host?.platformId ?? hostPlatformId();
+  const checks = [];
+  const errors = [];
+  const warnings = [];
+  const add = (id, passed, detail, severity = "error") => {
+    checks.push({ id, passed, detail, severity });
+    if (!passed) {
+      if (severity === "warning") warnings.push(`${id}: ${detail}`);
+      else errors.push(`${id}: ${detail}`);
+    }
+  };
+
+  const baseRuntimeSha =
+    baseline?.runtimeSha256 ??
+    baseline?.embeddedRuntimeBinding?.expectedRuntimeSha256 ??
+    (!baseline?.pack?.found ? baseline?.sha256 : null) ??
+    null;
+  const candRuntimeSha =
+    candidate?.runtimeSha256 ??
+    candidate?.embeddedRuntimeBinding?.expectedRuntimeSha256 ??
+    (!candidate?.pack?.found ? candidate?.sha256 : null) ??
+    null;
+
+  const summary = {
+    schema: "oxreact-aot-benchmark-release-binding/1",
+    platform,
+    gitRevision: environment?.git?.head ?? null,
+    lockfiles: Object.fromEntries(
+      Object.entries(environment?.lockfiles ?? {})
+        .filter(([, v]) => v?.exists)
+        .map(([k, v]) => [k, v.sha256]),
+    ),
+    reference: baseline
+      ? {
+          variant: baseline.variant,
+          engineId: baseline.engineId,
+          version: baseline.version ?? null,
+          runtimePath: baseline.runtimePath ?? null,
+          runtimeSha256: baseRuntimeSha,
+          runtimeBytes: baseline.runtimeBytes ?? null,
+          executablePath: baseline.resolvedPath ?? null,
+          executableSha256: baseline.sha256 ?? null,
+          executableBytes: baseline.executableBytes ?? null,
+          runtimeHooksPolicy: baseline.runtimeHooksPolicy ?? null,
+          embeddedRuntimeMatched: baseline.embeddedRuntimeBinding?.matched ?? null,
+        }
+      : null,
+    compact: candidate
+      ? {
+          variant: candidate.variant,
+          engineId: candidate.engineId,
+          runtimePath: candidate.runtimePath ?? null,
+          runtimeSha256: candRuntimeSha,
+          runtimeBytes: candidate.runtimeBytes ?? null,
+          executablePath: candidate.resolvedPath ?? null,
+          executableSha256: candidate.sha256 ?? null,
+          executableBytes: candidate.executableBytes ?? null,
+          runtimeHooksPolicy: candidate.runtimeHooksPolicy ?? null,
+          embeddedRuntimeMatched: candidate.embeddedRuntimeBinding?.matched ?? null,
+          descriptor: candidate.descriptor ?? null,
+          descriptorSha256: candidate.descriptorSha256 ?? null,
+        }
+      : null,
+    evidenceFile: releaseEvidencePath
+      ? {
+          path: path.resolve(releaseEvidencePath),
+          sha256: fs.existsSync(releaseEvidencePath) ? sha256File(releaseEvidencePath) : null,
+        }
+      : null,
+    evidenceProvided: Boolean(releaseEvidence),
+    bound: false,
+    passed: true,
+    checks,
+    errors,
+    warnings,
+  };
+
+  // Even without --release-evidence, enforce embedded runtime consistency if checked.
+  if (baseline?.embeddedRuntimeBinding?.checked) {
+    add(
+      "reference-embedded-runtime",
+      baseline.embeddedRuntimeBinding.matched === true,
+      baseline.embeddedRuntimeBinding.matched
+        ? `reference executable matches runtime template ${baseRuntimeSha?.slice(0, 12)}`
+        : baseline.embeddedRuntimeBinding.error ?? "reference embedded runtime mismatch",
+    );
+  }
+  if (candidate?.embeddedRuntimeBinding?.checked) {
+    add(
+      "compact-embedded-runtime",
+      candidate.embeddedRuntimeBinding.matched === true,
+      candidate.embeddedRuntimeBinding.matched
+        ? `compact executable matches runtime template ${candRuntimeSha?.slice(0, 12)}`
+        : candidate.embeddedRuntimeBinding.error ?? "compact embedded runtime mismatch",
+    );
+  }
+
+  if (!releaseEvidence) {
+    summary.passed = errors.length === 0;
+    return summary;
+  }
+
+  add(
+    "release-evidence-schema",
+    releaseEvidence.schema === "oxreact-aot-release-evidence/1",
+    `expected schema oxreact-aot-release-evidence/1, got ${JSON.stringify(releaseEvidence.schema)}`,
+  );
+  add(
+    "release-evidence-ok",
+    releaseEvidence.ok === true,
+    releaseEvidence.ok === true
+      ? "release evidence ok=true"
+      : `release evidence ok=${releaseEvidence.ok}: ${(releaseEvidence.errors ?? []).join("; ")}`,
+  );
+  add(
+    "release-evidence-platform",
+    releaseEvidence.platform === platform,
+    `release evidence platform=${JSON.stringify(releaseEvidence.platform)} vs benchmark platform=${JSON.stringify(platform)}`,
+  );
+
+  const evRefSha = releaseEvidence.artifacts?.reference?.artifact?.sha256 ?? null;
+  const evCompSha = releaseEvidence.artifacts?.compact?.artifact?.sha256 ?? null;
+  const rawEvDesc = releaseEvidence.artifacts?.compact?.descriptor ?? null;
+  const evDesc =
+    rawEvDesc && typeof rawEvDesc === "object" && rawEvDesc.descriptor && typeof rawEvDesc.descriptor === "object"
+      ? rawEvDesc.descriptor
+      : rawEvDesc;
+
+  if (baseline) {
+    add(
+      "release-reference-sha256",
+      Boolean(evRefSha && baseRuntimeSha && evRefSha === baseRuntimeSha),
+      evRefSha && baseRuntimeSha && evRefSha === baseRuntimeSha
+        ? `baseline reference runtime matches release evidence (${evRefSha.slice(0, 12)})`
+        : `baseline runtime SHA-256 (${baseRuntimeSha ?? "missing"}) does not match release evidence reference (${evRefSha ?? "missing"})`,
+    );
+  }
+
+  if (candidate) {
+    add(
+      "release-compact-sha256",
+      Boolean(evCompSha && candRuntimeSha && evCompSha === candRuntimeSha),
+      evCompSha && candRuntimeSha && evCompSha === candRuntimeSha
+        ? `candidate compact runtime matches release evidence (${evCompSha.slice(0, 12)})`
+        : `candidate runtime SHA-256 (${candRuntimeSha ?? "missing"}) does not match release evidence compact (${evCompSha ?? "missing"})`,
+    );
+    const evDescSha = evDesc ? canonicalJsonSha256(evDesc) : null;
+    const candDescSha = candidate.descriptor ? canonicalJsonSha256(candidate.descriptor) : null;
+    add(
+      "release-compact-descriptor",
+      Boolean(evDescSha && candDescSha && evDescSha === candDescSha),
+      evDescSha && candDescSha && evDescSha === candDescSha
+        ? `candidate --aot-descriptor matches release evidence (${evDescSha.slice(0, 12)})`
+        : `candidate --aot-descriptor does not match release evidence descriptor`,
+    );
+  }
+
+  // Check provenance alignment (git revision & Cargo.lock) as warning or audit trail.
+  if (releaseEvidence.source?.gitRevision && environment?.git?.head) {
+    add(
+      "release-git-revision",
+      releaseEvidence.source.gitRevision === environment.git.head,
+      releaseEvidence.source.gitRevision === environment.git.head
+        ? `git revision matches (${environment.git.head.slice(0, 12)})`
+        : `release evidence gitRevision (${releaseEvidence.source.gitRevision.slice(0, 12)}) differs from current checkout (${environment.git.head.slice(0, 12)})`,
+      "warning",
+    );
+  }
+
+  // Cross-check every ingested fixture ledger's runtime SHA-256 against release evidence.
+  for (const entry of ledgerEntries ?? []) {
+    const label = entry.fixture ?? "unknown";
+    if (entry.baselineRuntimeSha256 && evRefSha) {
+      add(
+        `ledger-reference-sha256:${label}`,
+        entry.baselineRuntimeSha256 === evRefSha,
+        entry.baselineRuntimeSha256 === evRefSha
+          ? `${label} baseline ledger runtime matches release reference`
+          : `${label} baseline ledger runtime (${entry.baselineRuntimeSha256.slice(0, 12)}) != release reference (${evRefSha.slice(0, 12)})`,
+      );
+    }
+    if (entry.candidateRuntimeSha256 && evCompSha) {
+      add(
+        `ledger-compact-sha256:${label}`,
+        entry.candidateRuntimeSha256 === evCompSha,
+        entry.candidateRuntimeSha256 === evCompSha
+          ? `${label} candidate ledger runtime matches release compact`
+          : `${label} candidate ledger runtime (${entry.candidateRuntimeSha256.slice(0, 12)}) != release compact (${evCompSha.slice(0, 12)})`,
+      );
+    }
+  }
+
+  summary.passed = errors.length === 0;
+  summary.bound = summary.passed;
+  return summary;
 }

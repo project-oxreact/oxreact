@@ -33,6 +33,40 @@ export const INTERACTION_DRIVER_PATH = path.join(REPO_ROOT, "scripts/aot/benchma
 export const TYPING_DRIVER_PATH = path.join(REPO_ROOT, "tests/excalidraw/src/typing-driver.mjs");
 export const TYPING_FIXTURE_DIR = path.join(REPO_ROOT, "tests/excalidraw/fixtures/typing-textarea");
 
+/**
+ * Recognizes runtime diagnostics indicating that a binary lacks windowed
+ * --test-control support or was built sealed without developer hooks.
+ */
+export function classifyControlSupportError(text) {
+  const s = String(text ?? "");
+  if (/--test-control requires --headless/i.test(s)) {
+    return "runtime does not support windowed --test-control (requires --headless)";
+  }
+  if (/built with --test-control disabled|developer hooks disabled|runtime hooks (?:are )?disabled|sealed build/i.test(s)) {
+    return "binary was built sealed with developer hooks/--test-control disabled (repack with --developer-hooks)";
+  }
+  if (/unsupported compact control method/i.test(s)) {
+    const m = s.match(/unsupported compact control method[^\r\n"]*/i);
+    return m ? m[0] : "unsupported compact control method";
+  }
+  if (/unexpected argument[^\r\n]*--test-control/i.test(s)) {
+    return "runtime does not accept --test-control";
+  }
+  return null;
+}
+
+function checkSealedHooks(artifacts, roles, workloadLabel) {
+  const missing = [];
+  for (const role of roles) {
+    if (artifacts[role]?.runtimeHooksPolicy === "disabled") {
+      missing.push(
+        `${role} (${artifacts[role].variant}) binary is sealed (RuntimeHooks::Disabled); repack with --developer-hooks for ${workloadLabel}`,
+      );
+    }
+  }
+  return missing;
+}
+
 const PROC_MEMORY_FIELDS = Object.freeze({
   VmHWM: "vmHwmBytes",
   VmRSS: "vmRssBytes",
@@ -453,6 +487,9 @@ export async function runStartupSample({
     });
 
     const isCompact = artifact.runtimeKind === "compact";
+    const v8OffscreenPath = !isCompact && (headless || lavapipe)
+      ? path.join(xdgDataHome, "startup-frame.png")
+      : null;
     const args = [];
     if (artifact.packPath && !artifact.bundlePath && artifact.pack?.container !== "appended") {
       if (isCompact) args.push("--pack", artifact.packPath);
@@ -461,6 +498,20 @@ export async function runStartupSample({
 
     if (isCompact && (headless || lavapipe)) {
       args.push("--headless", "--width", String(viewport.width), "--height", String(viewport.height));
+    } else if (v8OffscreenPath) {
+      args.push(
+        "--screenshot",
+        "--out",
+        v8OffscreenPath,
+        "--width",
+        String(viewport.width),
+        "--height",
+        String(viewport.height),
+      );
+      const effAdapter = lavapipe ? "software" : adapter;
+      if (effAdapter && effAdapter !== "auto") {
+        args.push("--gpu-adapter", effAdapter);
+      }
     } else {
       args.push("--width", String(viewport.width), "--height", String(viewport.height), "--exit-after-first-frame");
       const effAdapter = lavapipe ? "software" : adapter;
@@ -499,7 +550,8 @@ export async function runStartupSample({
 
     const presented =
       firstFrameMs !== null ||
-      (isCompact && (headless || lavapipe) && res.exitCode === 0 && compactJson?.shutdown === true);
+      (isCompact && (headless || lavapipe) && res.exitCode === 0 && compactJson?.shutdown === true) ||
+      (Boolean(v8OffscreenPath) && res.exitCode === 0 && fs.existsSync(v8OffscreenPath));
 
     const launchCheck = assertRuntimeLaunch(artifact, {
       binaryPath: artifact.resolvedPath,
@@ -698,6 +750,14 @@ export async function runInterleavedStartup({
       }
     : null;
 
+  const startupMissing = [];
+  if (baselineSummary.validRuns > 0 && Object.keys(baselineSummary.phaseMediansMs).length === 0) {
+    startupMissing.push("baseline runtime did not emit OXREACT_STARTUP_PROFILE CPU/GPU startup stage timings");
+  }
+  if (candidateSummary && candidateSummary.validRuns > 0 && Object.keys(candidateSummary.phaseMediansMs).length === 0) {
+    startupMissing.push("candidate runtime did not emit OXREACT_STARTUP_PROFILE CPU/GPU startup stage timings");
+  }
+
   return {
     status: "measured",
     cacheState,
@@ -707,7 +767,7 @@ export async function runInterleavedStartup({
     candidate: candidateSummary,
     paired,
     noise,
-    missingEvidence: [],
+    missingEvidence: startupMissing,
     raw: { executionLog, byRole },
   };
 }
@@ -752,21 +812,7 @@ export async function runFirstInteractionSample({
       lavapipe,
     });
 
-    if (artifact.runtimeKind === "compact") {
-      if (!headless && !lavapipe) {
-        return {
-          startedAt,
-          cacheState,
-          unsupported: true,
-          valid: false,
-          invalidReasons: ["compact runtime does not implement windowed --test-control for first-working-interaction"],
-          firstWorkingInteractionMs: null,
-          mountReadyMs: null,
-          peakProcessTreeRssBytes: null,
-          launchAssertionPassed: true,
-          launchAssertionErrors: [],
-        };
-      }
+    if (artifact.runtimeKind === "compact" && (headless || lavapipe)) {
       const tracePath = path.join(xdgDataHome, "first-interaction-trace.json");
       fs.writeFileSync(
         tracePath,
@@ -817,7 +863,7 @@ export async function runFirstInteractionSample({
       };
     }
 
-    // V8 / --test-control path (isolated inside nested Hyprland for windowed hardware runs)
+    // Windowed or headless --test-control path (works for both V8 and compact builds with windowed control)
     const runDir = path.join(xdgDataHome, "interaction-run");
     const cmd = [
       process.execPath,
@@ -850,6 +896,7 @@ export async function runFirstInteractionSample({
         env: childEnv,
         requireCpuWeight10000: !headless && !lavapipe,
       });
+      const unsupportedReason = classifyControlSupportError((summary.invalidReasons ?? []).join("\n"));
       const launchCheck = assertRuntimeLaunch(artifact, {
         binaryPath: artifact.resolvedPath,
         observedEngine: summary.observedEngine ?? null,
@@ -869,12 +916,16 @@ export async function runFirstInteractionSample({
         loadEnd: summary.loadEnd ?? loadAverage(),
         phases: summary.phases ?? {},
         observedEngine: summary.observedEngine ?? null,
+        unsupportedControl: Boolean(unsupportedReason),
+        unsupportedReason,
         launchAssertionPassed: launchCheck.passed,
         launchAssertionErrors: launchCheck.reasons,
         valid: reasons.length === 0 && summary.valid === true,
         invalidReasons: reasons,
       };
     } catch (err) {
+      const msg = String(err?.message ?? err);
+      const unsupportedReason = classifyControlSupportError(msg);
       return {
         startedAt,
         cacheState,
@@ -884,10 +935,12 @@ export async function runFirstInteractionSample({
         peakProcessTreeRssBytes: null,
         loadStart,
         loadEnd: loadAverage(),
+        unsupportedControl: Boolean(unsupportedReason),
+        unsupportedReason,
         launchAssertionPassed: true,
         launchAssertionErrors: [],
         valid: false,
-        invalidReasons: [String(err?.message ?? err).split("\n")[0]],
+        invalidReasons: [unsupportedReason ?? msg.split("\n")[0]],
       };
     }
   } finally {
@@ -910,12 +963,28 @@ export async function runInterleavedFirstInteraction({
   headless = false,
   lavapipe = false,
   viewport = { width: 1280, height: 800 },
+  selector = '[data-testid="main-menu-trigger"]',
+  verifyJs = `Boolean(document.querySelector('[data-testid="image-export-button"]') || document.querySelector('[role="menu"]'))`,
   timeoutMs = 45_000,
   seed = 20260401,
   runner = runFirstInteractionSample,
 }) {
   const isPaired = Boolean(artifacts.candidate);
   const roles = isPaired ? ["baseline", "candidate"] : ["baseline"];
+  const sealed = checkSealedHooks(artifacts, roles, "first-working-interaction");
+  if (sealed.length > 0) {
+    return {
+      status: "missing-evidence",
+      cacheState,
+      pairs: 0,
+      baseline: null,
+      candidate: null,
+      paired: null,
+      noise: {},
+      missingEvidence: sealed,
+      raw: { executionLog: [], byRole: { baseline: [], candidate: [] } },
+    };
+  }
   const warmDirs = {};
 
   if (cacheState === "warm") {
@@ -936,6 +1005,8 @@ export async function runInterleavedFirstInteraction({
         headless,
         lavapipe,
         viewport,
+        selector,
+        verifyJs,
         timeoutMs,
       });
     }
@@ -952,8 +1023,10 @@ export async function runInterleavedFirstInteraction({
 
   const executionLog = [];
   const byRole = { baseline: [], candidate: [] };
+  const unsupportedRoles = new Map();
   for (let i = 0; i < schedule.length; i += 1) {
     const step = schedule[i];
+    if (unsupportedRoles.has(step.role)) continue;
     const sample = await runner({
       artifact: artifacts[step.role],
       cacheState,
@@ -963,8 +1036,13 @@ export async function runInterleavedFirstInteraction({
       headless,
       lavapipe,
       viewport,
+      selector,
+      verifyJs,
       timeoutMs,
     });
+    if (sample.unsupportedControl) {
+      unsupportedRoles.set(step.role, sample.unsupportedReason ?? sample.invalidReasons?.[0] ?? "unsupported control");
+    }
     const rec = { executionIndex: i + 1, pair: step.pair, slot: step.slot, role: step.role, ...sample };
     executionLog.push(rec);
     byRole[step.role].push(rec);
@@ -972,11 +1050,16 @@ export async function runInterleavedFirstInteraction({
 
   const summarizeSide = (samples) => {
     const valid = samples.filter((s) => s.valid);
+    const unsupported = samples.find((s) => s.unsupportedControl);
     return {
       runs: samples.length,
       validRuns: valid.length,
       valid: samples.length > 0 && valid.length === samples.length,
-      invalidReasons: samples.flatMap((s) => (s.valid ? [] : s.invalidReasons.map((r) => `pair ${s.pair}: ${r}`))),
+      unsupportedControl: Boolean(unsupported),
+      unsupportedReason: unsupported?.unsupportedReason ?? null,
+      invalidReasons: samples.flatMap((s) =>
+        s.valid || s.unsupportedControl ? [] : s.invalidReasons.map((r) => `pair ${s.pair}: ${r}`),
+      ),
       launchAssertionErrors: samples.flatMap((s) => s.launchAssertionErrors ?? []),
       firstWorkingInteractionMs: summarizeDistribution(valid.map((s) => s.firstWorkingInteractionMs), { digits: 2 }),
       mountReadyMs: summarizeDistribution(valid.map((s) => s.mountReadyMs), { digits: 2 }),
@@ -995,8 +1078,25 @@ export async function runInterleavedFirstInteraction({
       }
     : null;
 
+  const missingEvidence = [];
+  for (const [role, reason] of unsupportedRoles.entries()) {
+    missingEvidence.push(
+      `first-working-interaction-${cacheState} (${role}): ${reason} (interactive control requires windowed --test-control support)`,
+    );
+  }
+  const hasAnyValid = baseline.validRuns > 0 || (candidate?.validRuns ?? 0) > 0;
+  const allComplete =
+    unsupportedRoles.size === 0 &&
+    baseline.valid &&
+    (!isPaired || (candidate?.valid === true && baseline.runs === pairs && candidate.runs === pairs));
+  const status = !hasAnyValid
+    ? "missing-evidence"
+    : allComplete
+      ? "measured"
+      : "partial";
+
   return {
-    status: "measured",
+    status,
     cacheState,
     pairs,
     order: isPaired ? order : "single",
@@ -1007,7 +1107,7 @@ export async function runInterleavedFirstInteraction({
       baseline: evaluateNoise(baseline.firstWorkingInteractionMs, "interaction"),
       ...(isPaired ? { candidate: evaluateNoise(candidate.firstWorkingInteractionMs, "interaction") } : {}),
     },
-    missingEvidence: [],
+    missingEvidence,
     raw: { executionLog, byRole },
   };
 }
@@ -1258,9 +1358,11 @@ export async function runInterleavedMemory({
   workDir,
   lavapipe = false,
   headless = false,
+  headlessRss = false,
   sampleMemory = true,
   timeoutMs = 240_000,
   seed = 20260401,
+  driverRunner = runIsolatedDriver,
 }) {
   const isPaired = Boolean(artifacts.candidate);
   const roles = isPaired ? ["baseline", "candidate"] : ["baseline"];
@@ -1274,23 +1376,20 @@ export async function runInterleavedMemory({
       missingEvidence: ["process-tree peak RSS via /proc is implemented on Linux only"],
     };
   }
-  if (!lavapipe && headless) {
+  const effectiveHeadless = Boolean(lavapipe || headlessRss);
+  if (!effectiveHeadless && headless) {
     return {
       status: "missing-evidence",
       cacheState,
       pairs: 0,
-      missingEvidence: ["Excalidraw memory workload requires either windowed hardware (nested Hyprland) or --lavapipe"],
+      missingEvidence: [
+        "Excalidraw memory workload requires windowed hardware (nested Hyprland), --lavapipe, or diagnostic --headless-rss",
+      ],
     };
   }
 
-  for (const role of roles) {
-    if (artifacts[role].runtimeKind === "compact") {
-      missingEvidence.push(
-        `${role} compact runtime (${artifacts[role].engineId}) does not yet implement --test-control required by Excalidraw memory-driver.mjs`,
-      );
-    }
-  }
-  if (missingEvidence.length > 0) {
+  const sealed = checkSealedHooks(artifacts, roles, "Excalidraw memory workload");
+  if (sealed.length > 0) {
     return {
       status: "missing-evidence",
       cacheState,
@@ -1299,7 +1398,7 @@ export async function runInterleavedMemory({
       candidate: null,
       paired: null,
       noise: {},
-      missingEvidence,
+      missingEvidence: sealed,
       raw: { executionLog: [], byRole: { baseline: [], candidate: [] } },
     };
   }
@@ -1325,45 +1424,61 @@ export async function runInterleavedMemory({
 
   const executionLog = [];
   const byRole = { baseline: [], candidate: [] };
+  const unsupportedRoles = new Map();
 
   for (let i = 0; i < schedule.length; i += 1) {
     const step = schedule[i];
+    if (unsupportedRoles.has(step.role)) continue;
     const artifact = artifacts[step.role];
     const runDir = path.join(workDir, `memory-${cacheState}`, `pair-${step.pair}-${step.role}`);
     const env = cacheState === "cold" ? { ...COLD_CACHE_ENV } : {};
     const cmd = [process.execPath, MEMORY_DRIVER_PATH, artifact.resolvedPath, runDir];
+    if (artifact.packPath && !artifact.bundlePath && artifact.pack?.container !== "appended") {
+      cmd.push("--pack", artifact.packPath);
+    }
     if (lavapipe) {
       env.VK_ICD_FILENAMES = lavapipeIcd;
       env.VK_DRIVER_FILES = lavapipeIcd;
       cmd.push("--lavapipe");
+    } else if (headlessRss) {
+      cmd.push("--headless-rss");
     }
-    if (sampleMemory) cmd.push("--samples");
+    if (sampleMemory && !headlessRss) cmd.push("--samples");
 
     let runResult;
     try {
-      const { summary } = await runIsolatedDriver(cmd, {
+      const { summary } = await driverRunner(cmd, {
         runDir,
         hz: 60,
         timeoutMs,
-        headless: lavapipe,
+        headless: effectiveHeadless,
         env,
-        requireCpuWeight10000: !lavapipe,
+        requireCpuWeight10000: !effectiveHeadless,
       });
+      const unsupportedReason = classifyControlSupportError((summary.invalidReasons ?? []).join("\n"));
+      if (unsupportedReason) unsupportedRoles.set(step.role, unsupportedReason);
       const peakProcessTreeRssBytes =
         summary.peakProcessTreeRssBytes ?? summary.peakBytes ?? null;
       runResult = {
         ...summary,
         peakBytes: peakProcessTreeRssBytes,
         peakProcessTreeRssBytes,
+        unsupportedControl: Boolean(unsupportedReason),
+        unsupportedReason,
         valid: summary.valid === true && typeof peakProcessTreeRssBytes === "number",
         invalidReasons: Array.isArray(summary.invalidReasons) ? summary.invalidReasons : [],
         launchAssertionPassed: true,
         launchAssertionErrors: [],
       };
     } catch (err) {
+      const msg = String(err?.message ?? err);
+      const unsupportedReason = classifyControlSupportError(msg);
+      if (unsupportedReason) unsupportedRoles.set(step.role, unsupportedReason);
       runResult = {
         valid: false,
-        invalidReasons: [String(err?.message ?? err).split("\n")[0]],
+        unsupportedControl: Boolean(unsupportedReason),
+        unsupportedReason,
+        invalidReasons: [unsupportedReason ?? msg.split("\n")[0]],
         peakBytes: null,
         peakProcessTreeRssBytes: null,
         phases: [],
@@ -1377,25 +1492,42 @@ export async function runInterleavedMemory({
     byRole[step.role].push(rec);
   }
 
+  for (const [role, reason] of unsupportedRoles.entries()) {
+    missingEvidence.push(`${role} (${artifacts[role].engineId}): ${reason}`);
+  }
+
   const summarizeSide = (samples) => {
     const valid = samples.filter((s) => s.valid);
     const rss = summarizeDistribution(valid.map((s) => s.peakProcessTreeRssBytes), { digits: 0 });
+    const sampleUnavailable = samples.find((s) => s.sampleMemoryUnavailableReason)?.sampleMemoryUnavailableReason ?? null;
     return {
       runs: samples.length,
       validRuns: valid.length,
       valid: samples.length > 0 && valid.length === samples.length,
-      invalidReasons: samples.flatMap((s) => (s.valid ? [] : s.invalidReasons.map((r) => `pair ${s.pair}: ${r}`))),
+      unsupportedControl: samples.some((s) => s.unsupportedControl),
+      invalidReasons: samples.flatMap((s) =>
+        s.valid || s.unsupportedControl ? [] : s.invalidReasons.map((r) => `pair ${s.pair}: ${r}`),
+      ),
       launchAssertionErrors: samples.flatMap((s) => s.launchAssertionErrors ?? []),
       adapter: samples.find((s) => s.adapter)?.adapter ?? null,
       peakProcessTreeRssBytes: rss,
       peakProcessTreeRssMiB:
         typeof rss.median === "number" ? round(rss.median / (1024 * 1024), 1) : null,
       gpuMemoryStats: valid.map((s) => s.sampledMaxBytes?.gpu ?? null).filter(Boolean),
+      engineMemoryStats: valid.map((s) => s.sampledMaxBytes?.engine ?? s.sampledMaxBytes?.v8 ?? null).filter(Boolean),
+      ...(sampleUnavailable ? { sampleMemoryUnavailableReason: sampleUnavailable } : {}),
     };
   };
 
   const baseline = summarizeSide(byRole.baseline);
   const candidate = isPaired ? summarizeSide(byRole.candidate) : null;
+  if (baseline.sampleMemoryUnavailableReason) {
+    missingEvidence.push(`baseline memory.sample unavailable: ${baseline.sampleMemoryUnavailableReason}`);
+  }
+  if (candidate?.sampleMemoryUnavailableReason) {
+    missingEvidence.push(`candidate memory.sample unavailable: ${candidate.sampleMemoryUnavailableReason}`);
+  }
+
   const paired = isPaired
     ? {
         peakProcessTreeRssBytes: comparePaired(
@@ -1406,11 +1538,21 @@ export async function runInterleavedMemory({
       }
     : null;
 
+  const anyValid = baseline.validRuns > 0 || (candidate?.validRuns ?? 0) > 0;
+  const status =
+    unsupportedRoles.size > 0 && !anyValid
+      ? "missing-evidence"
+      : unsupportedRoles.size > 0 || (anyValid && (!baseline.valid || (candidate && !candidate.valid)))
+        ? "partial"
+        : "measured";
+
   return {
-    status: "measured",
+    status,
     cacheState,
-    reportOnly: cacheState === "cold" || lavapipe,
+    reportOnly: cacheState === "cold" || lavapipe || headlessRss,
     lavapipe,
+    ...(headlessRss ? { diagnostic: "headless-rss", promotionEligible: false } : {}),
+    ...(lavapipe ? { promotionEligible: false } : {}),
     pairs,
     order: isPaired ? order : "single",
     baseline,
@@ -1420,7 +1562,7 @@ export async function runInterleavedMemory({
       baseline: evaluateNoise(baseline.peakProcessTreeRssBytes, "memory"),
       ...(isPaired ? { candidate: evaluateNoise(candidate.peakProcessTreeRssBytes, "memory") } : {}),
     },
-    missingEvidence: [],
+    missingEvidence,
     raw: { executionLog, byRole },
   };
 }
@@ -1436,6 +1578,7 @@ export async function runInterleavedPan({
   lavapipe = false,
   timeoutMs = 240_000,
   seed = 20260401,
+  driverRunner = runIsolatedDriver,
 }) {
   const isPaired = Boolean(artifacts.candidate);
   const roles = isPaired ? ["baseline", "candidate"] : ["baseline"];
@@ -1444,11 +1587,7 @@ export async function runInterleavedPan({
   if (headless || lavapipe) {
     missingEvidence.push("1,000-element Excalidraw pan requires windowed hardware presentation in nested Hyprland");
   }
-  for (const role of roles) {
-    if (artifacts[role].runtimeKind === "compact") {
-      missingEvidence.push(`${role} compact runtime does not yet implement --test-control / OXREACT_FRAME_TIMELINE for Excalidraw pan`);
-    }
-  }
+  missingEvidence.push(...checkSealedHooks(artifacts, roles, "Excalidraw pan"));
   if (missingEvidence.length > 0) {
     return {
       status: "missing-evidence",
@@ -1474,19 +1613,23 @@ export async function runInterleavedPan({
   const executionLog = [];
   const byRole = { baseline: [], candidate: [] };
   const timelineMissingEvidence = new Set();
+  const unsupportedRoles = new Map();
 
   for (let i = 0; i < schedule.length; i += 1) {
     const step = schedule[i];
+    if (unsupportedRoles.has(step.role)) continue;
     const artifact = artifacts[step.role];
     const runDir = path.join(workDir, "pan", `pair-${step.pair}-${step.role}`);
     let rec;
     try {
-      const { summary, timelinePath } = await runIsolatedDriver(
+      const { summary, timelinePath } = await driverRunner(
         [process.execPath, PAN_DRIVER_PATH, artifact.resolvedPath, runDir],
         { runDir, hz: panHz, timeoutMs, headless: false, requireCpuWeight10000: true },
       );
       const timeline = fs.existsSync(timelinePath) ? JSON.parse(fs.readFileSync(timelinePath, "utf8")) : null;
-      const extracted = extractFrameMetricsFromTimeline(timeline, summary);
+      const extracted = extractFrameMetricsFromTimeline(timeline, summary, {
+        targetHz: timeline?.targetHz ?? panHz,
+      });
       for (const gap of extracted.missingEvidence ?? []) timelineMissingEvidence.add(gap);
       rec = {
         executionIndex: i + 1,
@@ -1496,17 +1639,23 @@ export async function runInterleavedPan({
         ...summary,
         ...extracted,
         timelinePath,
+        unsupportedControl: false,
         launchAssertionPassed: true,
         launchAssertionErrors: [],
       };
     } catch (err) {
+      const msg = String(err?.message ?? err);
+      const unsupportedReason = classifyControlSupportError(msg);
+      if (unsupportedReason) unsupportedRoles.set(step.role, unsupportedReason);
       rec = {
         executionIndex: i + 1,
         pair: step.pair,
         slot: step.slot,
         role: step.role,
         valid: false,
-        invalidReasons: [String(err?.message ?? err).split("\n")[0]],
+        unsupportedControl: Boolean(unsupportedReason),
+        unsupportedReason,
+        invalidReasons: [unsupportedReason ?? msg.split("\n")[0]],
         deadlineRatio: null,
         frameBudgetMisses: null,
         launchAssertionPassed: true,
@@ -1517,30 +1666,48 @@ export async function runInterleavedPan({
     byRole[step.role].push(rec);
   }
 
+  for (const [role, reason] of unsupportedRoles.entries()) {
+    timelineMissingEvidence.add(`${role} (${artifacts[role].engineId}): ${reason}`);
+  }
+
   const summarizeSide = (samples) => {
     const valid = samples.filter((s) => s.valid);
     const ratios = valid.map((s) => s.deadlineRatio).filter((v) => typeof v === "number");
     const dist = summarizeDistribution(ratios, { digits: 4 });
+    const stageMed = (key, stat) => round(median(valid.map((s) => s.stagesMs?.[key]?.[stat])), 3);
     return {
       runCount: samples.length,
       validRuns: valid.length,
       valid: samples.length > 0 && valid.length === samples.length,
-      invalidReasons: samples.flatMap((s) => (s.valid ? [] : s.invalidReasons.map((r) => `run ${s.pair}: ${r}`))),
+      unsupportedControl: samples.some((s) => s.unsupportedControl),
+      invalidReasons: samples.flatMap((s) =>
+        s.valid || s.unsupportedControl ? [] : s.invalidReasons.map((r) => `run ${s.pair}: ${r}`),
+      ),
       launchAssertionErrors: samples.flatMap((s) => s.launchAssertionErrors ?? []),
       adapter: samples.find((s) => s.adapter)?.adapter ?? null,
       deadlineRatio: dist,
       minDeadlineRatio: dist.min,
       medianDeadlineRatio: dist.median,
       frameBudgetMissesTotal: valid.reduce((sum, s) => sum + (s.frameBudgetMisses ?? 0), 0),
+      cpuStageP50MediansMs: {
+        tickToCommit: stageMed("tickToCommit", "p50"),
+        commitLateness: stageMed("commitLateness", "p50"),
+        paint: stageMed("paint", "p50"),
+        latch: stageMed("latch", "p50"),
+        encode: stageMed("encode", "p50"),
+        latchAndEncode: stageMed("latchAndEncode", "p50"),
+        submit: stageMed("submit", "p50"),
+        submitInterval: stageMed("submitInterval", "p50"),
+      },
       cpuStageP95MediansMs: {
-        tickToCommit: round(median(valid.map((s) => s.stagesMs?.tickToCommit?.p95)), 3),
-        commitLateness: round(median(valid.map((s) => s.stagesMs?.commitLateness?.p95)), 3),
-        paint: round(median(valid.map((s) => s.stagesMs?.paint?.p95)), 3),
-        latch: round(median(valid.map((s) => s.stagesMs?.latch?.p95)), 3),
-        encode: round(median(valid.map((s) => s.stagesMs?.encode?.p95)), 3),
-        latchAndEncode: round(median(valid.map((s) => s.stagesMs?.latchAndEncode?.p95)), 3),
-        submit: round(median(valid.map((s) => s.stagesMs?.submit?.p95)), 3),
-        submitInterval: round(median(valid.map((s) => s.stagesMs?.submitInterval?.p95)), 3),
+        tickToCommit: stageMed("tickToCommit", "p95"),
+        commitLateness: stageMed("commitLateness", "p95"),
+        paint: stageMed("paint", "p95"),
+        latch: stageMed("latch", "p95"),
+        encode: stageMed("encode", "p95"),
+        latchAndEncode: stageMed("latchAndEncode", "p95"),
+        submit: stageMed("submit", "p95"),
+        submitInterval: stageMed("submitInterval", "p95"),
       },
       gpuUploads: valid[0]?.gpuUploads ?? null,
     };
@@ -1555,11 +1722,29 @@ export async function runInterleavedPan({
           byRole.candidate.map((s) => (s.valid ? s.deadlineRatio : null)),
           { seed: seed + 30, digits: 4, higherIsBetter: true },
         ),
+        tickToCommitP95Ms: comparePaired(
+          byRole.baseline.map((s) => (s.valid ? s.stagesMs?.tickToCommit?.p95 ?? null : null)),
+          byRole.candidate.map((s) => (s.valid ? s.stagesMs?.tickToCommit?.p95 ?? null : null)),
+          { seed: seed + 31, digits: 3, higherIsBetter: false },
+        ),
+        latchAndEncodeP95Ms: comparePaired(
+          byRole.baseline.map((s) => (s.valid ? s.stagesMs?.latchAndEncode?.p95 ?? null : null)),
+          byRole.candidate.map((s) => (s.valid ? s.stagesMs?.latchAndEncode?.p95 ?? null : null)),
+          { seed: seed + 32, digits: 3, higherIsBetter: false },
+        ),
       }
     : null;
 
+  const anyValid = baseline.validRuns > 0 || (candidate?.validRuns ?? 0) > 0;
+  const status =
+    unsupportedRoles.size > 0 && !anyValid
+      ? "missing-evidence"
+      : unsupportedRoles.size > 0 || (anyValid && (!baseline.valid || (candidate && !candidate.valid)))
+        ? "partial"
+        : "measured";
+
   return {
-    status: "measured",
+    status,
     runs,
     panHz,
     order: isPaired ? order : "single",
@@ -1606,6 +1791,8 @@ export async function runInterleavedTyping({
   lavapipe = false,
   timeoutMs = 180_000,
   seed = 20260401,
+  driverRunner = runIsolatedDriver,
+  textareaPackPath = null,
 }) {
   const isPaired = Boolean(artifacts.candidate);
   const roles = isPaired ? ["baseline", "candidate"] : ["baseline"];
@@ -1614,11 +1801,7 @@ export async function runInterleavedTyping({
   if (headless || lavapipe) {
     missingEvidence.push("typing input-to-present latency requires windowed hardware presentation in nested Hyprland at 60 Hz");
   }
-  for (const role of roles) {
-    if (artifacts[role].runtimeKind === "compact") {
-      missingEvidence.push(`${role} compact runtime does not yet implement --test-control / OXREACT_FRAME_TIMELINE for typing latency`);
-    }
-  }
+  missingEvidence.push(...checkSealedHooks(artifacts, roles, "typing latency"));
   if (missingEvidence.length > 0) {
     return {
       status: "missing-evidence",
@@ -1632,7 +1815,9 @@ export async function runInterleavedTyping({
     };
   }
 
-  const textareaPack = packTextareaFixtureIsolated(path.join(workDir, "typing", "textarea.oxpak"));
+  const textareaPack = textareaPackPath
+    ? { packPath: textareaPackPath, error: null }
+    : packTextareaFixtureIsolated(path.join(workDir, "typing", "textarea.oxpak"));
   if (textareaPack.error) missingEvidence.push(textareaPack.error);
 
   const schedule = isPaired
@@ -1649,11 +1834,13 @@ export async function runInterleavedTyping({
     baseline: { excalidraw: [], textarea: [] },
     candidate: { excalidraw: [], textarea: [] },
   };
+  const unsupportedRoles = new Map();
 
   for (const target of TYPING_TARGETS) {
     if (target === "textarea" && !textareaPack.packPath) continue;
     for (let i = 0; i < schedule.length; i += 1) {
       const step = schedule[i];
+      if (unsupportedRoles.has(step.role)) continue;
       const artifact = artifacts[step.role];
       const runDir = path.join(workDir, "typing", target, `pair-${step.pair}-${step.role}`);
       const binaryForTarget =
@@ -1665,13 +1852,15 @@ export async function runInterleavedTyping({
 
       let rec;
       try {
-        const { summary } = await runIsolatedDriver(cmd, {
+        const { summary } = await driverRunner(cmd, {
           runDir,
           hz: typingHz,
           timeoutMs,
           headless: false,
           requireCpuWeight10000: true,
         });
+        const unsupportedReason = classifyControlSupportError((summary.invalidReasons ?? []).join("\n"));
+        if (unsupportedReason) unsupportedRoles.set(step.role, unsupportedReason);
         const p99Ms = round(percentileNearestRank(summary.latenciesMs ?? [], 0.99), 1);
         rec = {
           executionIndex: executionLog.length + 1,
@@ -1681,10 +1870,15 @@ export async function runInterleavedTyping({
           role: step.role,
           ...summary,
           p99Ms,
+          unsupportedControl: Boolean(unsupportedReason),
+          unsupportedReason,
           launchAssertionPassed: true,
           launchAssertionErrors: [],
         };
       } catch (err) {
+        const msg = String(err?.message ?? err);
+        const unsupportedReason = classifyControlSupportError(msg);
+        if (unsupportedReason) unsupportedRoles.set(step.role, unsupportedReason);
         rec = {
           executionIndex: executionLog.length + 1,
           target,
@@ -1692,7 +1886,9 @@ export async function runInterleavedTyping({
           slot: step.slot,
           role: step.role,
           valid: false,
-          invalidReasons: [String(err?.message ?? err).split("\n")[0]],
+          unsupportedControl: Boolean(unsupportedReason),
+          unsupportedReason,
+          invalidReasons: [unsupportedReason ?? msg.split("\n")[0]],
           latenciesMs: [],
           p50Ms: null,
           p95Ms: null,
@@ -1706,27 +1902,41 @@ export async function runInterleavedTyping({
     }
   }
 
+  for (const [role, reason] of unsupportedRoles.entries()) {
+    missingEvidence.push(`${role} (${artifacts[role].engineId}): ${reason}`);
+  }
+
   const summarizeSide = (roleMap) => {
     const targets = {};
     const allReasons = [];
     for (const target of TYPING_TARGETS) {
       const targetRuns = roleMap[target] ?? [];
       if (targetRuns.length === 0) continue;
-      const pooled = targetRuns.flatMap((r) => r.latenciesMs ?? []);
+      const validRuns = targetRuns.filter((r) => r.valid);
+      const pooled = validRuns.flatMap((r) => r.latenciesMs ?? []);
       const valid = targetRuns.every((r) => r.valid);
       const stats = latencyStats(pooled);
       const p99Ms = round(percentileNearestRank(pooled, 0.99), 1);
       const dist = summarizeDistribution(pooled, { digits: 3 });
       const reasons = targetRuns.flatMap((r) =>
-        r.valid ? [] : r.invalidReasons.map((reason) => `${target} run ${r.pair}: ${reason}`),
+        r.valid || r.unsupportedControl ? [] : r.invalidReasons.map((reason) => `${target} run ${r.pair}: ${reason}`),
       );
       allReasons.push(...reasons);
+      const stageP95 = (stageName) =>
+        round(median(validRuns.map((r) => r.stages?.[stageName]?.p95Ms)), 1);
       targets[target] = {
         runs: targetRuns.length,
+        validRuns: validRuns.length,
         valid,
+        unsupportedControl: targetRuns.some((r) => r.unsupportedControl),
         invalidReasons: reasons,
         ...stats,
         p99Ms,
+        stageP95MediansMs: {
+          queue: stageP95("queue"),
+          commit: stageP95("commit"),
+          present: stageP95("present"),
+        },
         distribution: dist,
         perRunP95Ms: targetRuns.map((r) => r.p95Ms),
       };
@@ -1734,6 +1944,8 @@ export async function runInterleavedTyping({
     const targetList = Object.values(targets);
     return {
       valid: targetList.length > 0 && targetList.every((t) => t.valid),
+      validRuns: targetList.reduce((sum, t) => sum + (t.validRuns ?? 0), 0),
+      unsupportedControl: targetList.some((t) => t.unsupportedControl),
       invalidReasons: allReasons,
       launchAssertionErrors: [],
       adapter: executionLog.find((r) => r.adapter)?.adapter ?? null,
@@ -1771,8 +1983,16 @@ export async function runInterleavedTyping({
     }
   }
 
+  const anyValid = baseline.validRuns > 0 || (candidate?.validRuns ?? 0) > 0;
+  const status =
+    unsupportedRoles.size > 0 && !anyValid
+      ? "missing-evidence"
+      : unsupportedRoles.size > 0 || (anyValid && (!baseline.valid || (candidate && !candidate.valid)))
+        ? "partial"
+        : "measured";
+
   return {
-    status: "measured",
+    status,
     runs,
     typingHz,
     order: isPaired ? order : "single",
