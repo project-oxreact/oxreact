@@ -9,6 +9,7 @@ use crate::{
     bindings::{get, set, string},
     context_slots::ContextSlots,
     network::{bytes, bytes_value},
+    realm::{CloneError, Transfer, check_transfers},
 };
 
 fn marker<'s>(scope: &mut PinScope<'s, '_>) -> Local<'s, v8::Private> {
@@ -63,7 +64,7 @@ fn clone_error(scope: &mut PinScope<'_, '_>, message: &str) {
         return;
     };
     let error = v8::Exception::error(scope, message);
-    let name = v8::String::new(scope, "DataCloneError").unwrap();
+    let name = v8::String::new(scope, CloneError::NAME).unwrap();
     if let Ok(object) = Local::<Object>::try_from(error) {
         set(scope, object, "name", name.into());
     }
@@ -289,24 +290,26 @@ fn transferables<'s>(
     scope: &mut PinScope<'s, '_>,
     list: Local<'_, Value>,
 ) -> Option<Vec<Local<'s, ArrayBuffer>>> {
-    let mut transfers = Vec::new();
-    if let Ok(list) = Local::<v8::Array>::try_from(list) {
-        for index in 0..list.length() {
-            let Some(buffer) = list
-                .get_index(scope, index)
-                .and_then(|value| Local::<ArrayBuffer>::try_from(value).ok())
-            else {
-                clone_error(scope, "Only ArrayBuffers can be transferred");
-                return None;
-            };
-            if buffer.was_detached() || !buffer.is_detachable() || transfers.contains(&buffer) {
-                clone_error(scope, "Invalid or duplicate transferable");
-                return None;
-            }
-            transfers.push(buffer);
+    let Ok(list) = Local::<v8::Array>::try_from(list) else {
+        return Some(Vec::new());
+    };
+    let entries = (0..list.length()).map(|index| {
+        match list
+            .get_index(scope, index)
+            .and_then(|value| Local::<ArrayBuffer>::try_from(value).ok())
+        {
+            Some(buffer) => Transfer::Buffer {
+                buffer,
+                detached: buffer.was_detached(),
+                detachable: buffer.is_detachable(),
+            },
+            None => Transfer::Other,
         }
-    }
-    Some(transfers)
+    });
+    let checked = check_transfers(entries);
+    checked
+        .map_err(|error| clone_error(scope, &error.to_string()))
+        .ok()
 }
 
 pub(crate) fn install(scope: &mut PinScope<'_, '_>, host: Local<'_, Object>) -> Option<()> {

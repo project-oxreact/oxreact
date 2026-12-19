@@ -66,7 +66,10 @@ impl Frames {
 
     pub fn reserve(&self, runtime: &Runtime) -> Result<()> {
         let mut pool = self.fresh.borrow_mut();
-        for _ in pool.len()..8 {
+        // Context::with holds the runtime lock while scripts run. Preallocate
+        // a bounded burst for synchronous navigation and replenish on reentry.
+        const BURST: usize = 16;
+        for _ in pool.len()..BURST {
             let context = Context::full(runtime)?;
             let global = context.with(|ctx| Persistent::save(&ctx, ctx.globals()));
             pool.push(Realm {
@@ -128,7 +131,13 @@ impl Frames {
         )?;
         decimal::install(ctx, &host)?;
         if !opaque {
-            workers::install(ctx, &host, self.pack.clone(), self.bytecode.clone())?;
+            workers::install(
+                ctx,
+                &host,
+                self.pack.clone(),
+                self.bytecode.clone(),
+                bridge.worker_observer(),
+            )?;
         }
         let weak = Rc::downgrade(self);
         let parent = bridge.clone();

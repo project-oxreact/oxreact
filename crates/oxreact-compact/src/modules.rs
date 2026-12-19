@@ -4,7 +4,10 @@
 use std::sync::Arc;
 
 use oxreact_assets::{AssetBytes, Pack};
-use oxreact_types::pack::is_valid_pack_path;
+use oxreact_types::{
+    pack::is_valid_pack_path,
+    realm::{ModuleError, ModuleHost},
+};
 use percent_encoding::percent_decode_str;
 use rquickjs::{
     Ctx, Error, Module, Promise, Result,
@@ -39,42 +42,58 @@ fn asset_path(url: &Url) -> Result<String> {
     Ok(path.into_owned())
 }
 
-fn resolve(base: &str, name: &str) -> Result<Url> {
-    let invalid = || Error::new_resolving_message(base, name, "outside pack or invalid URL");
+fn resolve(base: &Url, name: &str) -> std::result::Result<Url, ModuleError> {
     if !(name.starts_with(['/', '?', '#'])
         || name.starts_with("./")
         || name.starts_with("../")
         || Url::parse(name).is_ok())
     {
-        return Err(Error::new_resolving_message(base, name, "bare specifier"));
+        return Err(ModuleError::Bare(name.into()));
     }
-    // Inline modules have distinct registry keys but resolve against document.baseURI.
-    let base = base
-        .strip_prefix("oxreact-inline:")
-        .and_then(|v| v.split_once(':'))
-        .map_or(base, |(_, url)| url);
-    let base = document().join(base).map_err(|_| invalid())?;
-    let url = base.join(name).map_err(|_| invalid())?;
-    // A frame parser can import an absolute app URL while executing a DOM
-    // callback. Only the embedded graph can import other runtime modules.
-    if url.scheme() == "oxreact-runtime" {
-        if base.scheme() != "oxreact-runtime" || url.host_str().is_some() {
-            return Err(invalid());
-        }
-    } else if url.origin() != document().origin()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(invalid());
-    }
-    Ok(url)
+    let url = base.join(name).map_err(|error| ModuleError::InvalidUrl {
+        specifier: name.into(),
+        reason: error.to_string(),
+    })?;
+    let permitted = if base.scheme() == "oxreact-runtime" {
+        url.scheme() == "oxreact-runtime" && url.host_str().is_none()
+    } else {
+        url.origin() == document().origin() && url.username().is_empty() && url.password().is_none()
+    };
+    permitted
+        .then_some(url)
+        .ok_or_else(|| ModuleError::Outside(name.into()))
 }
 
 pub(super) fn app_url(name: &str) -> Result<Url> {
-    resolve(DOCUMENT, name)
+    resolve(&document(), name)
+        .map_err(|e| Error::new_resolving_message(DOCUMENT, name, e.to_string()))
 }
 
-pub(super) struct PackResolver;
+pub(super) struct PackResolver(pub Arc<Pack>);
+
+impl ModuleHost for PackResolver {
+    type Url = Url;
+
+    fn resolve(&self, base: &Url, name: &str) -> std::result::Result<Url, ModuleError> {
+        resolve(base, name)
+    }
+
+    fn fetch(&self, url: &Url) -> std::result::Result<String, ModuleError> {
+        if url.scheme() == "oxreact-runtime" {
+            let (source, _) = builtin(url.as_str())
+                .ok_or_else(|| ModuleError::MissingRuntime(url.to_string()))?;
+            return Ok(String::from_utf8_lossy(source).into_owned());
+        }
+        if url.origin() != document().origin()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(ModuleError::Outside(url.to_string()));
+        }
+        let bytes = pack_bytes(&self.0, url)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
 
 impl Resolver for PackResolver {
     fn resolve<'js>(
@@ -88,10 +107,18 @@ impl Resolver for PackResolver {
             return Err(Error::new_resolving_message(
                 base,
                 name,
-                "unsupported import attributes",
+                ModuleError::Attributes.to_string(),
             ));
         }
-        let url = resolve(base, name)?;
+        let base = base
+            .strip_prefix("oxreact-inline:")
+            .and_then(|v| v.split_once(':'))
+            .map_or(base, |(_, url)| url);
+        let reference = document()
+            .join(base)
+            .map_err(|e| Error::new_resolving_message(base, name, e.to_string()))?;
+        let url = ModuleHost::resolve(self, &reference, name)
+            .map_err(|e| Error::new_resolving_message(base, name, e.to_string()))?;
         if url.scheme() == "oxreact-runtime" {
             Ok(url.into())
         } else {
@@ -102,11 +129,18 @@ impl Resolver for PackResolver {
 }
 
 pub(super) fn source(pack: &Pack, url: &Url) -> Result<AssetBytes> {
-    let path = asset_path(url)?;
+    pack_bytes(pack, url).map_err(|e| Error::new_loading_message(url.as_str(), e.to_string()))
+}
+
+fn pack_bytes(pack: &Pack, url: &Url) -> std::result::Result<AssetBytes, ModuleError> {
+    let path = asset_path(url).map_err(|_| ModuleError::InvalidPath(url.path().into()))?;
     let asset = pack
         .read_entry(&path)
-        .map_err(|e| Error::new_loading_message(&path, e.to_string()))?
-        .ok_or_else(|| Error::new_loading_message(&path, "missing packed script"))?;
+        .map_err(|e| ModuleError::Unreadable {
+            path: path.clone(),
+            reason: e.to_string(),
+        })?
+        .ok_or_else(|| ModuleError::Missing(url.to_string()))?;
     let mime = asset
         .mime
         .split(';')
@@ -118,10 +152,7 @@ pub(super) fn source(pack: &Pack, url: &Url) -> Result<AssetBytes> {
         mime.as_str(),
         "application/javascript" | "text/javascript" | "application/ecmascript" | "text/ecmascript"
     ) {
-        return Err(Error::new_loading_message(
-            path,
-            format!("invalid script MIME {mime}"),
-        ));
+        return Err(ModuleError::NotJavaScript { path, mime });
     }
     Ok(asset.bytes)
 }
@@ -178,7 +209,14 @@ pub(super) fn frame_module<'js>(
     base: String,
 ) -> Result<Promise<'js>> {
     if let Some(src) = src {
-        return Module::import(&ctx, app_url(&src)?.as_str());
+        // A host import here inherits the calling DOM module's runtime URL.
+        // Start the dynamic import in a script named for the frame instead.
+        // Serialize the validated absolute URL as a JS string literal.
+        let url = app_url(&src)?;
+        let literal = serde_json::to_string(url.as_str()).map_err(|_| Error::new_loading(&src))?;
+        let mut options = EvalOptions::default();
+        options.filename = Some(app_url(&base)?.into());
+        return ctx.eval_with_options(format!("import({literal})"), options);
     }
     let url = app_url(&base)?;
     let name = format!("oxreact-inline:{node}:{url}");

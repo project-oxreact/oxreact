@@ -4084,6 +4084,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "url",
+ "xml5ever",
 ]
 
 [[package]]
@@ -4349,7 +4350,6 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "v8",
- "xml5ever",
 ]
 
 [[package]]

@@ -46,7 +46,6 @@ mod v8_realm;
 mod wasm;
 mod windows;
 mod worker;
-mod xml;
 
 pub mod task_loop;
 

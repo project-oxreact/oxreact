@@ -1678,6 +1678,7 @@ export function parseRuntimeTrace(tracePath) {
   const processes = [];
   const seenPids = new Set();
   const allowedKinds = new Set(["library", "executable", "module", "data"]);
+  if (data.platform === "macos") allowedKinds.add("dyld-cache");
   for (const [index, proc] of data.processes.entries()) {
     if (!proc || typeof proc !== "object" || Array.isArray(proc)) {
       throw new AuditInputError(`runtime load trace process #${index} is malformed`);
@@ -1744,6 +1745,7 @@ export function parseRuntimeTrace(tracePath) {
         resolvedPath: resolveTracePath(entry.path),
         kind,
         sha256: entryDigest,
+        ...(kind === "dyld-cache" ? { uuid: entry.uuid } : {}),
       });
     }
     if (proc.argv !== undefined && (!Array.isArray(proc.argv) || proc.argv.some((item) => typeof item !== "string"))) {

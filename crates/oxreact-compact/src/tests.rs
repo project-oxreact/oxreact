@@ -926,3 +926,115 @@ fn frame_exceptions_are_reported_to_their_own_window() {
     assert!(doc.eval("savedHost()").unwrap_err().contains("removed"));
     doc.shutdown().unwrap();
 }
+
+#[test]
+fn rejection_listeners_can_schedule_a_second_notification_in_the_same_checkpoint() {
+    let dir = fixture("<!doctype html>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(
+        r#"globalThis.log = [];
+        onunhandledrejection = event => {
+          event.preventDefault();
+          log.push(event.reason);
+          if (event.reason === 1) Promise.reject(2);
+        };
+        Promise.reject(1); void 0"#,
+    )
+    .unwrap();
+    assert_eq!(read(&doc, "log"), json!([1, 2]));
+}
+
+#[test]
+fn interrupted_document_can_resume_and_close() {
+    use oxreact_types::realm::Interrupt;
+    let dir = fixture("<!doctype html>", &[]);
+    let doc = open(dir.path(), true).unwrap();
+    let stop = doc.interrupt();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        stop.terminate();
+    });
+    assert!(doc.eval("for (;;) {}").is_err());
+    handle.join().unwrap();
+    doc.interrupt().resume();
+    assert_eq!(doc.eval("6*7").unwrap(), "42");
+    doc.shutdown().unwrap();
+}
+
+#[test]
+fn xml_documents_preserve_namespaces_and_report_invalid_markup() {
+    let dir = fixture("<!doctype html>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    assert_eq!(
+        read(
+            &doc,
+            r#"(() => {
+        const parse = s => new DOMParser().parseFromString(s, 'application/xml');
+        const xml = parse('<a:box xmlns:a="urn:box"><label>ok</label></a:box>');
+        return [xml.defaultView, xml.documentElement.namespaceURI, xml.documentElement.textContent,
+            parse('<test>').getElementsByTagName('parsererror').length > 0];
+    })()"#
+        ),
+        json!([null, "urn:box", "ok", true])
+    );
+}
+
+#[test]
+fn observer_exception_belongs_to_the_callback_window() {
+    let dir = fixture("<!doctype html><div>target</div>", &[]);
+    let doc = open(dir.path(), false).unwrap();
+    doc.eval(
+        r#"
+        globalThis.errors = [];
+        for (let i = 0; i < 3; i++) {
+            const frame = document.createElement("iframe");
+            document.body.appendChild(frame);
+            frame.contentWindow.onerror = () => { errors.push(i); return true; };
+        }
+        const observer = new frames[0].ResizeObserver(new frames[1].Function(
+            'throw new parent.frames[2].Error("observer");'));
+        const child = frames[0].document;
+        const target = child.createElement("div");
+        target.textContent = "target";
+        child.body.appendChild(target);
+        observer.observe(target);
+        void 0;
+    "#,
+    )
+    .unwrap();
+    for _ in 0..3 {
+        doc.frame().unwrap();
+    }
+    assert_eq!(read(&doc, "errors"), json!([1]));
+}
+
+#[test]
+fn module_resolution_matches_shared_contract() {
+    use oxreact_types::realm::{ModuleHost, conformance};
+    use url::Url;
+    let mut builder = PackBuilder::new();
+    builder
+        .add_entry(
+            "/lib.js",
+            MimeSpec::from_mime("text/javascript"),
+            b"export default 7".to_vec(),
+        )
+        .unwrap();
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&builder.build_v2().unwrap()).unwrap();
+    let resolver = super::modules::PackResolver(Arc::new(Pack::open_file(file).unwrap()));
+    let parse = |s: &str| Url::parse(s).unwrap();
+    let failures = conformance::resolution(&resolver, parse, ToString::to_string);
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(
+        resolver
+            .fetch(&parse("http://oxreact.invalid/lib.js?q"))
+            .unwrap(),
+        "export default 7"
+    );
+    assert!(
+        resolver
+            .fetch(&parse("https://outside.example/lib.js"))
+            .is_err()
+    );
+}

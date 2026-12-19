@@ -158,6 +158,7 @@ export function parseMatrixArgs(argv) {
     wptUiSubset: null,
     wptUiSubsets: null,
     wptUiShardSize: 35,
+    wptUiJobs: 1,
     wptUiIncludeNode: null,
     wptCanvasEngine: "native",
     wptScrollbarsEngine: "native",
@@ -212,7 +213,11 @@ export function parseMatrixArgs(argv) {
     else if (a === "--wpt-ui-engine") opts.wptUiEngine = next();
     else if (a === "--wpt-ui-subset") opts.wptUiSubset = next();
     else if (a === "--wpt-ui-subsets") opts.wptUiSubsets = next().split(",").map((s) => s.trim()).filter(Boolean);
-    else if (a === "--wpt-ui-shard-size") {
+    else if (a === "--wpt-ui-jobs") {
+      const jobs = Number(next());
+      if (!Number.isInteger(jobs) || jobs < 1 || jobs > 16) throw new Error("--wpt-ui-jobs must be between 1 and 16");
+      opts.wptUiJobs = jobs;
+    } else if (a === "--wpt-ui-shard-size") {
       const n = Number(next());
       if (!Number.isInteger(n) || n <= 0) throw new Error("--wpt-ui-shard-size must be a positive integer");
       opts.wptUiShardSize = n;
@@ -460,6 +465,7 @@ export async function runMatrix(opts) {
           subsets: opts.wptUiSubsets,
           filter: opts.wptFilter,
           shardSize: opts.wptUiShardSize,
+          jobs: opts.wptUiJobs,
           includeNode: opts.wptUiIncludeNode,
           timeoutMs: opts.timeoutMs,
         });
@@ -681,6 +687,7 @@ Key options:
   --catalog <catalog.json>          Verify runtime catalog and sibling V8-exclusion audit
   --signing <path>                  Verify signed-artifact provenance (repeatable/csv)
   --accessibility <report.json>     Attach accessibility evidence summary to report
+  --wpt-ui-jobs <n>                 Parallel isolated UI workers, 1 to 16 (default 1)
   --wpt-ui-shard-size <n>           Max files per isolated WPT UI shard (default: 35)
   --wpt-ui-subsets <csv>            Explicit WPT UI subset list
   --wpt-ui-no-node                  Skip Node WPT UI sub-lane during native WPT UI runs

@@ -5,6 +5,7 @@ mod avif;
 mod bitmap;
 mod document;
 mod pack;
+pub mod xml;
 
 pub use bitmap::prepare_image_bitmap;
 pub use bytes::Bytes as AssetBytes;

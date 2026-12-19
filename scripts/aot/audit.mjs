@@ -14,6 +14,7 @@
 //     --trace target/aot/trace.json \
 //     --milestone M2 [--target <triple>] [--json] [--out report.json]
 
+import { inspectSystemImage } from "./dyld-cache.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -464,6 +465,26 @@ function auditTrace(trace, options, mainBinary, inspector) {
           dataExecutableInvalid = true;
         }
         loaded.push({ path: entry.path, resolvedPath: entry.resolvedPath, kind: "data", status: dataRecord.status });
+        continue;
+      }
+      if (entry.kind === "dyld-cache") {
+        try {
+          const cacheKey = JSON.stringify(["dyld-cache", entry.path, entry.uuid]);
+          const record = uniqueModules.get(cacheKey) ?? {
+            path: entry.path, resolvedPath: entry.path, kind: entry.kind,
+            ...inspectSystemImage(entry.path, entry.uuid),
+          };
+          record.status = record.v8Detected ? "fail" : "pass";
+          uniqueModules.set(cacheKey, record);
+          if (record.v8Detected || entry.sha256 !== record.sha256) {
+            addViolation("dyld-image", "unexpected dyld image content: " + entry.path, { findings: record.findings });
+            loadedStatus = "fail";
+          }
+          loaded.push(record);
+        } catch (error) {
+          addError(error);
+          loadedStatus = "fail";
+        }
         continue;
       }
       const record = auditModule(entry.resolvedPath, entry.kind, {

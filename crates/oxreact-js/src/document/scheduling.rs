@@ -84,21 +84,13 @@ impl<'engine> DocumentRunner<'engine> {
         true
     }
 
+    /// Runs the engine's own tasks, such as finalization callbacks, until
+    /// `deadline`. Returns whether any ran.
     fn pump_v8(&mut self, deadline: Instant) -> bool {
         self.with_realm(|scope, realm| {
-            let platform = v8::V8::get_current_platform();
-            let mut ran_task = false;
-            for _ in 0..MAX_TASKS {
-                if !v8::Platform::pump_message_loop(&platform, scope, false) {
-                    break;
-                }
-                ran_task = true;
-                crate::rejections::checkpoint(scope);
-                if (realm.clock)() >= deadline {
-                    break;
-                }
-            }
-            ran_task
+            let mut engine = crate::v8_realm::V8Realm::new(scope);
+            crate::realm::run_engine_tasks(&mut engine, MAX_TASKS, || (realm.clock)() >= deadline)
+                > 0
         })
     }
 

@@ -32,7 +32,9 @@ use crate::{
     document::{millis, runtime_module},
     loader::{self, RUNTIME_WORKER, ScriptSources, SharedSources},
     navigation, network,
+    realm::{WORKER_MESSAGE_ERROR, WorkerReport},
     task_loop::{TaskLoop, call, install_task_host},
+    v8_realm::V8Realm,
     wasm,
 };
 
@@ -51,21 +53,8 @@ const POLL: Duration = Duration::from_millis(10);
 
 type Wake = dyn Fn() + Send + Sync;
 
-/// What a worker thread tells its document.
-#[derive(Debug)]
-enum Report {
-    Message(Message),
-    /// An uncaught exception that the worker's own handlers did not cancel.
-    Error {
-        message: String,
-        filename: String,
-        lineno: u32,
-        colno: u32,
-    },
-    /// The script did not load, or a module did not parse or link.
-    Failed,
-    Closed,
-}
+/// What a worker thread tells its document, as the contract defines it.
+type Report = WorkerReport<Message>;
 
 #[derive(Clone)]
 struct Outbox {
@@ -217,35 +206,31 @@ pub(crate) fn next<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>>
         .local
         .pop_front()
         .or_else(|| state.receiver.try_recv().ok())?;
+    let kind = report.kind();
     let (kind, payload) = match report {
         Report::Message(message) => match clone_value::deserialize_message(scope, message) {
-            Some(value) => ("message", Some(value)),
-            None => ("messageerror", None),
+            Some(value) => (kind, Some(value)),
+            None => (WORKER_MESSAGE_ERROR, None),
         },
-        Report::Error {
-            message,
-            filename,
-            lineno,
-            colno,
-        } => {
-            let message = v8::String::new(scope, &message)?;
-            let filename = v8::String::new(scope, &filename)?;
-            let lineno = v8::Integer::new_from_unsigned(scope, lineno);
-            let colno = v8::Integer::new_from_unsigned(scope, colno);
+        Report::Error(located) => {
+            let message = v8::String::new(scope, &located.message)?;
+            let filename = v8::String::new(scope, &located.filename)?;
+            let lineno = v8::Integer::new_from_unsigned(scope, located.line);
+            let colno = v8::Integer::new_from_unsigned(scope, located.column);
             let details = v8::Array::new_with_elements(
                 scope,
                 &[message.into(), filename.into(), lineno.into(), colno.into()],
             );
-            ("error", Some(details.into()))
+            (kind, Some(details.into()))
         }
-        Report::Failed => ("failed", None),
+        Report::Failed => (kind, None),
         Report::Closed => {
             let state = workers(scope);
             if let Some(handle) = state.handles.remove(&id) {
                 state.stopping.push(handle.thread);
             }
             state.reap();
-            ("closed", None)
+            (kind, None)
         }
     };
     let id = v8::Integer::new_from_unsigned(scope, id);
@@ -680,13 +665,7 @@ impl Realm {
     /// messages, then timers and posted tasks one at a time, and a frame.
     fn turn(&mut self, scope: &mut PinScope<'_, '_>, pending: &mut VecDeque<Message>) {
         let deadline = Instant::now() + TURN_BUDGET;
-        let platform = v8::V8::get_current_platform();
-        for _ in 0..MAX_TASKS {
-            if !v8::Platform::pump_message_loop(&platform, scope, false) {
-                break;
-            }
-            crate::rejections::checkpoint(scope);
-        }
+        crate::realm::run_engine_tasks(&mut V8Realm::new(scope), MAX_TASKS, || false);
         for _ in 0..MAX_TASKS {
             if stopped(scope) {
                 return;
@@ -901,7 +880,7 @@ pub(crate) fn report_exception<'s>(
         Some(report) => {
             let report = Local::new(scope, report);
             let filename_value = v8::String::new(scope, &location.filename);
-            let text_value = v8::String::new(scope, &location.text);
+            let text_value = v8::String::new(scope, &location.message);
             let (Some(filename_value), Some(text_value)) = (filename_value, text_value) else {
                 return;
             };
@@ -928,12 +907,7 @@ pub(crate) fn report_exception<'s>(
         !unhandled,
     );
     if unhandled && !scope.is_execution_terminating() {
-        state(scope).outbox.send(Report::Error {
-            message: location.text,
-            filename: location.filename,
-            lineno: location.line,
-            colno: location.column,
-        });
+        state(scope).outbox.send(Report::Error(location));
     }
 }
 

@@ -61,7 +61,7 @@ impl PackedMaps {
         if url.origin() != self.origin {
             return Ok(None);
         }
-        let path = pack_path(url)?;
+        let path = pack_path(url).map_err(|e| e.to_string())?;
         let Some((_, bytes)) = self.pack.entry(&path).map_err(|e| e.to_string())? else {
             return Ok(None);
         };

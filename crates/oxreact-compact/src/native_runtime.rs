@@ -12,7 +12,7 @@ use std::{
     process::ExitCode,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, AtomicI32, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -21,7 +21,7 @@ type Sink = Box<dyn Fn(WindowOp) + Send + Sync>;
 static APP: OnceLock<Dispatcher> = OnceLock::new();
 static WINDOW: OnceLock<Sink> = OnceLock::new();
 static STARTED: AtomicBool = AtomicBool::new(false);
-static CODE: AtomicI32 = AtomicI32::new(0);
+use crate::desktop::EXIT_CODE as CODE;
 
 #[cfg(feature = "developer-tools")]
 const ABI: &[u8; 32] = b"OXREACT-COMPACT-QUICKJS-NG-0001!";

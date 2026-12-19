@@ -160,7 +160,7 @@ export function start(id, quirks, batches, url, links, frame, raw = globalThis) 
     frame.slot.select(opaque ? null : raw);
     raw.globalThis = view;
   }
-  const group = frame?.group ?? { active: view, windows: new WeakMap() };
+  const group = frame?.group ?? { active: view, windows: new WeakMap(), reporters: new WeakMap() };
   const enter = () => { group.active = view; };
   let live = true;
   let retired = false;
@@ -232,7 +232,24 @@ export function start(id, quirks, batches, url, links, frame, raw = globalThis) 
   dom.installCSSOM(document, host, links);
   const scroll = dom.installScroll(globalThis, document);
   const media = dom.installMedia(globalThis, host);
-  const observers = dom.installObservers(globalThis, host);
+  // An observer can be constructed in one frame with a callback created
+  // in another. Its exception belongs to the callback's global, even if
+  // the thrown value came from a third frame.
+  const prototype = raw.Function.prototype;
+  const report = error => { if (live) host.reportScriptError(error); };
+  group.reporters.set(prototype, report);
+  const observers = dom.installObservers(globalThis, host, (callback, error) => {
+    let handler;
+    try {
+      let proto = Object.getPrototypeOf(callback);
+      for (let depth = 0; proto && depth < 16; depth++) {
+        handler = group.reporters.get(proto);
+        if (handler) break;
+        proto = Object.getPrototypeOf(proto);
+      }
+    } catch { /* a proxy can reject prototype lookups */ }
+    (handler ?? report)(error);
+  });
   host.bindInput(dom.installInput(document, host));
   const timing = dom.installTiming(globalThis, host);
   dom.installNavigation(globalThis, document, host);
@@ -298,13 +315,13 @@ export function start(id, quirks, batches, url, links, frame, raw = globalThis) 
   function close() {
     if (!live) return;
     live = false;
+    group.reporters.delete(prototype);
     host.workerShutdown?.();
     drainIndexedDB?.();
     if (network && host.storageFlush && !network.flushLocalStorage()) throw new Error("localStorage flush failed");
     tasks.length = 0;
     slots.clear();
   }
-  const reported = new WeakSet();
   let lastTimer = false, lastWorker = false;
   return {
     document, content, restart: start, enter,
@@ -328,6 +345,7 @@ export function start(id, quirks, batches, url, links, frame, raw = globalThis) 
       }
     },
     finish: () => dom.finishDocumentStartup(document),
+    fullscreen: active => dom.dispatchFullscreenChange(document, active),
     resize(scale) {
       if (frame) raw.devicePixelRatio = scale;
       dom.notifyWindowResize(view);
@@ -338,12 +356,9 @@ export function start(id, quirks, batches, url, links, frame, raw = globalThis) 
       host.deliver();
       dom.runFocusFixup(document);
     },
-    rejection(promise, reason, handled) {
-      if (handled && !reported.delete(promise)) return;
-      if (!handled) reported.add(promise);
-      let text = "Uncaught (in promise)";
-      try { text += " " + String(reason); } catch {}
-      dispatchRejection(handled ? "rejectionhandled" : "unhandledrejection", promise, reason, text);
+    rejection(kind, promise, reason, text) {
+      enter();
+      return dispatchRejection(kind, promise, reason, text);
     },
     task() {
       const due = timer !== null && timer <= host.now();

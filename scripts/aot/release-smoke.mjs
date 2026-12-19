@@ -17,6 +17,7 @@ import {
   commandLine,
   createTempWorkspace,
   excerpt,
+  executableSuffix,
   fileDigest,
   hostPlatformId,
   inspectPng,
@@ -471,7 +472,7 @@ export async function runSmoke({
     }
     let corruptAppended = null;
     try {
-      const copy = path.join(workspaceDir, "compact-appended-corrupt");
+      const copy = path.join(workspaceDir, `compact-appended-corrupt${executableSuffix()}`);
       fs.copyFileSync(compactPath, copy);
       if (process.platform !== "win32") fs.chmodSync(copy, 0o755);
       fs.appendFileSync(copy, Buffer.from("THIS IS NOT A VALID APPENDED OXPAK PACK\n".repeat(8)));

@@ -14,7 +14,11 @@ use percent_encoding::percent_decode_str;
 use url::Url;
 use v8::{Local, PinScope};
 
-use crate::{context_slots::ContextSlots, module_cache};
+use crate::{
+    context_slots::ContextSlots,
+    module_cache,
+    realm::{ModuleError, ModuleHost},
+};
 
 pub(crate) const RUNTIME_ENTRY: &str = "oxreact-runtime:///runtime.js";
 pub(crate) const RUNTIME_JOURNAL: &str = "oxreact-runtime:///journal.js";
@@ -380,35 +384,53 @@ fn registry<'a>(scope: &'a PinScope<'_, '_>) -> &'a Loader {
         .expect("module loader installed")
 }
 
-pub(crate) fn pack_path(url: &Url) -> Result<String, String> {
+pub(crate) fn pack_path(url: &Url) -> Result<String, ModuleError> {
     let path = url.path();
     if path
         .as_bytes()
         .windows(3)
         .any(|part| part.eq_ignore_ascii_case(b"%2f") || part.eq_ignore_ascii_case(b"%5c"))
     {
-        return Err(format!("encoded separator in script URL {url}"));
+        return Err(ModuleError::EncodedSeparator(url.to_string()));
     }
     let path = percent_decode_str(path)
         .decode_utf8()
-        .map_err(|_| format!("invalid UTF-8 in script URL {url}"))?;
+        .map_err(|_| ModuleError::InvalidEncoding(url.to_string()))?;
     if !is_valid_pack_path(&path) {
-        return Err(format!("invalid script path {path}"));
+        return Err(ModuleError::InvalidPath(path.into_owned()));
     }
     Ok(path.into_owned())
 }
 
-fn resolve_url(base: &Url, specifier: &str) -> Result<Url, String> {
+/// The pack's module host: resolution against the importing module or the
+/// document, and source text from the pack, the DOM runtime, blob URLs and
+/// `data:` URLs.
+impl ModuleHost for Loader {
+    type Url = Url;
+
+    fn resolve(&self, base: &Url, specifier: &str) -> Result<Url, ModuleError> {
+        resolve_url(base, specifier)
+    }
+
+    fn fetch(&self, url: &Url) -> Result<String, ModuleError> {
+        source_text(self, url)?.ok_or_else(|| ModuleError::Missing(url.to_string()))
+    }
+}
+
+fn resolve_url(base: &Url, specifier: &str) -> Result<Url, ModuleError> {
     if !(specifier.starts_with(['/', '?', '#'])
         || specifier.starts_with("./")
         || specifier.starts_with("../")
         || Url::parse(specifier).is_ok())
     {
-        return Err(format!("unresolved bare specifier {specifier:?}"));
+        return Err(ModuleError::Bare(specifier.into()));
     }
     let url = base
         .join(specifier)
-        .map_err(|error| format!("invalid module URL {specifier:?}: {error}"))?;
+        .map_err(|error| ModuleError::InvalidUrl {
+            specifier: specifier.into(),
+            reason: error.to_string(),
+        })?;
     let allowed = if base.scheme() == "oxreact-runtime" {
         url.scheme() == "oxreact-runtime" && url.host_str().is_none()
     } else {
@@ -418,7 +440,7 @@ fn resolve_url(base: &Url, specifier: &str) -> Result<Url, String> {
             && url.password().is_none()
     };
     if !allowed {
-        return Err(format!("module URL is outside its pack: {url}"));
+        return Err(ModuleError::Outside(url.into()));
     }
     Ok(url)
 }
@@ -442,7 +464,8 @@ pub(crate) fn is_javascript(mime: &str) -> bool {
     )
 }
 
-fn source_text(loader: &Loader, url: &Url) -> Result<Option<String>, String> {
+/// The source text at `url`, or `None` when the pack has no entry there.
+fn source_text(loader: &Loader, url: &Url) -> Result<Option<String>, ModuleError> {
     // Worker entries can be object URLs or data: URLs. A module's imports
     // still resolve only to its own origin's HTTP(S) URLs.
     match url.scheme() {
@@ -452,14 +475,14 @@ fn source_text(loader: &Loader, url: &Url) -> Result<Option<String>, String> {
                 .blobs
                 .resolve(url.as_str())
                 .map(|blob| Some(String::from_utf8_lossy(&blob.bytes).into_owned()))
-                .ok_or_else(|| format!("missing blob script {url}"));
+                .ok_or_else(|| ModuleError::MissingBlob(url.to_string()));
         }
         "data" => {
             return data_url::DataUrl::process(url.as_str())
                 .ok()
                 .and_then(|data| data.decode_to_vec().ok())
                 .map(|(bytes, _)| Some(String::from_utf8_lossy(&bytes).into_owned()))
-                .ok_or_else(|| format!("invalid data script {url}"));
+                .ok_or_else(|| ModuleError::InvalidData(url.to_string()));
         }
         _ => {}
     }
@@ -467,17 +490,21 @@ fn source_text(loader: &Loader, url: &Url) -> Result<Option<String>, String> {
     if url.scheme() == "oxreact-runtime" {
         return (loader.sources.runtime)(&path)
             .map(Some)
-            .ok_or_else(|| format!("missing oxreact-dom runtime module {path}"));
+            .ok_or(ModuleError::MissingRuntime(path));
     }
-    let Some((mime, bytes)) = loader
-        .sources
-        .entry(&path)
-        .map_err(|error| format!("packed script {path}: {error}"))?
+    let Some((mime, bytes)) =
+        loader
+            .sources
+            .entry(&path)
+            .map_err(|error| ModuleError::Unreadable {
+                path: path.clone(),
+                reason: error.to_string(),
+            })?
     else {
         return Ok(None);
     };
     if !is_javascript(&mime) {
-        return Err(format!("packed script {path} has MIME {mime}"));
+        return Err(ModuleError::NotJavaScript { path, mime });
     }
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
     Ok(Some(String::from_utf8_lossy(bytes).into_owned()))
@@ -590,10 +617,9 @@ pub(crate) fn load<'s>(scope: &mut PinScope<'s, '_>, url: Url) -> Option<Local<'
         let module = entry.module.clone();
         return Some(Local::new(scope, module));
     }
-    let text = match source_text(registry(scope), &url) {
-        Ok(Some(code)) => code,
-        Ok(None) => return throw(scope, &format!("missing packed script {url}")),
-        Err(error) => return throw(scope, &error),
+    let text = match registry(scope).fetch(&url) {
+        Ok(code) => code,
+        Err(error) => return throw(scope, &error.to_string()),
     };
     let cache_path = match url.scheme() {
         "http" | "https" => registry(scope)
@@ -646,17 +672,14 @@ fn static_import<'s>(
     // SAFETY: V8 invokes the resolver with this entered context.
     v8::callback_scope!(unsafe scope, context);
     if attributes.length() != 0 {
-        return throw(
-            scope,
-            "packed JavaScript modules do not accept import attributes",
-        );
+        return throw(scope, &ModuleError::Attributes.to_string());
     }
     let specifier = specifier.to_rust_string_lossy(scope);
     let loader = registry(scope);
     let key = loader.scripts.get(&referrer.script_id()?)?;
-    match resolve_url(&loader.modules[key].base, &specifier) {
+    match loader.resolve(&loader.modules[key].base, &specifier) {
         Ok(url) => load(scope, url),
-        Err(error) => throw(scope, &error),
+        Err(error) => throw(scope, &error.to_string()),
     }
 }
 
@@ -688,7 +711,7 @@ fn dynamic_import<'s>(
     attributes: Local<'s, v8::FixedArray>,
 ) -> Option<Local<'s, v8::Promise>> {
     if scope.context_slot::<Loader>().is_none() {
-        return throw(scope, "document has been removed");
+        return throw(scope, &ModuleError::Detached.to_string());
     }
     let name = name.to_rust_string_lossy(scope);
     let specifier = specifier.to_rust_string_lossy(scope);
@@ -700,9 +723,9 @@ fn dynamic_import<'s>(
         .or_else(|| Url::parse(&name).ok())
         .unwrap_or_else(|| loader.document.clone());
     let url = if attributes.length() == 0 {
-        resolve_url(&base, &specifier)
+        loader.resolve(&base, &specifier)
     } else {
-        Err("packed JavaScript modules do not accept import attributes".into())
+        Err(ModuleError::Attributes)
     };
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
@@ -718,7 +741,7 @@ fn dynamic_import<'s>(
             scope.enqueue_microtask(callback);
         }
         Err(error) => {
-            let error = v8::String::new(scope, &error)?;
+            let error = v8::String::new(scope, &error.to_string())?;
             let exception = v8::Exception::type_error(scope, error);
             resolver.reject(scope, exception)?;
         }
@@ -850,9 +873,9 @@ fn prefetch(scope: &mut PinScope<'_, '_>, job: &mut DevImport) -> Option<bool> {
                 return throw(scope, "JavaScript modules do not accept import attributes");
             }
             let specifier = request.get_specifier().to_rust_string_lossy(scope);
-            let dependency = match resolve_url(&base, &specifier) {
+            let dependency = match registry(scope).resolve(&base, &specifier) {
                 Ok(url) => url,
-                Err(error) => return throw(scope, &error),
+                Err(error) => return throw(scope, &error.to_string()),
             };
             if job.seen.insert(dependency.clone()) {
                 job.frontier.push_back(dependency);
@@ -892,7 +915,7 @@ fn dev_module<'s>(
             };
             code
         }
-        Err(error) => return throw(scope, &error),
+        Err(error) => return throw(scope, &error.to_string()),
     };
     let module = compile(scope, key, url.clone(), code, None)?;
     scope
@@ -1012,17 +1035,16 @@ pub(crate) fn execute<'s>(
     match kind {
         ScriptKind::ExternalModule | ScriptKind::ExternalClassic => {
             let specifier = String::from_utf16_lossy(payload);
-            let url = match resolve_url(&document, &specifier) {
+            let url = match registry(scope).resolve(&document, &specifier) {
                 Ok(url) => url,
-                Err(error) => return throw(scope, &error),
+                Err(error) => return throw(scope, &error.to_string()),
             };
             if kind == ScriptKind::ExternalModule {
                 Some(Some(evaluate_entry(scope, url)?))
             } else {
-                let source = match source_text(registry(scope), &url) {
-                    Ok(Some(code)) => v8::String::new(scope, &code)?,
-                    Ok(None) => return throw(scope, &format!("missing packed script {url}")),
-                    Err(error) => return throw(scope, &error),
+                let source = match registry(scope).fetch(&url) {
+                    Ok(code) => v8::String::new(scope, &code)?,
+                    Err(error) => return throw(scope, &error.to_string()),
                 };
                 classic(scope, source, url.as_str())?;
                 Some(None)
@@ -1133,6 +1155,73 @@ mod tests {
                 classic(scope, check, url.as_str()).unwrap().is_true(),
                 "context {index}"
             );
+        }
+    }
+
+    #[test]
+    fn the_pack_module_host_passes_the_shared_cases_and_names_each_refusal() {
+        crate::initialize_test_v8();
+        let isolate = &mut v8::Isolate::new(Default::default());
+        v8::scope!(let scope, isolate);
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let mut sources = ScriptSources::new(
+            |path| match path {
+                "/a.js" => Some((
+                    "text/javascript; charset=utf-8".into(),
+                    b"\xef\xbb\xbfexport {}".to_vec(),
+                )),
+                "/a.css" => Some(("text/css".into(), b"a {}".to_vec())),
+                _ => None,
+            },
+            |path| (path == "/dom.js").then(|| "export {}".to_owned()),
+        );
+        sources.module_cache = false;
+        let document = Url::parse("http://oxreact.invalid/index.html").unwrap();
+        install(scope, document, sources);
+        let host = registry(scope);
+        let url = |text: &str| Url::parse(text).unwrap();
+        let failures =
+            crate::realm::conformance::resolution(host, |base| url(base), Url::to_string);
+        assert!(failures.is_empty(), "{failures:#?}");
+        let cases = [
+            ("http://oxreact.invalid/a.js", Ok("export {}")),
+            ("oxreact-runtime:///dom.js", Ok("export {}")),
+            (
+                "data:text/javascript,globalThis.x%3D1",
+                Ok("globalThis.x=1"),
+            ),
+            (
+                "http://oxreact.invalid/b.js",
+                Err(ModuleError::Missing("http://oxreact.invalid/b.js".into())),
+            ),
+            (
+                "http://oxreact.invalid/a.css",
+                Err(ModuleError::NotJavaScript {
+                    path: "/a.css".into(),
+                    mime: "text/css".into(),
+                }),
+            ),
+            (
+                "http://oxreact.invalid/a%2Fb.js",
+                Err(ModuleError::EncodedSeparator(
+                    "http://oxreact.invalid/a%2Fb.js".into(),
+                )),
+            ),
+            (
+                "oxreact-runtime:///gone.js",
+                Err(ModuleError::MissingRuntime("/gone.js".into())),
+            ),
+            (
+                "blob:http://oxreact.invalid/0",
+                Err(ModuleError::MissingBlob(
+                    "blob:http://oxreact.invalid/0".into(),
+                )),
+            ),
+        ];
+        for (address, expected) in cases {
+            let expected = expected.map(str::to_owned);
+            assert_eq!(host.fetch(&url(address)), expected, "{address}");
         }
     }
 }

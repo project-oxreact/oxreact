@@ -354,6 +354,18 @@ pub(super) fn install<'js>(bridge: &Bridge, ctx: &Ctx<'js>, host: &Object<'js>) 
             value(&ctx, nodes(parsed))
         })?,
     )?;
+    host.set(
+        "parseXml",
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, xml: String| {
+            let parsed = match oxreact_assets::xml::parse_xml(&units(&xml)) {
+                Ok(parsed) => nodes(parsed),
+                Err(error) => {
+                    json!({"error":error.message, "line":error.line, "column":error.column})
+                }
+            };
+            value(&ctx, parsed)
+        })?,
+    )?;
     let b = bridge.clone();
     host.set(
         "parseHtml",

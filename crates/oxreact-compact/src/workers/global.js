@@ -18,7 +18,6 @@ export function boot(host, url, name, module) {
     const source = blob(href);
     return source === undefined ? load(href) ?? undefined : [href, source];
   };
-  const reported = new WeakSet();
   host.workerReport = error => {
     let message = "Uncaught";
     let file = url, line = 0, column = 0;
@@ -31,7 +30,9 @@ export function boot(host, url, name, module) {
         column = Number(match[3] ?? 0);
       }
     } catch {}
-    if (callbacks.report(error, file, line, column, message)) notify(message, file, line, column);
+    const proceed = callbacks.report(error, file, line, column, message);
+    host.notifyScriptError(error, file, line, column, message, !proceed);
+    if (proceed) notify(message, file, line, column);
   };
 
   // The shared installer decorates WebAssembly.compile and .instantiate
@@ -68,12 +69,8 @@ export function boot(host, url, name, module) {
       catch { callbacks.messageError(); return; }
       callbacks.message(data);
     },
-    rejection(promise, reason, handled) {
-      if (handled && !reported.delete(promise)) return;
-      if (!handled) reported.add(promise);
-      let text = "Uncaught (in promise)";
-      try { text += " " + String(reason); } catch {}
-      rejection(handled ? "rejectionhandled" : "unhandledrejection", promise, reason, text);
+    rejection(kind, promise, reason, text) {
+      return rejection(kind, promise, reason, text);
     },
     network() {
       host.beginDelivery();

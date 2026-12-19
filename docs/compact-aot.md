@@ -11,9 +11,9 @@ back to V8. This is a Linux validation track. The release criteria are unmet.
 | M0 | Fixture builds, binary ledgers, startup pairs and workload drivers | The complete paired desktop performance matrix is missing. |
 | M1 | Shared document host contract and engine probes | Several realm, loader, clone and worker operations are still engine-specific. |
 | M2 | Linux counter in a separate V8-free executable, with source and bytecode paths | The parser and original sources remain. Clean-machine verification is outstanding. |
-| M3 | Unmodified React apps, Excalidraw traces and artifact rejection checks | Frames and several browser and native services lack parity. |
+| M3 | Unmodified React apps, Excalidraw traces and artifact rejection checks | The remaining UI cases, multi-window services and OS integration need more work. |
 | M4 | Capability analysis and audited selection of two templates | Only developer tooling is pruned. |
-| M5 | Constant analysis, opt-in rewrite tests and bytecode comparisons | Packaging reports opportunities. It does not rewrite application code. |
+| M5 | Constant analysis, opt-in rewrite tests and bytecode comparisons | Rewrites require explicit opt-in. Dynamic expressions remain generic. |
 | M6 | Validated journal templates in a shadow comparison | Virtual list transport shrank by 59%. Extra matching and encoding cost 31–48% more CPU time in the experiment. Matching stays off. |
 | M7 | Isolated counter and keyed list programs with a VM-free journal runner | No complete packaged app qualifies for VM removal. |
 | M8 | Manual CI workflow, Linux smoke tests, rollback rehearsal and a release gate | The gate blocks promotion. Production signing, installation and updates remain unverified. |
@@ -49,7 +49,8 @@ debugging workflow remain on the reference host.
 | `build --runtime compact` | Require a compatible local QuickJS-ng template. Package eligible external modules as verified bytecode. |
 | `--compact-source` | Keep the compact host and omit app bytecode for comparison. |
 | `--strict-aot` | Report unresolved inputs. Even for a closed graph, building fails because the current runtime retains a parser. |
-| `--no-precalculation` | Explicitly disable precalculation and UIIR. Both are already disabled in packaged applications. |
+| `--experimental-precalculation` | Fold eligible closed expressions in packed modules and rebuild every URL alias. Reject a larger artifact or changed import table. |
+| `--no-precalculation` | Explicitly disable precalculation and UIIR. The default build leaves both off. |
 | `--explain` | Write `target/oxreact/build-report.json` under the app project. |
 
 The CLI looks beside itself for `oxreact-compact`. Set
@@ -57,6 +58,28 @@ The CLI looks beside itself for `oxreact-compact`. Set
 for a local catalog. Choose one. Set `OXREACT_AOT_DIR` to relocate the
 report and bytecode cache outside the web build. Never put the cache or
 the report in the directory being packed.
+
+### Native modules and desktop services
+
+Applications with a configured Rust crate use a separate generated
+`target/oxreact-compact-runtime` workspace. A matching runtime source
+tree and Rust toolchain are required for these builds. For local testing,
+point `OXREACT_SOURCE_DIR` at the checkout. The CLI checks the resolved
+dependency graph for V8 and the V8 host. It also preserves prelude order
+and enables only the modules listed by the app. The runtime validates
+the pack before starting the native dispatcher.
+
+Run `node tests/aot/native.mjs target/dist/oxreact target/aot/native-app`
+to build a disposable application in all three compact modes. The fixture
+checks prelude execution, a native command, denied access to a disabled
+module and delivery of a canceled promise rejection to Rust.
+
+Desktop builds use the shared clipboard, file picker and external URL
+backends. Linux test control uses an isolated clipboard and queued file
+paths. A passing scripted run says nothing about permissions or portal
+configuration on a particular desktop. A window accepts focus, title, zoom,
+fullscreen, close and exit requests. Relaunch and production menu integration
+remain unsupported.
 
 ## Reading a build report
 
@@ -215,9 +238,10 @@ absence of a dependency on every platform or in every configuration.
 ### Compatibility
 
 - All 18 packaged smoke runs completed across six fixtures and three
-  modes. Counter, conditional counter and virtual list passed 170 compact
-  checks and 14 screenshot checkpoints per compact mode. V8 does not
-  expose the test-control viewport resize used for two of those checks.
+  modes. Counter, conditional counter, virtual list and the interaction
+  fixture passed 225 checks per engine in each compact mode. These trace
+  comparisons use the updated V8 test host for live viewport changes.
+  The size and startup comparisons use the original pinned V8 image.
 - The unchanged Excalidraw submodule at
   `a2ec2889babf7d2295469c6d90ebe77fae57df84` matched all 20 Chromium
   interaction checkpoints. All 10 canonical scenes passed at the existing
@@ -233,18 +257,16 @@ absence of a dependency on every platform or in every configuration.
   upstream inventory.
 - All 1,184 DOM WPT subtests passed. The native canvas lane passed all
   69 subtests across 66 files after sharing the bitmap decoder.
-  The frame-preview app, all four iframe reftests and the frame focus and
-  menu tests failed. The compact host lacks the reference frame tree.
-  Across the seven native UI WPT subsets, 324/362 files passed under the
-  repository's existing expectations. File counts were 3/3 for editing,
-  0/13 for iframes, 42/43 for UI events, 92/95 for pointer events,
-  29/32 for ResizeObserver, 83/97 for IntersectionObserver and 75/79 for
-  popovers. The combined lane timed out. Subset runs covered the inventory,
-  with pointer event results combined by unique filename and query string.
-  The scrollbar lane on the preceding build passed 132/152 subtests
-  and 47/57 image pairs. Fullscreen and viewport behavior need work.
+  Frame preview passed all nine checkpoints with system fonts, along
+  with iframe reftests, menu and focus checks. Using isolated fonts
+  changed the packaged screenshot.
+  A later Linux run passed 358/362 native UI files under existing
+  expectations. The four remaining files exercised pointer transitions,
+  layout inside an error handler, a large SVG and popover toggle events.
+  The scrollbar lane matched the reference with 132/152 subtests and
+  49/57 image pairs under the repository's known exceptions.
 - The artifact matrix passed 17 negative cases. The release rehearsal
-  passed 15 smoke checks and 17 rollback checks with disposable fixtures.
+  passed 15 smoke checks and 26 rollback checks with disposable fixtures.
   It cannot establish production signing, installation or native updates.
 
 ### Canvas history and process memory
@@ -323,12 +345,11 @@ The installed JavaScriptCore shell with JIT disabled passed 10/12 and
 missed the worker and stack checks. That shell comparison does not
 establish embedding, distribution cost or platform support.
 
-Cross-document iframe realms, full structured clone, native module
-packaging, preloads, shell services, crash reporting and the product
-updater are incomplete or unavailable. Desktop and test-only services
-differ. In particular, scripted clipboard and file-dialog tests use
-isolated state. They do not establish native dialog support. Keep V8
-for applications requiring these features. Recover by reinstalling the
+The compact runtime supports related iframe realms, native calls and
+preludes. It reserves a bounded pool of 16 contexts for synchronous frame
+creation in one host turn. It still lacks full structured clone parity,
+multi-window support, product crash reporting and the production updater.
+Keep V8 for applications requiring these features. Recover by reinstalling the
 last known-good signed release and rebuilding incompatible packages.
 
 - [Engine boundary and V8 inventory](aot-engine.md)

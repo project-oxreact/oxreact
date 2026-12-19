@@ -22,6 +22,7 @@ use super::{Result, message, scene::Document};
 
 #[derive(Default)]
 pub(super) struct Services {
+    fullscreen: bool,
     files: VecDeque<(String, PathBuf)>,
     clipboard: Box<[ClipboardItem]>,
     pub menu: Rc<RefCell<menu::Commands>>,
@@ -34,6 +35,7 @@ impl Services {
                 clipboard: true,
                 files: true,
                 window: true,
+                fullscreen: true,
                 ..Default::default()
             },
             move |request, reply| {
@@ -50,6 +52,10 @@ impl Services {
     // by a page to resolve a read or write on the host.
     fn dispatch(&mut self, request: HostRequest) -> Result<HostValue> {
         match request {
+            HostRequest::Fullscreen { enter, .. } => {
+                self.fullscreen = enter;
+                Ok(HostValue::Done)
+            }
             HostRequest::Window {
                 op: oxreact_types::native::WindowOp::SetMenu(template),
                 ..
@@ -133,6 +139,13 @@ pub(super) fn dispatch(
     };
     let mut response = Value::Null;
     match method {
+        "window.fullscreen" => return Ok(json!({"fullscreen": services.borrow().fullscreen})),
+        "window.leaveFullscreen" => {
+            if std::mem::take(&mut services.borrow_mut().fullscreen) {
+                document.doc.fullscreen_changed(false)?;
+            }
+            return Ok(json!({"ok": true}));
+        }
         "menu.activate" => {
             let id = services
                 .borrow()

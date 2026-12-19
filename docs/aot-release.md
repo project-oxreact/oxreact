@@ -279,10 +279,15 @@ binary SHA-256 matching the audited executable. Any missing collector or tool,
 mismatched digest or failed layer exits nonzero.
 
 Platform collector requirements: Linux needs `strace` and `readelf` (`binutils`);
-macOS uses dyld library logging through the inherited environment and `/bin/ps`;
-Windows uses PowerShell (`powershell.exe`) with CIM process/module queries. The
-collectors fail closed on unobserved helpers or unqueryable modules rather than
-dropping them.
+macOS uses dyld logging and `/bin/ps`. Each standalone file receives the
+normal binary audit. For system images that exist only in the dyld shared
+cache, the collector checks the logged UUID against
+[dyld_info](https://github.com/apple-oss-distributions/dyld/blob/main/other-tools/dyld_info.cpp)
+and records a digest of its UUID, dependencies and symbol listings. The
+audit repeats the inspection on the same machine. That digest covers the
+tool output only. It cannot establish the contents of unexported machine
+code. Windows uses PowerShell with CIM process and module queries.
+Incomplete captures and unobserved helpers fail the audit.
 
 ### `release-gate.mjs`
 
