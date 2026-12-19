@@ -378,8 +378,8 @@ timeout 3900s node scripts/aot/benchmark.mjs run \
   --candidate "$fixtures/excalidraw/C/excalidraw" \
   --candidate-runtime "$OXREACT_COMPACT_BIN" --candidate-variant C \
   "${pairs[@]}" --systemd-scope --adapter hardware --workloads all \
-  --pairs 10 --interaction-pairs 5 --memory-pairs 10 \
-  --pan-runs 3 --typing-runs 3 --out target/preview/workloads
+  --pairs 10 --interaction-pairs 10 --memory-pairs 10 \
+  --pan-runs 10 --typing-runs 10 --out target/preview/workloads
 ```
 
 The first three rows use `a94f410`, before the canvas lifetime fix.
@@ -482,9 +482,11 @@ The Windows and macOS CI checks do not measure these hardware workloads.
 GPU counters measure buffer and texture payloads submitted by Oxreact.
 They exclude driver allocations and physical bus traffic. The three pan
 runs per engine covered 900 V8 and 898 compact frames in total.
-The compact host missed 18 frame deadlines. The 95% interval for the
-on-time change was −5.00 to −0.33 percentage points, crossing the
-one-point gate. Typing dispersion was too high for a relative verdict.
+The compact host missed 18 frame deadlines. Its three paired changes in
+on-time frames were −0.33, −5.00 and −0.67 percentage points. Three pairs
+cannot establish a 95% interval for the population median. Typing
+dispersion was also too high for a relative verdict. The reproduction
+command now requests ten independent pairs for each workload.
 Both startup medians and the 9% increase in warm peak memory failed
 the relative gates. All absolute gates passed, with cold peak RSS
 above the reference and recorded separately. This snapshot predates the
