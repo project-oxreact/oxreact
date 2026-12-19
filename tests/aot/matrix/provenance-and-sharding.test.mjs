@@ -22,7 +22,7 @@ import {
   mergeMatrixReports,
 } from "../../../scripts/aot/matrix-report.mjs";
 import { REPO_ROOT } from "../../../scripts/aot/matrix-runtime.mjs";
-import { loadCases as loadWptUiCases } from "../../wpt/ui/run.mjs";
+import { loadCases as loadWptUiCases, loadExpected as loadWptUiExpected } from "../../wpt/ui/run.mjs";
 
 const COMPACT_RT = {
   valid: true,
@@ -551,14 +551,23 @@ test("evaluateMatrixGates blocks zero-case false success, partial filters, prove
   assert.equal(domains.reactAndDom.status, "pass");
 });
 
-test("compact requires eight additional UI passes and inherits no extra exceptions", () => {
-  const before = uiExpectations("v8");
+test("compact requires eight iframe subtests and both popover invoker pages without adding exceptions", () => {
+  const before = loadWptUiExpected();
+  assert.deepEqual(uiExpectations("v8"), before);
   const compact = uiExpectations("compact");
   assert.deepEqual(uiExpectations("v8"), before);
   assert.deepEqual(compact.chromium, before.chromium);
   assert.deepEqual(compact.node, before.node);
   const removed = Object.keys(before.native).filter(key => !(key in compact.native));
-  assert.equal(removed.length, 8);
+  const pages = [
+    "html/semantics/popovers/popover-invoking-attribute-hint.html",
+    "html/semantics/popovers/popover-invoking-attribute.html",
+  ];
+  assert.deepEqual(removed.filter(key => !key.includes("::")).sort(), pages);
+  for (const page of pages) {
+    assert(!Object.keys(compact.native).some(key => key.startsWith(page + "::")));
+  }
+  assert.equal(removed.length, 10);
   assert.equal(removed.filter(key => key.includes("promise-job-incumbent.html::")).length, 7);
   assert.equal(removed.filter(key => key.includes("registries/per-document.html::Discarding")).length, 1);
   for (const [key, reason] of Object.entries(compact.native)) assert.equal(before.native[key], reason);
