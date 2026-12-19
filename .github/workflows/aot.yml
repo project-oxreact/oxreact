@@ -344,6 +344,20 @@ jobs:
           fi
           exit "$failed"
 
+      - name: Verify platform font metrics and text coverage
+        if: ${{ !cancelled() && inputs.full_compatibility && runner.os != 'Linux' && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        env:
+          OXREACT_GPU_TESTS: "1"
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            node scripts/with-timeout.mjs 1500 cargo test --locked --profile dist -p oxreact-text --lib -- directwrite_ windows_metrics_preserve
+            node scripts/with-timeout.mjs 1500 cargo test --locked --profile dist -p oxreact-layout --test static_layout matches_chromium_windows_inline_metrics
+          else
+            node scripts/with-timeout.mjs 1500 cargo test --locked --profile dist -p oxreact-text --lib raster::macos
+          fi
+          node scripts/with-timeout.mjs 1500 cargo test --locked --profile dist -p oxreact-gpu --lib canvas_text_uses_the_foreground_to_correct_glyph_coverage
+
       - name: Remove temporary Windows software adapter registration
         if: ${{ always() && runner.os == 'Windows' && env.OXREACT_REGISTERED_ICD != '' }}
         shell: pwsh

@@ -178,3 +178,16 @@ test("the release artifact retains both the gate report and the distribution mea
     assert.ok(upload.includes("target/aot-release/" + name));
   }
 });
+
+test("full platform checks exercise native glyphs and inline geometry before adapter cleanup", () => {
+  const checks = workflow.slice(
+    workflow.indexOf("Verify platform font metrics"),
+    workflow.indexOf("Remove temporary Windows software adapter"),
+  );
+  assert.match(checks, /inputs\.full_compatibility/);
+  assert.match(checks, /OXREACT_GPU_TESTS: "1"/);
+  assert.match(checks, /-p oxreact-text --lib -- directwrite_ windows_metrics_preserve/);
+  assert.match(checks, /--test static_layout matches_chromium_windows_inline_metrics/);
+  assert.match(checks, /-p oxreact-text --lib raster::macos/);
+  assert.match(checks, /-p oxreact-gpu --lib canvas_text_uses_the_foreground_to_correct_glyph_coverage/);
+});
