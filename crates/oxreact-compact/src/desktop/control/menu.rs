@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Command routing for the Linux test window. The DOM retains callbacks.
+//! Command routing for the desktop test window. The DOM retains callbacks.
 //! Only enabled leaf commands can be selected by ID or accelerator.
 use oxreact_compact::CompactDocument;
 use oxreact_types::native::{Menu, MenuItem};
@@ -49,6 +49,13 @@ impl Commands {
     }
 }
 
+// Match the host accelerator parser and the primary modifier of this platform.
+const PRIMARY: ModifiersState = if cfg!(target_os = "macos") {
+    ModifiersState::SUPER
+} else {
+    ModifiersState::CONTROL
+};
+
 fn matches_key(spec: &str, code: &str, modifiers: ModifiersState) -> bool {
     let mut parts = spec.split('+').map(str::trim);
     let Some(key) = parts.next_back() else {
@@ -57,8 +64,8 @@ fn matches_key(spec: &str, code: &str, modifiers: ModifiersState) -> bool {
     let mut required = ModifiersState::empty();
     for modifier in parts {
         required |= match modifier.to_ascii_lowercase().as_str() {
-            "cmdorctrl" | "cmdorcontrol" | "commandorcontrol" | "commandorctrl" | "ctrl"
-            | "control" => ModifiersState::CONTROL,
+            "cmdorctrl" | "cmdorcontrol" | "commandorcontrol" | "commandorctrl" => PRIMARY,
+            "ctrl" | "control" => ModifiersState::CONTROL,
             "alt" | "option" | "opt" => ModifiersState::ALT,
             "shift" => ModifiersState::SHIFT,
             "super" | "meta" | "cmd" | "command" => ModifiersState::SUPER,
@@ -85,6 +92,31 @@ pub(in crate::desktop) fn activate(doc: &CompactDocument, id: &str) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primary_aliases_follow_the_platform_and_explicit_modifiers_stay_literal() {
+        let (primary, other) = if cfg!(target_os = "macos") {
+            (ModifiersState::SUPER, ModifiersState::CONTROL)
+        } else {
+            (ModifiersState::CONTROL, ModifiersState::SUPER)
+        };
+        for alias in [
+            "CmdOrCtrl",
+            "CmdOrControl",
+            "CommandOrCtrl",
+            "CommandOrControl",
+        ] {
+            let spec = format!("{alias}+S");
+            assert!(matches_key(&spec, "KeyS", primary));
+            assert!(!matches_key(&spec, "KeyS", other));
+            assert!(!matches_key(&spec, "KeyS", primary | other));
+        }
+        assert!(matches_key("Ctrl+S", "KeyS", ModifiersState::CONTROL));
+        assert!(!matches_key("Ctrl+S", "KeyS", ModifiersState::SUPER));
+        assert!(matches_key("Cmd+S", "KeyS", ModifiersState::SUPER));
+        assert!(!matches_key("Cmd+S", "KeyS", ModifiersState::CONTROL));
+    }
+
     #[test]
     fn disabled_ancestors_block_both_activation_paths() {
         let cmd = MenuItem::command("save", "Save").with_accelerator("CmdOrCtrl+S");
@@ -98,13 +130,10 @@ mod tests {
                 }],
             }));
             assert_eq!(commands.command("save").is_ok(), enabled);
-            assert_eq!(
-                commands.key("KeyS", ModifiersState::CONTROL).is_some(),
-                enabled
-            );
+            assert_eq!(commands.key("KeyS", PRIMARY).is_some(), enabled);
             assert!(
                 commands
-                    .key("KeyS", ModifiersState::CONTROL | ModifiersState::SHIFT)
+                    .key("KeyS", PRIMARY | ModifiersState::SHIFT)
                     .is_none()
             );
         }
