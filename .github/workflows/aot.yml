@@ -339,6 +339,9 @@ jobs:
             --accessibility "$evidence/accessibility.json" || failed=1
           if [ -f "$dir/report.json" ]; then cp "$dir/report.json" "$evidence/matrix.json"; fi
           if [ -f "$dir/summary.md" ]; then cp "$dir/summary.md" "$evidence/matrix.md"; fi
+          if [ "$failed" -ne 0 ]; then
+            node scripts/with-timeout.mjs 60 node scripts/aot/matrix-images.mjs "$dir" "$evidence/matrix-images" || echo "Matrix image capture incomplete"
+          fi
           exit "$failed"
 
       - name: Remove temporary Windows software adapter registration
@@ -422,6 +425,14 @@ jobs:
           fi
           node scripts/aot/release-gate.mjs "${args[@]}"
 
+      - name: Retain the measured distribution ledger
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          node scripts/aot/desktop-size.mjs --evidence-dir target/aot-release \
+            --explain-missing --out target/aot-release/desktop-size.json > /dev/null ||
+            test -s target/aot-release/desktop-size.json
+
       - name: Write gate summary
         if: always()
         shell: bash
@@ -455,5 +466,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aot-release-gate
-          path: target/aot-release/gate.json
+          path: |
+            target/aot-release/gate.json
+            target/aot-release/desktop-size.json
           if-no-files-found: warn

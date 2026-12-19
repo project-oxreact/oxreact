@@ -5,7 +5,8 @@ import path from "node:path";
 import test from "node:test";
 
 import { workflowRun } from "../../../scripts/aot/release-evidence.mjs";
-import { repoRoot } from "./helpers.mjs";
+import { saveMatrixImages } from "../../../scripts/aot/matrix-images.mjs";
+import { repoRoot, tempDir } from "./helpers.mjs";
 
 const workflowPath = path.join(repoRoot, ".github/workflows/aot.yml");
 const workflow = fs.readFileSync(workflowPath, "utf8");
@@ -114,6 +115,36 @@ test("matrix timeout leaves time to save partial evidence before the job wrapper
   assert.match(workflow, /for images in screenshots diffs/);
 });
 
+test("failed matrix runs retain only failing app comparison PNGs within a byte budget", (t) => {
+  const matrix = workflow.slice(workflow.indexOf("Run the complete compact"), workflow.indexOf("Remove temporary Windows"));
+  const branch = matrix.match(/if \[ "\$failed" -ne 0 \]; then([\s\S]*?)fi\s+exit "\$failed"/);
+  assert.ok(branch);
+  assert.match(branch[1], /with-timeout\.mjs 60 node scripts\/aot\/matrix-images\.mjs "\$dir" "\$evidence\/matrix-images"/);
+  const dir = tempDir(t);
+  const output = path.join(dir, "evidence");
+  const subdirs = ["build/expected-headless", "actual/headless", "diff/headless"];
+  for (const app of ["lib-markdown", "report-only"]) {
+    const base = path.join(dir, "apps", app);
+    for (const subdir of subdirs) {
+      fs.mkdirSync(path.join(base, subdir), { recursive: true });
+      for (const name of ["failed.png", "passed.png", "unused.png", "failed.exe"]) {
+        fs.writeFileSync(path.join(base, subdir, name), "png");
+      }
+      fs.writeFileSync(path.join(base, subdir, "large.png"), "larger");
+      fs.writeFileSync(path.join(base, subdir, "../outside.png"), "png");
+    }
+    fs.writeFileSync(path.join(base, "result.json"), JSON.stringify({
+      pass: app === "report-only",
+      screenshots: ["../outside", "passed", "large", "failed"].map(name => ({ name, pass: name === "passed" })),
+    }));
+  }
+  // The first trio is too large. The second fits as a complete comparison.
+  assert.equal(saveMatrixImages(dir, output, 9), 9);
+  const files = fs.readdirSync(output, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile());
+  assert.deepEqual(files.map(entry => path.relative(output, path.join(entry.parentPath, entry.name))).sort(),
+    subdirs.map(subdir => path.join("lib-markdown", subdir, "failed.png")).sort());
+});
+
 test("the full Windows rehearsal also replays both compact modes under DX12", () => {
   const replay = workflow.slice(workflow.indexOf("Replay effects-heavy"), workflow.indexOf("Upload platform release"));
   assert.match(replay, /runner.os == 'Windows'/);
@@ -138,4 +169,12 @@ test("failed browser comparisons retain the font diagnostics", () => {
   assert.match(workflow, /steps.browser_traces.outcome == 'failure'/);
   assert.match(workflow, /tests\/aot\/platform\/font-probe.mjs/);
   assert.match(workflow, /-name font-probe.json/);
+});
+
+test("the release artifact retains both the gate report and the distribution measurements", () => {
+  assert.match(workflow, /node scripts\/aot\/desktop-size.mjs --evidence-dir target\/aot-release/);
+  const upload = workflow.slice(workflow.indexOf("Upload release gate report"));
+  for (const name of ["gate.json", "desktop-size.json"]) {
+    assert.ok(upload.includes("target/aot-release/" + name));
+  }
 });
