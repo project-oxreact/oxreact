@@ -9,10 +9,15 @@ use swash::{
 
 use crate::{FontInstance, Synthesis, outline::GrayOutlines};
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 #[derive(Default)]
 pub struct GlyphRasterizer {
     context: ScaleContext,
     outlines: GrayOutlines,
+    #[cfg(target_os = "macos")]
+    masks: macos::Masks,
 }
 
 impl std::fmt::Debug for GlyphRasterizer {
@@ -47,7 +52,13 @@ impl GlyphRasterizer {
                 ])
                 .offset(offset)
                 .render(&mut scaler, glyph)
-                .or_else(|| self.outlines.render(key, instance, offset))
+                .or_else(|| {
+                    #[cfg(target_os = "macos")]
+                    if let Some(mask) = self.masks.render(key, instance, offset) {
+                        return Some(mask);
+                    }
+                    self.outlines.render(key, instance, offset)
+                })
                 .or_else(|| {
                     // Swash emboldens as FreeType does, growing the outline
                     // up and to the right by twice the strength; shift it
