@@ -88,11 +88,18 @@ pub(in crate::bridge) fn root(b: &Bridge) -> Option<PathBuf> {
     s.manifest["app_name"]
         .as_str()
         .zip(base)
-        .map(|(name, dir)| {
-            let key = ring::digest::digest(&ring::digest::SHA256, name.as_bytes());
-            use base64::Engine;
-            dir.join(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.as_ref()))
-        })
+        .map(|(name, dir)| app_directory(dir, name))
+}
+
+fn app_directory(base: PathBuf, name: &str) -> PathBuf {
+    use base64::Engine;
+    let key = ring::digest::digest(&ring::digest::SHA256, name.as_bytes());
+    base.join(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.as_ref()))
+}
+
+#[cfg(feature = "app-runtime")]
+pub(crate) fn crash_directory(identifier: &str) -> Option<PathBuf> {
+    Some(app_directory(base()?, identifier).join("crashes"))
 }
 
 // Share values, never JS functions or realm handles. A reader mirrors the

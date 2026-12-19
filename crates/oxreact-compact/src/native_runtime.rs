@@ -3,10 +3,12 @@
 //! document receives the dispatcher. Child documents cannot inherit it.
 
 use oxreact_assets::Pack;
+use oxreact_native::crash::{self, CrashApp, CrashReports};
 use oxreact_types::{
     native::{CloseRequest, DialogRequest, NativeDispatcher, NativeHost, WindowOp},
     pack::{MANIFEST_PATH, runtime_hooks::RuntimeHooks},
 };
+use std::time::Instant;
 use std::{
     path::PathBuf,
     process::ExitCode,
@@ -20,6 +22,7 @@ type Dispatcher = Arc<dyn NativeDispatcher>;
 type Sink = Box<dyn Fn(WindowOp) + Send + Sync>;
 static APP: OnceLock<Dispatcher> = OnceLock::new();
 static WINDOW: OnceLock<Sink> = OnceLock::new();
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 static STARTED: AtomicBool = AtomicBool::new(false);
 use crate::desktop::EXIT_CODE as CODE;
 
@@ -31,6 +34,7 @@ const ABI: &[u8; 32] = b"OXREACT-COMPACT-QUICKJS-NG-0001-";
 /// Runs exactly once in the generated executable. Help and notices do not
 /// start app services, attach events, or run setup callbacks.
 pub fn runtime_main(dispatcher: Dispatcher) -> ExitCode {
+    PROCESS_START.get_or_init(Instant::now);
     std::hint::black_box(ABI);
     if APP.set(dispatcher.clone()).is_err() {
         eprintln!("compact native runtime already initialized");
@@ -85,6 +89,14 @@ pub fn start(pack: &Pack) -> Result<Option<Dispatcher>, String> {
     if STARTED.swap(true, Ordering::AcqRel) {
         return Err("native host already started".into());
     }
+    // Only native-linked apps carry the native report store. Configure it
+    // before setup callbacks so they can acknowledge earlier runs.
+    let reports = reports_for(&manifest, *PROCESS_START.get_or_init(Instant::now));
+    let enabled = reports.directory().is_some();
+    crash::configure(reports);
+    if enabled {
+        crash::install_hook();
+    }
     dispatcher.start(Arc::new(Host { label }), &modules);
     let enabled = dispatcher.modules();
     if let Some(module) = modules.iter().find(|name| !enabled.contains(name)) {
@@ -120,5 +132,56 @@ impl NativeHost for Host {
             return Err("external URLs require a window".into());
         }
         oxreact_desktop::open_external_url(value).map_err(|error| error.message)
+    }
+}
+
+fn reports_for(manifest: &serde_json::Value, start: Instant) -> CrashReports {
+    let name = manifest["app_name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("oxreact-compact");
+    let identifier = manifest
+        .pointer("/distribution/identifier")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(name);
+    let directory = (manifest["crashReports"] != false)
+        .then(|| crate::bridge::crash_directory(identifier))
+        .flatten();
+    CrashReports::new(
+        directory,
+        CrashApp {
+            name: name.to_owned(),
+            identifier: identifier.to_owned(),
+            version: manifest
+                .pointer("/distribution/version")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
+        },
+        start,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reports_honor_manifest_opt_out_and_distribution_identity() {
+        let manifest = json!({
+            "app_name": "Notes", "crashReports": false,
+            "distribution": {"identifier": "org.example.notes", "version":"1.2.3"}
+        });
+        let reports = reports_for(&manifest, Instant::now());
+        assert!(reports.directory().is_none());
+        assert_eq!(reports.app().name, "Notes");
+        assert_eq!(reports.app().identifier, "org.example.notes");
+        assert_eq!(reports.app().version.as_deref(), Some("1.2.3"));
+        let fallback = reports_for(
+            &json!({"app_name":"Notes","crashReports":false}),
+            Instant::now(),
+        );
+        assert_eq!(fallback.app().identifier, "Notes");
     }
 }

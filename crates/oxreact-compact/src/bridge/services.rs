@@ -17,6 +17,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
+#[cfg(feature = "app-runtime")]
+pub(crate) use storage::crash_directory;
 pub(super) use storage::{Storage, root as storage_root};
 use url::quirks;
 

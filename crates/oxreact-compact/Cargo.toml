@@ -13,11 +13,12 @@ workspace = true
 
 [features]
 default = ["developer-tools"]
-app-runtime = []
+app-runtime = ["dep:oxreact-native"]
 developer-tools = ["dep:rustix"]
 uiir = ["oxreact-journal/uiir"]
 
 [dependencies]
+oxreact-native = { path = "../oxreact-native", default-features = false, features = ["crash-reports"], optional = true }
 oxreact-desktop = { path = "../oxreact-desktop" }
 oxreact-assets = { path = "../oxreact-assets" }
 oxreact-types.workspace = true
