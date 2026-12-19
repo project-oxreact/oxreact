@@ -930,8 +930,9 @@ export function mergeWptUiShards({
               : "wpt-ui runner",
         engineVersion,
         reason:
-          failedSub?.message ??
-          failedCase?.error ??
+          (failedSub?.message && failedSub.message.trim()) ||
+          (failedSub?.status ? `subtest status=${failedSub.status}` : null) ||
+          (failedCase?.error && failedCase.error.trim()) ||
           (staleFile
             ? "expected failure now passes (stale exception)"
             : errShard?.error ?? "WPT UI failed"),
@@ -970,6 +971,22 @@ export function mergeWptUiShards({
  * Executes deterministic per-subset shards in isolated subprocesses with independent
  * timeouts and strictly merges by unique case ID (including `?query`).
  */
+// Each worker owns a separate process and output directory. Keep results in
+// inventory order so first-divergence diagnostics never depend on scheduling.
+export async function runUiShards(shards, jobs, run) {
+  if (!Number.isInteger(jobs) || jobs < 1 || jobs > 16) throw new Error("invalid UI worker count");
+  const results = new Array(shards.length);
+  let next = 0;
+  async function worker() {
+    while (next < shards.length) {
+      const index = next++;
+      results[index] = await run(shards[index]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(jobs, shards.length) }, worker));
+  return results;
+}
+
 export async function runWptUiLane({
   outDir,
   runtimeVerification,
@@ -982,6 +999,7 @@ export async function runWptUiLane({
   subsets = null,
   filter = null,
   shardSize = 35,
+  jobs = 1,
   includeNode = null,
   timeoutMs = 300_000,
 }) {
@@ -1055,11 +1073,10 @@ export async function runWptUiLane({
   const shardsDir = path.join(laneOut, "shards", effectiveEngine);
   fs.mkdirSync(shardsDir, { recursive: true });
   const shardTimeoutMs = Math.max(timeoutMs, 300_000);
-  const shardReports = [];
-
-  for (const shard of plan.shards) {
+  const shardReports = await runUiShards(plan.shards, jobs, async (shard) => {
     const casesFile = path.join(shardsDir, `${shard.id}.cases.json`);
     const shardOut = path.join(shardsDir, `${shard.id}.report.json`);
+    fs.rmSync(shardOut, { force: true });
     writeJson(casesFile, shard.cases);
     const workerArgs = [];
     if (effectiveEngine === "node") workerArgs.push("--experimental-vm-modules");
@@ -1101,7 +1118,7 @@ export async function runWptUiLane({
         parseErr = `Invalid shard report JSON: ${err.message}`;
       }
     }
-    shardReports.push({
+    return {
       shard,
       report: rep,
       reportFile: fs.existsSync(shardOut) ? shardOut : null,
@@ -1109,8 +1126,8 @@ export async function runWptUiLane({
       exitCode: res.code,
       durationMs: res.durationMs,
       error: parseErr ?? (res.timedOut ? `shard timed out after ${shardTimeoutMs}ms` : (res.stderr || res.stdout || null)?.trim().slice(0, 400)),
-    });
-  }
+    };
+  });
 
   const merged = mergeWptUiShards({
     engine: effectiveEngine,
