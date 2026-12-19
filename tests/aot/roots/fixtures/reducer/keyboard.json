@@ -1,0 +1,26 @@
+{
+  "steps": [
+    { "op": "key", "key": "Tab" },
+    { "op": "key", "key": "Tab" },
+    { "op": "key", "key": "Enter" },
+    { "op": "checkpoint", "name": "enter-filter-open" },
+    { "op": "key", "key": "Tab" },
+    { "op": "key", "key": "Tab" },
+    { "op": "key", "key": "Tab" },
+    { "op": "key", "key": " " },
+    { "op": "checkpoint", "name": "space-removes-focused-item" },
+    { "op": "key", "key": "Tab" },
+    { "op": "key", "key": "Enter" },
+    { "op": "checkpoint", "name": "tab-after-removal" },
+    { "op": "key", "key": "Tab", "shift": true },
+    { "op": "key", "key": "Tab", "shift": true },
+    { "op": "key", "key": " " },
+    { "op": "checkpoint", "name": "shift-tab-space" },
+    { "op": "click", "target": "complete-all" },
+    { "op": "key", "key": "Tab" },
+    { "op": "key", "key": "Tab" },
+    { "op": "key", "key": "Enter" },
+    { "op": "checkpoint", "name": "tab-skips-disabled-finish" },
+    { "op": "unmount" }
+  ]
+}

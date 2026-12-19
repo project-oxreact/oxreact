@@ -478,3 +478,213 @@ fn run_script_rejects_leaks_and_records_traffic() {
             .as_ref()
     );
 }
+
+const REDUCER: &str = r#"
+import { useReducer, useState } from "react";
+const ZERO = { n: 0 };
+function reducer(s: { n: number }, a: { type: "add"; by: number } | { type: "same" } | { type: "zero" }) {
+  switch (a.type) {
+    case "add":
+      return { n: s.n + a.by };
+    case "same":
+      return s;
+    case "zero":
+      return ZERO;
+    default:
+      throw new Error("unknown");
+  }
+}
+export function App() {
+  const [s, dispatch] = useReducer(reducer, ZERO);
+  const [lazy] = useState(() => {
+    const unused = 1;
+    return 6;
+  });
+  return (
+    <div>
+      <button data-testid="twice" onClick={() => { dispatch({ type: "add", by: 1 }); dispatch({ type: "add", by: 10 }); }}>{s.n}</button>
+      <button data-testid="same" onClick={() => dispatch({ type: "same" })}>same</button>
+      <button data-testid="zero" onClick={() => dispatch({ type: "zero" })}>zero {lazy}</button>
+    </div>
+  );
+}
+"#;
+
+fn n_of(v: &Value) -> f64 {
+    match v {
+        Value::Object(props) => match props.iter().find(|(k, _)| k == "n") {
+            Some((_, Value::Num(n))) => *n,
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn dispatched_actions_reduce_in_order_and_bail_out_with_object_is() {
+    let p = compile(REDUCER);
+    assert_eq!(p.states[0].reducer, Some(0));
+    let mut h = Harness::new(p);
+    h.attach();
+    // A lazy initializer with a const line: React calls it once (this used
+    // to lower to undefined).
+    assert!(matches!(h.root.state()[1], Value::Num(n) if n == 6.0));
+    assert!(h.html().contains("zero 6"), "{}", h.html());
+    // Two dispatches in one event: the second sees the first's result.
+    h.click("twice");
+    assert_eq!(n_of(&h.root.state()[0]), 11.0);
+    assert_eq!(h.root.stats.renders, 2);
+    // The reducer returns the same object: no render, no records.
+    let records = h.root.stats.records;
+    let batches = h.root.click("same").unwrap();
+    assert!(batches.is_empty());
+    assert_eq!(h.root.stats.records, records);
+    assert_eq!(h.root.stats.bailouts, 1);
+    // The module constant again: a render, then a bailout on identity.
+    h.click("zero");
+    assert_eq!(n_of(&h.root.state()[0]), 0.0);
+    assert_eq!(h.root.stats.renders, 3);
+    assert!(h.root.click("zero").unwrap().is_empty());
+    assert_eq!(h.root.stats.bailouts, 2);
+}
+
+#[test]
+fn a_throw_the_proof_did_not_cover_faults_instead_of_diverging() {
+    let mut p = compile(REDUCER);
+    // Swap the "same" dispatch for an action type no case names.
+    let same = p
+        .handlers
+        .iter_mut()
+        .find(|h| {
+            matches!(&h.actions[..], [oxreact_roots::ir::Action::Dispatch { value: Expr::Object(props), .. }]
+                if matches!(&props[..], [oxreact_roots::ir::Prop::Value(_, Expr::Lit(Lit::Str(t)))] if t == "same"))
+        })
+        .expect("the same handler");
+    same.actions = vec![oxreact_roots::ir::Action::Dispatch {
+        state: 0,
+        value: Expr::Object(vec![oxreact_roots::ir::Prop::Value(
+            "type".into(),
+            Expr::Lit(Lit::Str("boom".into())),
+        )]),
+    }];
+    p.validate().expect("still well-formed");
+    let mut h = Harness::new(p);
+    h.attach();
+    let err = h.root.click("same").unwrap_err();
+    assert!(err.0.contains("throw site"), "{err}");
+}
+
+#[test]
+fn hook_kinds_functions_and_keys_are_validated() {
+    use oxreact_roots::ir::{Action, Function, Prop, Stmt};
+    let good = compile(REDUCER);
+    good.validate().unwrap();
+    let toggle = compile(TOGGLE);
+    type Mutation = Box<dyn Fn(&mut Program)>;
+    let reducer_mutations: Vec<(&str, Mutation)> = vec![
+        (
+            "set on a reducer hook",
+            Box::new(|p| {
+                p.handlers[0].actions = vec![Action::Set {
+                    state: 0,
+                    value: Expr::Lit(Lit::Null),
+                }]
+            }),
+        ),
+        (
+            "reducer out of range",
+            Box::new(|p| p.states[0].reducer = Some(99)),
+        ),
+        (
+            "a function calls itself",
+            Box::new(|p| {
+                let f = p.functions.len() as u32 - 1;
+                p.functions[f as usize].body = vec![Stmt::Return(Expr::Call(f, Vec::new()))];
+            }),
+        ),
+        (
+            "render reads a function's local",
+            Box::new(|p| {
+                let l = p.functions[0].params[0];
+                p.root.attrs.push(oxreact_roots::ir::Attr {
+                    name: "title".into(),
+                    kind: oxreact_roots::ir::AttrKind::Plain,
+                    value: Expr::Local(l),
+                })
+            }),
+        ),
+        (
+            "a function reads state",
+            Box::new(|p| p.functions[0].body = vec![Stmt::Return(Expr::State(0))]),
+        ),
+        (
+            "break outside a switch block",
+            Box::new(|p| p.functions[0].body = vec![Stmt::Break]),
+        ),
+        (
+            "two functions share a slot",
+            Box::new(|p| {
+                let l = p.functions[0].locals[0];
+                p.functions.push(Function {
+                    name: "copy".into(),
+                    params: vec![l],
+                    locals: vec![l],
+                    body: Vec::new(),
+                })
+            }),
+        ),
+        (
+            "toString key",
+            Box::new(|p| {
+                p.root.attrs.push(oxreact_roots::ir::Attr {
+                    name: "title".into(),
+                    kind: oxreact_roots::ir::AttrKind::Plain,
+                    value: Expr::Member(
+                        Box::new(Expr::Object(vec![Prop::Value(
+                            "toString".into(),
+                            Expr::Lit(Lit::Null),
+                        )])),
+                        "x".into(),
+                    ),
+                })
+            }),
+        ),
+        (
+            "toString constant",
+            Box::new(|p| {
+                p.consts
+                    .push(Lit::Object(vec![("toString".into(), Lit::Num(1.0))]))
+            }),
+        ),
+    ];
+    let toggle_mutations: Vec<(&str, Mutation)> = vec![(
+        "dispatch to a state hook",
+        Box::new(|p| {
+            p.handlers[0].actions = vec![Action::Dispatch {
+                state: 0,
+                value: Expr::Lit(Lit::Null),
+            }]
+        }),
+    )];
+    // The control: the same attribute with an ordinary key is valid.
+    let mut ok = good.clone();
+    ok.root.attrs.push(oxreact_roots::ir::Attr {
+        name: "title".into(),
+        kind: oxreact_roots::ir::AttrKind::Plain,
+        value: Expr::Member(
+            Box::new(Expr::Object(vec![Prop::Value(
+                "x".into(),
+                Expr::Lit(Lit::Null),
+            )])),
+            "x".into(),
+        ),
+    });
+    ok.validate().unwrap();
+    for (base, mutations) in [(&good, reducer_mutations), (&toggle, toggle_mutations)] {
+        for (name, mutate) in mutations {
+            let mut p = base.clone();
+            mutate(&mut p);
+            assert!(p.validate().is_err(), "{name} must be rejected");
+        }
+    }
+}

@@ -178,6 +178,8 @@ export const APP_RETAINED = ["Style engine (Stylo)", "GPU stack (wgpu)"];
 const FIXTURE_APPS = [
   { name: "counter", bench: "inc" },
   { name: "list", bench: "order" },
+  // Each toggle also appends to the undo history, as React's run does.
+  { name: "reducer", bench: "toggle-build" },
 ];
 
 export function mainApp(argv) {

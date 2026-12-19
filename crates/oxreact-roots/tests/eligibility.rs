@@ -124,7 +124,7 @@ fn eligible_fixtures_compile_and_only_declared_roots_are_considered() {
     let decls: Declarations =
         serde_json::from_slice(&std::fs::read(dir.join("roots.json")).expect("roots.json"))
             .expect("json");
-    assert_eq!(decls.roots.len(), 2);
+    assert_eq!(decls.roots.len(), 3);
     for decl in &decls.roots {
         let report = compile_root(decl, &dir).expect("readable");
         assert!(report.eligible, "{:?}: {:?}", decl.module, report.reasons);

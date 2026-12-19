@@ -16,7 +16,7 @@ use oxreact_assets::Pack;
 use oxreact_roots::compiler::{RootDecl, compile_root};
 use oxreact_roots::ir::Program;
 use oxreact_roots::journal::{HTML_NAMESPACE, HostSeed, JournalOut};
-use oxreact_roots::native::headless::Session;
+use oxreact_roots::native::headless::{Message, Session};
 use oxreact_roots::native::host::RootHost;
 use oxreact_roots::native::scene::Scene;
 use oxreact_roots::native::ua::Modifiers;
@@ -345,8 +345,23 @@ fn the_script_runner_records_checkpoints_and_the_input_log() {
     assert_eq!(names, ["mount", "three", "unmount"]);
     assert!(recording.trace.checkpoints[1].html.contains(">3</output>"));
     assert!(!recording.trace.checkpoints[0].batches.is_empty());
-    // 3 clicks of move/down/up, a key pair, a hover move, 3 checkpoints, unmount.
-    assert_eq!(recording.input.len(), 3 * 3 + 2 + 1 + 3 + 1);
+    // 3 clicks of move/down/up, a key pair, a hover move, 3 checkpoints,
+    // unmount, and one boundary update: unmounting removes the hovered
+    // button from under the stationary pointer.
+    assert_eq!(recording.input.len(), 3 * 3 + 2 + 1 + 3 + 1 + 1);
+    let boundaries: Vec<usize> = recording
+        .input
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| matches!(m, Message::Pointer { boundary: true, .. }))
+        .map(|(i, _)| i)
+        .collect();
+    let unmount = recording
+        .input
+        .iter()
+        .position(|m| matches!(m, Message::Unmount))
+        .expect("unmount");
+    assert_eq!(boundaries, [unmount + 1]);
     assert!(recording.timing.records > 0 && recording.frames >= 6);
     // A target the page does not have is an error, not a silent skip.
     let s = Session::open(&pack, counter(), (800, 600, 1.0), None).unwrap();

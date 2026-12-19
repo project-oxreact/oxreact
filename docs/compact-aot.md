@@ -15,7 +15,7 @@ back to V8. Linux is the primary validation platform. The release criteria are u
 | M4 | Capability analysis and audited selection of three templates | Developer tools and the optional UIIR receiver can be omitted. Web APIs remain available. |
 | M5 | Control-flow analysis, partial tables, opt-in rewrite tests and bytecode comparisons | Rewrites require explicit opt-in. Dynamic expressions remain generic. |
 | M6 | Validated journal templates, typed pools and equivalence checks across six recordings | Transport shrank by 44–68%. Planned validation sped up virtual list and slowed down Excalidraw. Matching stays off by default. |
-| M7 | Standalone VM-free counter and keyed list with CLI selection | Only two declared fixtures qualify. Other apps stay on React. |
+| M7 | Standalone VM-free counter, keyed list and reducer with CLI selection | Three declared fixtures qualify. Other apps stay on React. |
 | M8 | Manual CI workflow, Linux smoke tests, rollback rehearsal and a release gate | Offline Linux AppImage replacement passed. Production signing and the network updater remain unverified. |
 
 ## Try a local preview

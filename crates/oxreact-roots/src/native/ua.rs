@@ -413,6 +413,35 @@ impl Ua {
         Ok(())
     }
 
+    /// A boundary update: the host re-hit-tested a stationary pointer
+    /// after a presentation and found a different node under it, because
+    /// the content moved. As in `dispatchPointer` with `boundaryUpdate`,
+    /// only the hover chain changes: no press, focus or click.
+    pub fn boundary(&mut self, dom: &mut dyn Dom, hit: Option<u32>) {
+        let connected = hit.filter(|h| dom.connected(*h));
+        let stale = hit.is_some() && connected.is_none();
+        let hit = connected.map(|h| {
+            if dom.tag(h).is_some() {
+                h
+            } else {
+                dom.parent(h).unwrap_or(h)
+            }
+        });
+        if stale {
+            return;
+        }
+        if self.pointer.is_none() {
+            self.pointer = Some(Pointer::default());
+        }
+        self.set_hover(dom, hit);
+        if let Some(p) = &self.pointer
+            && p.hover.is_empty()
+            && p.buttons == 0
+        {
+            self.pointer = None;
+        }
+    }
+
     fn focus_from_pointer(&mut self, dom: &mut dyn Dom, target: u32) {
         let path = element_chain(dom, Some(target));
         if path.iter().any(|e| disabled_control(dom, *e)) {

@@ -32,6 +32,9 @@ pub enum Message {
         y: f32,
         button: i16,
         buttons: u16,
+        /// A boundary update after a presentation, not a device move.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        boundary: bool,
     },
     Key {
         down: bool,
@@ -61,6 +64,9 @@ pub struct Session<'p> {
     scene: Scene,
     gpu: Option<StaticRenderer>,
     position: Point,
+    /// The node the pointer was last delivered to, raw (a text node
+    /// included), as the host's router keeps it.
+    last_hit: Option<NodeId>,
     input: Vec<Message>,
     pub paint: Duration,
     pub frames: u64,
@@ -71,6 +77,10 @@ impl std::fmt::Debug for Session<'_> {
         f.debug_struct("Session").finish_non_exhaustive()
     }
 }
+
+/// Boundary updates after one input: each needs a frame, which can move
+/// content again.
+const MAX_BOUNDARY_FRAMES: usize = 4;
 
 /// The code a US keyboard gives a key, for the replayed key events.
 fn code(key: &str) -> String {
@@ -102,6 +112,7 @@ impl<'p> Session<'p> {
             scene,
             gpu,
             position: Point { x: -1., y: -1. },
+            last_hit: None,
             input: Vec::new(),
             paint: Duration::ZERO,
             frames: 0,
@@ -110,9 +121,42 @@ impl<'p> Session<'p> {
         Ok(session)
     }
 
+    /// One rendering update, then the boundary updates it causes: after a
+    /// presentation the V8 host re-hit-tests a stationary mouse and, if the
+    /// content under it changed, delivers a boundary move (Chromium updates
+    /// hover after layout the same way), which needs another frame.
+    pub fn frame(&mut self) -> Result<(), String> {
+        self.render()?;
+        for _ in 0..MAX_BOUNDARY_FRAMES {
+            if self.position.x < 0. || self.position.y < 0. {
+                break;
+            }
+            let hit = self.scene.hit(self.position).map(|h| h.target);
+            if hit == self.last_hit {
+                break;
+            }
+            self.last_hit = hit;
+            let target = hit
+                .filter(|h| !h.is_none())
+                .map(|h| self.host.mirror().path(h.raw()));
+            self.input.push(Message::Pointer {
+                kind: PointerKind::Move,
+                target,
+                x: self.position.x,
+                y: self.position.y,
+                button: -1,
+                buttons: 0,
+                boundary: true,
+            });
+            self.host.boundary(hit)?;
+            self.render()?;
+        }
+        Ok(())
+    }
+
     /// One rendering update: layout, paint, composite, and (with a GPU)
     /// render it.
-    pub fn frame(&mut self) -> Result<(), String> {
+    fn render(&mut self) -> Result<(), String> {
         let tick = self.host.frame(None)?;
         let started = Instant::now();
         self.scene.commit(&self.host, &tick, true)?;
@@ -142,6 +186,7 @@ impl<'p> Session<'p> {
 
     fn pointer(&mut self, kind: PointerKind, button: i16, buttons: u16) -> Result<(), String> {
         let hit = self.scene.hit(self.position).map(|h| h.target);
+        self.last_hit = hit;
         let target = hit
             .filter(|h| !h.is_none())
             .map(|h| self.host.mirror().path(h.raw()));
@@ -152,6 +197,7 @@ impl<'p> Session<'p> {
             y: self.position.y,
             button,
             buttons,
+            boundary: false,
         });
         self.host.pointer(kind, hit, button, buttons)
     }

@@ -38,6 +38,15 @@ const FIXTURES: &[Fixture] = &[
         dir: "list",
         export: "default",
     },
+    Fixture {
+        dir: "reducer",
+        export: "Checklist",
+    },
+    // Not an app: pins switch, call, lazy-init and identity semantics.
+    Fixture {
+        dir: "semantics",
+        export: "App",
+    },
 ];
 
 fn react_available(repo: &Path) -> Result<(), String> {
@@ -285,6 +294,37 @@ fn the_differential_detects_wrong_output_and_wrong_identity() {
     assert_eq!(first.name, "mount");
     let d = first.divergence.as_ref().expect("detail");
     assert!(d.detail.starts_with("element state"), "{}", d.detail);
+}
+
+/// The reducer's `switch` must fall through grouped and unterminated
+/// clauses as ECMAScript does. Exact-match clause selection keeps every
+/// checkpoint equal until the grouped `case "complete-all": case "finish":`
+/// clause runs, then diverges from React.
+#[test]
+fn the_differential_detects_switch_fall_through_mistakes() {
+    use oxreact_roots::ir::{BinOp, Expr, Stmt};
+    let repo = repo();
+    if let Err(why) = react_available(&repo) {
+        return skip_or_fail(why);
+    }
+    let reducer = prepare(&repo, &FIXTURES[2]);
+    let index = reducer.program.states[0].reducer.expect("a reducer hook") as usize;
+    let mut exact = reducer.program.clone();
+    let mut changed = 0;
+    for stmt in &mut exact.functions[index].body {
+        if let Stmt::Block(clauses) = stmt {
+            for clause in clauses {
+                if let Stmt::If(Expr::Binary(op @ BinOp::Le, ..), ..) = clause {
+                    *op = BinOp::StrictEq;
+                    changed += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(changed, 6, "six non-empty clauses");
+    let c = run(&reducer, exact).expect("run");
+    let first = c.checkpoints.iter().find(|x| !x.equal).expect("divergence");
+    assert_eq!(first.name, "complete-all");
 }
 
 /// A batch without the records of one opcode (none of which name strings).

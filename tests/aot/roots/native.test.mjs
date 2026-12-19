@@ -54,6 +54,36 @@ test("the keyed list app matches React", { timeout: 300_000 }, async (t) => {
   equalEverywhere(summary);
 });
 
+test("the reducer app matches React through clicks, keys and boundary updates", { timeout: 300_000 }, async (t) => {
+  if (!gate(t)) return;
+  const clicks = await runFixture({ fixture: "reducer", outDir });
+  assert.equal(clicks.eligible, true);
+  equalEverywhere(clicks);
+  // Lists that shrink and grow move buttons under the stationary pointer:
+  // the host re-hit-tests after presenting and logs boundary updates.
+  const native = JSON.parse(readFileSync(join(clicks.work, "native.json"), "utf8"));
+  const boundaries = native.input.filter((m) => m.type === "pointer" && m.boundary === true);
+  assert.ok(boundaries.length > 0, "boundary updates were delivered");
+  // React without them keeps hover on the old elements: the comparison sees it.
+  const dropped = { ...native, input: native.input.filter((m) => !(m.type === "pointer" && m.boundary === true)) };
+  const dir = mkdtempSync(join(outDir, "no-boundary-"));
+  writeFileSync(join(dir, "native.json"), JSON.stringify(dropped));
+  const replay = spawnSync(process.execPath, [
+    join(repo, "tests/aot/roots/react-replay.mjs"),
+    "--module", join(fixtures, "reducer/App.tsx"), "--export", "Checklist",
+    "--recording", join(dir, "native.json"), "--out", join(dir, "replay.json"),
+  ], { encoding: "utf8", timeout: 120_000 });
+  assert.equal(replay.status, 0, replay.stderr);
+  const compared = spawnSync(binaries().roots, ["compare", join(clicks.work, "native.json"), join(dir, "replay.json")], {
+    encoding: "utf8", timeout: 60_000,
+  });
+  assert.equal(compared.status, 1, compared.stderr);
+  const first = JSON.parse(compared.stdout).checkpoints.find((c) => !c.equal);
+  assert.match(first.divergence.detail, /element state/);
+  const keys = await runFixture({ fixture: "reducer", outDir, script: join(fixtures, "reducer/keyboard.json") });
+  equalEverywhere(keys);
+});
+
 test("the comparison detects a native run that diverges from React", { timeout: 300_000 }, async (t) => {
   if (!gate(t)) return;
   const summary = await runFixture({ fixture: "counter", outDir, script: join(fixtures, "counter/keyboard.json") });
@@ -96,7 +126,10 @@ test("pixels match the V8 runtime running the React build", { timeout: 900_000 }
   if (!gate(t)) return;
   if (process.env.OXREACT_GPU_TESTS !== "1") return t.skip("set OXREACT_GPU_TESTS=1");
   if (!existsSync(binaries().runtime)) return t.skip(`no V8 runtime at ${binaries().runtime}`);
-  for (const [fixture, script] of [["counter", undefined], ["list", undefined], ["counter", join(fixtures, "counter/keys.json")]]) {
+  for (const [fixture, script] of [
+    ["counter", undefined], ["list", undefined], ["counter", join(fixtures, "counter/keys.json")],
+    ["reducer", undefined], ["reducer", join(fixtures, "reducer/keyboard.json")],
+  ]) {
     const summary = await runFixture({ fixture, outDir, script, v8: true });
     equalEverywhere(summary);
     assert.equal(summary.v8.pass, true, JSON.stringify(summary.v8.checkpoints.filter((c) => !c.pass), null, 2));
