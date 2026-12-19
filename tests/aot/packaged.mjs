@@ -50,7 +50,10 @@ function script(name, image) {
 const windows = process.platform === "win32";
 
 async function reference(binaryPath, env, steps) {
-  const d = await OxreactDriver.launch({ binaryPath, env, width: 800, height: 600, timeoutMs: windows ? 180_000 : 30_000 });
+  // The reference can queue behind two WARP submissions and its 12 s
+  // reply budget. Let the host report which operation exceeded its bound.
+  const timeoutMs = windows ? 270_000 : 30_000;
+  const d = await OxreactDriver.launch({ binaryPath, env, width: 800, height: 600, timeoutMs });
   try {
     const data = [];
     for (const s of steps) {
