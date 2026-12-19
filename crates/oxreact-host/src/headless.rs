@@ -8,7 +8,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use crate::overlay_control::OverlayControl;
@@ -118,8 +118,10 @@ pub(crate) fn run_headless_with_inspector(
         .transpose()?;
     let commit = submit.clone();
     let canvas = submit.clone();
-    let document =
-        document.with_canvas(move |request| canvas.send(Event::ReadCanvas(request)).is_ok());
+    let budget = control::ReplyBudget::default();
+    let document = document.with_canvas(budget.clone(), move |request| {
+        canvas.send(Event::ReadCanvas(request)).is_ok()
+    });
     let file_dialogs = FileDialogQueue::default();
     let service_file_dialogs = file_dialogs.clone();
     let fullscreen = RecordedFullscreen::default();
@@ -149,6 +151,7 @@ pub(crate) fn run_headless_with_inspector(
     let overlays = OverlayControl::new(overlays, demand.clone());
     let gpu = pollster::block_on(StaticRenderer::headless_on(request.gpu_adapter))
         .map_err(|error| failure("GpuError", error))?;
+    budget.allow_frames_of(gpu.submission_timeout());
     let floor = Arc::new(Mutex::new(Instant::now()));
     let document_clock = Arc::clone(&floor);
     let wake_tasks = tasks.clone();
@@ -199,6 +202,7 @@ pub(crate) fn run_headless_with_inspector(
             hits,
             render,
             gpu,
+            budget,
             tasks,
             events,
             pending_calls: VecDeque::new(),
@@ -265,6 +269,9 @@ struct Session {
     hits: Arc<HitSnapshots>,
     render: RenderPipeline,
     gpu: StaticRenderer,
+    /// How long test control and canvas readbacks wait on this session,
+    /// raised for a software adapter's frames.
+    budget: control::ReplyBudget,
     tasks: mpsc::Sender<DocumentTask>,
     events: mpsc::Receiver<Event>,
     pending_calls: VecDeque<Call>,
@@ -316,18 +323,42 @@ impl Session {
         if !self.inspected {
             self.advance()?;
         }
-        // Input replies wait for a rendered frame. Leave time for dispatch
-        // around the GPU fence, including on a software adapter.
-        // Measure idle from receipt, including time spent queued behind a frame.
-        let idle_timeout = self.gpu.submission_timeout();
-        let reply_timeout = idle_timeout + Duration::from_secs(2);
-        let _server = Server::start(path, reply_timeout, move |call| {
+        // Input replies wait for a rendered frame, and a request can queue
+        // behind one; the budget allows for a software adapter's frames.
+        let _server = Server::start(path, self.budget.clone(), move |call| {
             submit.send(Event::Call(call)).is_ok()
         })
         .map_err(|error| failure("ControlError", error))?;
+        let result = self.serve_calls();
+        // Answer what is still queued with the error that ended the session,
+        // while the server still runs and its clients still wait, so they
+        // hear the cause rather than a closed channel.
+        if let Err(error) = &result {
+            self.fail_waiting(error);
+        }
+        result
+    }
+
+    fn fail_waiting(&mut self, error: &HostError) {
+        if let Some(reply) = self.frame_reply.take() {
+            control::send(reply, Err(error.clone()));
+        }
+        for call in self.pending_calls.drain(..) {
+            control::send(call.reply, Err(error.clone()));
+        }
+        while let Ok(event) = self.events.try_recv() {
+            if let Event::Call(call) = event {
+                control::send(call.reply, Err(error.clone()));
+            }
+        }
+    }
+
+    fn serve_calls(&mut self) -> Result<(), HostError> {
         if self.inspected {
             self.advance()?;
         }
+        // Measure idle from receipt, including time spent queued behind a frame.
+        let idle_timeout = self.gpu.submission_timeout();
         while !self.quitting {
             self.frame_reply = None;
             let event = if let Some(activation) = self.pending_menus.pop_front() {
@@ -387,8 +418,10 @@ impl Session {
             }
             if !matches!(&request, Request::Ime(_))
                 && let Some(edit) = self.ime.flush()
+                && let Err(error) = self.dispatch_ime(edit)
             {
-                self.dispatch_ime(edit)?;
+                control::send(reply, Err(error.clone()));
+                return Err(error);
             }
             match request {
                 Request::CrashSignal {} => {
@@ -652,15 +685,32 @@ impl Session {
                 self.events
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             }
-            .map_err(|error| failure("DocumentError", error))?;
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => failure(
+                    "DocumentError",
+                    format!(
+                        "timed out after {} s waiting for the document to commit a frame",
+                        control::REQUEST_TIMEOUT.as_secs()
+                    ),
+                ),
+                mpsc::RecvTimeoutError::Disconnected => failure(
+                    "DocumentError",
+                    "the document closed before it committed a frame",
+                ),
+            })?;
             match event {
                 Event::Committed(result) => {
                     result?;
                     break;
                 }
                 Event::ReadCanvas(request) => {
+                    // The bound is on the document's own time. A readback it
+                    // asked for runs here, as long as a frame on a software
+                    // adapter, and does not count against it.
+                    let started = Instant::now();
                     self.render
-                        .read_canvas(&mut self.gpu, request, Some(&self.tasks))
+                        .read_canvas(&mut self.gpu, request, Some(&self.tasks));
+                    deadline += started.elapsed();
                 }
                 Event::Call(call) if self.inspected && matches!(call.request, Request::Quit {}) => {
                     self.paused_call(call);
