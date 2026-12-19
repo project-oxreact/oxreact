@@ -1,6 +1,6 @@
 # Engine boundary for the compact runtime
 
-**Status:** experimental, roadmap milestone M1 ([implementation notes](compact-aot.md)). V8 stays the reference engine and the only engine linked into `oxreact-js`. Nothing on this page changes what `oxreact build` produces.
+This work is experimental and covers roadmap milestone M1 ([implementation notes](compact-aot.md)). V8 stays the reference engine and the only engine linked into `oxreact-js`. Nothing on this page changes what `oxreact build` produces.
 
 This page describes the engine-neutral, per-realm boundary in `crates/oxreact-types`. It covers the operations and rules of that boundary, the parts of the existing V8 path that now call through it, the V8 dependencies that remain, the measured cost of the wrapper and how the standalone QuickJS-ng runtime in `crates/oxreact-compact` relates to it.
 
@@ -13,11 +13,11 @@ This page describes the engine-neutral, per-realm boundary in `crates/oxreact-ty
 | Specify realm creation, module evaluation, promises and job checkpoints, typed-array borrowing, callbacks, structured clone and finalization | Specified and used: script evaluation, document scripts, job checkpoints, task turns, typed-array lending for the journal, termination. Not yet specified: realm creation, module loading, structured clone and finalization. |
 | Keep batched journal delivery and synchronous reads, with no engine crossing per DOM write | Kept. `DocumentHost` takes one call per journal batch and one per read. |
 | Run the current V8 implementation behind the new interface and check behavior and overhead | Done for the operations above: [Compatibility](#compatibility) and [Overhead](#overhead). |
-| Evaluate QuickJS-ng against the same contract | Shared host operations only. `oxreact-compact` implements the same operations separately; [Compact runtime](#compact-runtime) maps them and lists the differences. |
+| Evaluate QuickJS-ng against the same contract | Both bridges share the document host contract. [Compact runtime](#compact-runtime) covers the remaining differences. |
 
 ## The contract
 
-`crates/oxreact-types/src/realm.rs` depends on `std` and `oxreact-types` only. A test enforces that, so another engine crate can implement it without linking V8. `src/v8_realm.rs` implements it for V8.
+`crates/oxreact-types/src/realm.rs` depends on `std` and `oxreact-types` only. A test enforces that, so another engine crate can implement it without linking V8. `crates/oxreact-js/src/v8_realm.rs` implements it for V8.
 
 | Item | Meaning |
 | --- | --- |
@@ -84,8 +84,7 @@ OXREACT_V8_INVENTORY_ROOT=/tmp/head-js/crates/oxreact-js \
 | Shutdown | 1 | 2 | **0** | **0** | (was `IsolateHandle`) |
 | WebAssembly | 1 | 1 | 1 | 4 | V8's own WebAssembly; the binding counts pending compiles |
 | V8 adapter | 1 | (new) | 23 | 7 | |
-| Contract | 1 | (new) | **0** | **0** | |
-| **Total** | 61 | 836 | 852 | 463 | |
+| **Total** | 60 | 836 | 852 | 463 | |
 
 Total V8 use does not shrink at this step. The adapter is new V8 code. What changed is where V8 appears: shutdown, the task queue and the turn logic are engine-neutral, and the host has no direct V8 dependency.
 
@@ -133,7 +132,7 @@ OXREACT_REALM_BENCH_ROUNDS=5 cargo test -p oxreact-js --test document \
 
 | Check on the candidate | Result |
 | --- | --- |
-| `oxreact-js` unit tests | 58 passed. The 44 existing tests pass unchanged. 14 are new: 8 for the contract (queue ordering, turn budget, follow-ups, detachment) and 6 for the V8 adapter (JSON results, exception location, job checkpoints, termination and resume, buffer lending). |
+| `oxreact-js` unit tests | 49 passed. The eight contract tests run under `oxreact-types`, and the image snapshot test runs under `oxreact-assets`. |
 | `document` suite (shutdown, workers, frames, errors, input, network and more) | 183 passed, 2 ignored, the same as the baseline |
 | `bootstrap`, `timing`, `v8_embedding`, `window_identity` | 2, 3, 1 and 1 passed, the same as the baseline |
 | `engine_inventory` | 4 passed |
@@ -142,7 +141,7 @@ OXREACT_REALM_BENCH_ROUNDS=5 cargo test -p oxreact-js --test document \
 
 ## Compact runtime
 
-`crates/oxreact-compact` embeds QuickJS-ng through `rquickjs` and does not depend on `oxreact-js`, which would link V8. It implements the same operations separately today:
+`crates/oxreact-compact` embeds QuickJS-ng through `rquickjs` and does not depend on `oxreact-js`, which would link V8. The shared contract and the remaining differences are listed below.
 
 | Contract | `oxreact-compact` today | Difference to resolve |
 | --- | --- | --- |

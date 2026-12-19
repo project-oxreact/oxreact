@@ -317,6 +317,9 @@ Run them through your project (`npx oxreact ...`) so they find the installed
 runtime. Every command prints its options with `--help`, and the
 [CLI reference](docs/configuration.md#the-oxreact-cli) lists them all.
 
+For local engine comparisons, see the [experimental compact runtime](docs/compact-aot.md).
+The default build still uses V8.
+
 ## Distributing your app
 
 Built apps contain the Oxreact runtime, which includes third-party
