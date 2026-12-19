@@ -198,6 +198,11 @@ jobs:
         shell: bash
         run: node scripts/with-timeout.mjs 100 node --test --test-name-pattern "Windows supervisor" tests/aot/audit/collectors.test.mjs
 
+      - name: Verify macOS helper process capture
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
+        run: node scripts/with-timeout.mjs 100 node --test --test-name-pattern "macOS collector" tests/aot/audit/collectors.test.mjs
+
       - name: Install pinned NSIS for the Windows rehearsal
         if: ${{ !cancelled() && runner.os == 'Windows' && steps.build_cli.outcome == 'success' }}
         shell: pwsh
@@ -283,7 +288,12 @@ jobs:
               --fixtures all --engines chromium,v8,compact --variant "$variant" \
               --oxreact-bin "target/dist/oxreact$exe" --runtime-bin "target/dist/oxreact-runtime$exe" \
               --compact-bin "target/dist/oxreact-compact$exe" --compact-mode "$mode" \
-              --timeout-ms 300000 --out "$dir" || failed=1
+              --timeout-ms 300000 --out "$dir" || {
+                failed=1
+                for images in screenshots diffs; do
+                  if [ -d "$dir/$images" ]; then cp -R "$dir/$images" "$evidence/$images-$mode"; fi
+                done
+              }
             if [ -f "$dir/report.json" ]; then cp "$dir/report.json" "$evidence/traces-$mode.json"; fi
             if [ "$mode" = bytecode ] && [ -f "$dir/accessibility.json" ]; then
               cp "$dir/accessibility.json" "$evidence/accessibility.json"
@@ -306,7 +316,7 @@ jobs:
           node scripts/with-timeout.mjs 5400 node scripts/aot/matrix.mjs run \
             --runtime-kind compact --variant C --preset m8 \
             --runtime "target/dist/oxreact-compact$exe" --v8-runtime "target/dist/oxreact-runtime$exe" \
-            --oxreact-bin "target/dist/oxreact$exe" --out "$dir" --timeout-ms 900000 \
+            --oxreact-bin "target/dist/oxreact$exe" --out "$dir" --timeout-ms 900000 --run-timeout-ms 5100000 \
             --wpt-ui-jobs 2 --wpt-ui-shard-size 14 --wpt-ui-with-node --compare-committed-v8 \
             --accessibility "$evidence/accessibility.json" || failed=1
           if [ -f "$dir/report.json" ]; then cp "$dir/report.json" "$evidence/matrix.json"; fi

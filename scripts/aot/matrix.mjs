@@ -53,6 +53,8 @@ import {
   inspectRuntimeBinary,
   resolveDefaultOxreactBin,
   resolveDefaultRuntimeBin,
+  resolveExecutablePath,
+  withMatrixCommands,
   verifySelectedRuntime,
 } from "./matrix-runtime.mjs";
 
@@ -167,7 +169,8 @@ export function parseMatrixArgs(argv) {
     excalidrawE2e: null,
     excalidrawScenes: null,
     requireComplete: null,
-    timeoutMs: 180_000,
+    timeoutMs: null,
+    runTimeoutMs: null,
     json: false,
   };
 
@@ -233,10 +236,11 @@ export function parseMatrixArgs(argv) {
     else if (a === "--run-excalidraw-scenes") opts.excalidrawScenes = true;
     else if (a === "--require-complete") opts.requireComplete = true;
     else if (a === "--no-require-complete") opts.requireComplete = false;
-    else if (a === "--timeout-ms") {
+    else if (a === "--timeout-ms" || a === "--run-timeout-ms") {
       const n = Number(next());
-      if (!Number.isFinite(n) || n <= 0) throw new Error("--timeout-ms must be a positive number");
-      opts.timeoutMs = n;
+      if (!Number.isInteger(n) || n <= 0 || n > 2_147_483_647) throw new Error(`${a} must be a positive 32-bit integer`);
+      if (a === "--run-timeout-ms") opts.runTimeoutMs = n;
+      else opts.timeoutMs = n;
     } else if (a === "--json") opts.json = true;
     else throw new Error(`Unknown option: ${a}`);
   }
@@ -265,6 +269,11 @@ export function parseMatrixArgs(argv) {
   } else {
     opts.lanes = [...presetSpec.lanes];
   }
+  // Keep time for cold builds and the full UI shard when no explicit
+  // deadline was requested. Never inflate a caller-supplied timeout.
+  opts.buildTimeoutMs = opts.timeoutMs ?? 600_000;
+  opts.shardTimeoutMs = opts.timeoutMs ?? 300_000;
+  opts.timeoutMs ??= 180_000;
   opts.executeReact ??= presetSpec.executeReact;
   opts.executeRuntimeLane ??= presetSpec.executeRuntimeLane;
   opts.excalidrawE2e ??= presetSpec.excalidrawE2e;
@@ -273,12 +282,12 @@ export function parseMatrixArgs(argv) {
   opts.reactApps ??= presetSpec.reactApps ?? Object.keys(REACT_APPS);
   opts.libraryApps ??= [...LIBRARY_ONLY_APPS];
   opts.reactVersions ??= Object.keys(REACT_VERSIONS);
-  opts.oxreactBin = path.resolve(opts.oxreactBin ?? resolveDefaultOxreactBin(REPO_ROOT));
-  opts.runtimeBin = path.resolve(opts.runtimeBin ?? resolveDefaultRuntimeBin(opts.runtimeKind, REPO_ROOT));
-  opts.v8RuntimeBin = path.resolve(
+  opts.oxreactBin = resolveExecutablePath(opts.oxreactBin ?? resolveDefaultOxreactBin(REPO_ROOT));
+  opts.runtimeBin = resolveExecutablePath(opts.runtimeBin ?? resolveDefaultRuntimeBin(opts.runtimeKind, REPO_ROOT));
+  opts.v8RuntimeBin = resolveExecutablePath(
     opts.v8RuntimeBin ?? (opts.runtimeKind === "v8" ? opts.runtimeBin : resolveDefaultRuntimeBin("v8", REPO_ROOT)),
   );
-  opts.compactRuntimeBin = path.resolve(
+  opts.compactRuntimeBin = resolveExecutablePath(
     opts.compactRuntimeBin ?? (opts.runtimeKind === "compact" ? opts.runtimeBin : resolveDefaultRuntimeBin("compact", REPO_ROOT)),
   );
 
@@ -382,11 +391,15 @@ function loadAccessibilityAttachment(accessibilityPath) {
  * Verifies selected runtime, CLI binary, provenance, and environment metadata without executing lanes.
  */
 export async function verifyMatrixRuntime(opts) {
-  const [environment, cli, inspection] = await Promise.all([
+  // Wait for all probes to close before a failure can finalize the report.
+  const probes = await Promise.allSettled([
     collectEnvironmentMetadata({ repoRoot: REPO_ROOT, gpuAdapter: opts.gpuAdapter, lavapipe: opts.lavapipe }),
     inspectOxreactCli(opts.oxreactBin, { timeoutMs: Math.min(opts.timeoutMs, 15_000) }),
     inspectRuntimeBinary(opts.runtimeBin, { timeoutMs: Math.min(opts.timeoutMs, 15_000) }),
   ]);
+  const failed = probes.find((probe) => probe.status === "rejected");
+  if (failed) throw failed.reason;
+  const [environment, cli, inspection] = probes.map((probe) => probe.value);
   const verification = verifySelectedRuntime(inspection, {
     runtimeKind: opts.runtimeKind,
     variant: opts.variant,
@@ -420,176 +433,137 @@ export async function verifyMatrixRuntime(opts) {
   };
 }
 
-/**
- * Executes the compatibility matrix run with isolated outputs and immutability guard.
- */
+function runLane(laneName, opts, runtimeVerification) {
+  const common = { ...opts, laneName, runtimeVerification, filter: opts.wptFilter };
+  switch (laneName) {
+    case "react-inventory":
+      return runReactInventoryLane({ ...common, runtimeAll: opts.reactRuntimeAll, timeoutMs: opts.buildTimeoutMs });
+    case "wpt-dom":
+      return runWptDomLane(common);
+    case "wpt-ui":
+      return runWptUiLane({
+        ...common, engine: opts.wptUiEngine, subset: opts.wptUiSubset, subsets: opts.wptUiSubsets,
+        timeoutMs: opts.shardTimeoutMs, shardSize: opts.wptUiShardSize, jobs: opts.wptUiJobs, includeNode: opts.wptUiIncludeNode,
+      });
+    case "wpt-canvas":
+      return runWptCanvasLane({ ...common, engine: opts.wptCanvasEngine });
+    case "wpt-scrollbars":
+      return runWptScrollbarsLane({ ...common, engine: opts.wptScrollbarsEngine });
+    case "react-apps":
+      return runAppsLane({ ...common, apps: opts.reactApps, expectedApps: Object.keys(REACT_APPS) });
+    case "interactive-apps":
+      return runAppsLane({ ...common, apps: Object.keys(INTERACTIVE_APPS), expectedApps: Object.keys(INTERACTIVE_APPS) });
+    case "library-apps":
+      return runAppsLane({ ...common, apps: opts.libraryApps, expectedApps: LIBRARY_ONLY_APPS });
+    case "workbench":
+      return runAppsLane({ ...common, apps: ["workbench"], expectedApps: ["workbench"] });
+    case "frames":
+      return runFramesLane(common);
+    case "excalidraw":
+      return runExcalidrawLane({
+        ...common, timeoutMs: opts.buildTimeoutMs, reuseBinary: opts.reuseExcalidrawBinary,
+        runE2e: opts.excalidrawE2e, runScenes: opts.excalidrawScenes,
+      });
+    case "negatives":
+      return runAllNegatives({
+        ...common, outDir: path.join(opts.outDir, "negatives"),
+        gpuAdapter: opts.lavapipe ? "software" : opts.gpuAdapter, timeoutMs: Math.min(opts.timeoutMs, 30_000),
+      });
+    default:
+      throw new Error(`Unknown lane ${laneName}`);
+  }
+}
+
+function failedLane(lane, operation, reason) {
+  return { lane, status: "failing", reason, firstDivergence: { lane, operation, reason } };
+}
+
+// Keep an interrupted run evaluable even when the outer CI timeout kills the
+// entire process tree without delivering a signal (Windows taskkill /T).
 export async function runMatrix(opts) {
   fs.mkdirSync(opts.outDir, { recursive: true });
-  const beforeTracked = snapshotTrackedResults(REPO_ROOT);
-
-  const preflight = await verifyMatrixRuntime(opts);
-  const { environment, cli, runtime } = preflight;
-  let provenance = preflight.provenance;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const cancel = (reason) => controller.abort(new Error(reason));
+  const interrupt = () => cancel("matrix interrupted by signal");
+  const timer = opts.runTimeoutMs && setTimeout(() => {
+    controller.abort(new DOMException(`matrix timeout after ${opts.runTimeoutMs}ms`, "TimeoutError"));
+  }, opts.runTimeoutMs);
+  if (isMain) {
+    process.once("SIGINT", interrupt);
+    process.once("SIGTERM", interrupt);
+  }
+  const started = performance.now();
+  const log = (message) => console.error(`[matrix +${Math.round((performance.now() - started) / 1000)}s] ${message}`);
+  const steps = [];
   const lanes = {};
-
-  // Refuse to execute compatibility lanes if the selected runtime failed verification!
-  if (runtime.verification.valid) {
-    for (const laneName of opts.lanes) {
-      if (laneName === "react-inventory") {
-        lanes[laneName] = await runReactInventoryLane({
-          outDir: opts.outDir,
-          runtimeVerification: runtime.verification,
-          reactVersions: opts.reactVersions,
-          executeReact: opts.executeReact,
-          executeRuntimeLane: opts.executeRuntimeLane,
-          runtimeAll: opts.reactRuntimeAll,
-          timeoutMs: opts.timeoutMs,
-        });
-      } else if (laneName === "wpt-dom") {
-        lanes[laneName] = await runWptDomLane({
-          outDir: opts.outDir,
-          runtimeVerification: runtime.verification,
-          filter: opts.wptFilter,
-          timeoutMs: opts.timeoutMs,
-        });
-      } else if (laneName === "wpt-ui") {
-        lanes[laneName] = await runWptUiLane({
-          outDir: opts.outDir,
-          runtimeVerification: runtime.verification,
-          oxreactBin: opts.oxreactBin,
-          runtimeBin: opts.runtimeBin,
-          gpuAdapter: opts.gpuAdapter,
-          lavapipe: opts.lavapipe,
-          engine: opts.wptUiEngine,
-          subset: opts.wptUiSubset,
-          subsets: opts.wptUiSubsets,
-          filter: opts.wptFilter,
-          shardSize: opts.wptUiShardSize,
-          jobs: opts.wptUiJobs,
-          includeNode: opts.wptUiIncludeNode,
-          timeoutMs: opts.timeoutMs,
-        });
-      } else if (laneName === "wpt-canvas") {
-        lanes[laneName] = await runWptCanvasLane({
-          outDir: opts.outDir,
-          runtimeVerification: runtime.verification,
-          oxreactBin: opts.oxreactBin,
-          runtimeBin: opts.runtimeBin,
-          gpuAdapter: opts.gpuAdapter,
-          lavapipe: opts.lavapipe,
-          engine: opts.wptCanvasEngine,
-          filter: opts.wptFilter,
-          timeoutMs: opts.timeoutMs,
-        });
-      } else if (laneName === "wpt-scrollbars") {
-        lanes[laneName] = await runWptScrollbarsLane({
-          outDir: opts.outDir,
-          runtimeVerification: runtime.verification,
-          oxreactBin: opts.oxreactBin,
-          runtimeBin: opts.runtimeBin,
-          gpuAdapter: opts.gpuAdapter,
-          lavapipe: opts.lavapipe,
-          engine: opts.wptScrollbarsEngine,
-          filter: opts.wptFilter,
-          timeoutMs: opts.timeoutMs,
-        });
-      } else if (laneName === "react-apps") {
-        lanes[laneName] = await runAppsLane({
-          laneName,
-          apps: opts.reactApps,
-          expectedApps: Object.keys(REACT_APPS),
-          outDir: opts.outDir,
-          oxreactBin: opts.oxreactBin,
-          runtimeBin: opts.runtimeBin,
-          variant: opts.variant,
-          runtimeVerification: runtime.verification,
-          gpuAdapter: opts.gpuAdapter,
-          lavapipe: opts.lavapipe,
-          timeoutMs: opts.timeoutMs,
-        });
-      } else if (laneName === "interactive-apps") {
-        lanes[laneName] = await runAppsLane({
-          laneName,
-          apps: Object.keys(INTERACTIVE_APPS),
-          expectedApps: Object.keys(INTERACTIVE_APPS),
-          outDir: opts.outDir,
-          oxreactBin: opts.oxreactBin,
-          runtimeBin: opts.runtimeBin,
-          variant: opts.variant,
-          runtimeVerification: runtime.verification,
-          gpuAdapter: opts.gpuAdapter,
-          lavapipe: opts.lavapipe,
-          timeoutMs: opts.timeoutMs,
-        });
-      } else if (laneName === "library-apps") {
-        lanes[laneName] = await runAppsLane({
-          laneName,
-          apps: opts.libraryApps,
-          expectedApps: [...LIBRARY_ONLY_APPS],
-          outDir: opts.outDir,
-          oxreactBin: opts.oxreactBin,
-          runtimeBin: opts.runtimeBin,
-          variant: opts.variant,
-          runtimeVerification: runtime.verification,
-          gpuAdapter: opts.gpuAdapter,
-          lavapipe: opts.lavapipe,
-          timeoutMs: opts.timeoutMs,
-        });
-      } else if (laneName === "workbench") {
-        lanes[laneName] = await runAppsLane({
-          laneName,
-          apps: ["workbench"],
-          expectedApps: ["workbench"],
-          outDir: opts.outDir,
-          oxreactBin: opts.oxreactBin,
-          runtimeBin: opts.runtimeBin,
-          variant: opts.variant,
-          runtimeVerification: runtime.verification,
-          gpuAdapter: opts.gpuAdapter,
-          lavapipe: opts.lavapipe,
-          timeoutMs: opts.timeoutMs,
-        });
-      } else if (laneName === "frames") {
-        lanes[laneName] = await runFramesLane({
-          outDir: opts.outDir,
-          oxreactBin: opts.oxreactBin,
-          runtimeBin: opts.runtimeBin,
-          variant: opts.variant,
-          runtimeVerification: runtime.verification,
-          gpuAdapter: opts.gpuAdapter,
-          lavapipe: opts.lavapipe,
-          includeWptIframes: opts.includeWptIframes,
-          timeoutMs: opts.timeoutMs,
-        });
-      } else if (laneName === "excalidraw") {
-        lanes[laneName] = await runExcalidrawLane({
-          outDir: opts.outDir,
-          oxreactBin: opts.oxreactBin,
-          runtimeBin: opts.runtimeBin,
-          variant: opts.variant,
-          runtimeVerification: runtime.verification,
-          gpuAdapter: opts.gpuAdapter,
-          lavapipe: opts.lavapipe,
-          reuseBinary: opts.reuseExcalidrawBinary,
-          runE2e: opts.excalidrawE2e,
-          runScenes: opts.excalidrawScenes,
-          timeoutMs: Math.max(opts.timeoutMs, 600_000),
-        });
-      } else if (laneName === "negatives") {
-        lanes[laneName] = await runAllNegatives({
-          outDir: path.join(opts.outDir, "negatives"),
-          oxreactBin: opts.oxreactBin,
-          v8RuntimeBin: opts.v8RuntimeBin,
-          compactRuntimeBin: opts.compactRuntimeBin,
-          gpuAdapter: opts.lavapipe ? "software" : opts.gpuAdapter,
-          timeoutMs: Math.min(opts.timeoutMs, 30_000),
-        });
-      }
+  let preflight = {
+    environment: { platform: process.platform, arch: process.arch },
+    runtime: { requestedKind: opts.runtimeKind, variant: opts.variant, binaryPath: opts.runtimeBin,
+      verification: { valid: false, errors: ["runtime verification incomplete"] } },
+  };
+  const checkpoint = () => saveReport(opts, preflight, lanes, steps, null);
+  let active = "preflight";
+  function progress(step) {
+    const status = step.durationMs !== undefined
+      ? `exit=${step.signal ?? step.code} ${step.durationMs}ms`
+      : step.elapsedMs ? `running ${step.elapsedMs}ms` : `pid=${step.pid} limit=${step.timeoutMs}ms`;
+    log([`${active} ${step.label}`, status, step.error, step.tail].filter(Boolean).join(" "));
+    steps.push({ lane: active, ...step });
+    try {
+      checkpoint();
+    } catch (err) {
+      cancel(`writing checkpoint: ${err.message}`);
     }
   }
+  try {
+    log(`starting ${process.platform}/${process.arch} ${opts.runtimeKind}/${opts.variant} ${opts.lanes.join(",")}`);
+    checkpoint();
+    const before = snapshotTrackedResults(REPO_ROOT);
+    await withMatrixCommands({ signal, progress }, async () => {
+      try {
+        preflight = await verifyMatrixRuntime(opts);
+        signal.throwIfAborted();
+      } catch (err) {
+        preflight.runtime.verification = { valid: false, errors: [err.message] };
+      }
+      const { verification } = preflight.runtime;
+      if (!verification.valid) return;
+      log(`verified ${verification.detectedEngine} control=${verification.controlTransport} sha256=${verification.sha256}`);
+      for (const name of opts.lanes) {
+        active = name;
+        const start = performance.now();
+        log(`${name} starting`);
+        lanes[name] = failedLane(name, "incomplete", "Lane did not finish");
+        checkpoint();
+        const offset = steps.length;
+        try {
+          signal.throwIfAborted();
+          lanes[name] = await runLane(name, opts, verification);
+          signal.throwIfAborted();
+          const failure = steps.slice(offset).find((s) => s.error);
+          if (failure && lanes[name].status === "passing") {
+            Object.assign(lanes[name], failedLane(name, failure.label, failure.error));
+          }
+        } catch (err) {
+          lanes[name] = failedLane(name, "runner", err.message);
+        }
+        log(`${name} ${lanes[name].status} ${Math.round(performance.now() - start)}ms ${lanes[name].firstDivergence?.reason ?? ""}`);
+        if (signal.aborted) break;
+      }
+    });
+    const tracked = verifyTrackedResultsUnchanged(before, snapshotTrackedResults(REPO_ROOT));
+    return saveReport(opts, preflight, lanes, steps, tracked, signal.reason?.message);
+  } finally {
+    clearTimeout(timer);
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+  }
+}
 
+function saveReport(opts, { runtime, cli, environment, provenance }, lanes, steps, trackedResults, interrupted) {
   // Re-bind Excalidraw packaged binary into provenance if present and signing files were supplied.
-  if (lanes.excalidraw?.packaging?.binarySha256 && (opts.signingPaths?.length ?? 0) > 0) {
+  if (trackedResults && lanes.excalidraw?.packaging?.binarySha256 && (opts.signingPaths?.length ?? 0) > 0) {
     provenance = collectMatrixProvenance({
       repoRoot: REPO_ROOT,
       runtimeBin: opts.runtimeBin,
@@ -608,8 +582,6 @@ export async function runMatrix(opts) {
     });
   }
 
-  const afterTracked = snapshotTrackedResults(REPO_ROOT);
-  const trackedResults = verifyTrackedResultsUnchanged(beforeTracked, afterTracked);
   const accessibility = loadAccessibilityAttachment(opts.accessibilityPath);
   const exceptions = collectKnownExceptions(lanes);
   const firstDivergence = extractFirstDivergence({
@@ -635,6 +607,7 @@ export async function runMatrix(opts) {
     schemaVersion: MATRIX_SCHEMA_VERSION,
     generatedAt: new Date().toISOString(),
     preset: opts.preset,
+    execution: { partial: !trackedResults || Boolean(interrupted), interrupted, requested: opts.lanes, steps },
     outDir: opts.outDir,
     environment,
     cli,
@@ -649,7 +622,7 @@ export async function runMatrix(opts) {
     lanes,
   };
 
-  if (runtime.requestedKind === "compact" && runtime.verification.valid && (opts.baselinePath || opts.compareCommittedV8)) {
+  if (trackedResults && !interrupted && runtime.requestedKind === "compact" && runtime.verification.valid && (opts.baselinePath || opts.compareCommittedV8)) {
     const baseline = opts.baselinePath
       ? JSON.parse(fs.readFileSync(path.resolve(opts.baselinePath), "utf8"))
       : null;
@@ -658,8 +631,13 @@ export async function runMatrix(opts) {
 
   const reportJsonPath = path.join(opts.outDir, "report.json");
   const summaryMdPath = path.join(opts.outDir, "summary.md");
-  fs.writeFileSync(reportJsonPath, `${JSON.stringify(report, null, 2)}\n`);
-  fs.writeFileSync(summaryMdPath, renderMatrixSummaryMarkdown(report));
+  for (const [file, content] of [
+    [reportJsonPath, `${JSON.stringify(report, null, 2)}\n`],
+    [summaryMdPath, renderMatrixSummaryMarkdown(report)],
+  ]) {
+    fs.writeFileSync(`${file}.tmp`, content);
+    fs.renameSync(`${file}.tmp`, file);
+  }
   return { report, reportJsonPath, summaryMdPath };
 }
 
@@ -698,7 +676,8 @@ Key options:
   --lavapipe                        Pin Vulkan ICD to Mesa Lavapipe software adapter
   --out <dir>                       Isolated output directory (never writes tests/results/)
   --require-complete                Require full M3/M8 promotion completeness
-  --timeout-ms <ms>                 Per-step timeout in ms (default: 180000)
+  --timeout-ms <ms>                 Per-step limit (default 180000, UI 300000, React/Excalidraw 600000)
+  --run-timeout-ms <ms>             Overall deadline for run, including preflight
   --json                            Print JSON output to stdout
 `;
 }

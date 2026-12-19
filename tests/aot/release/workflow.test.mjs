@@ -35,6 +35,8 @@ test("AOT workflow builds paired V8 and compact dist binaries on the desktop mat
   assert.match(workflow, /cargo build --locked --profile dist -p oxreact-compact --bin oxreact-compact/);
   assert.match(workflow, /release-fixtures\.mjs/);
   assert.match(workflow, /release-evidence\.mjs/);
+  assert.match(workflow, /--test-name-pattern "macOS collector"/);
+  assert.match(workflow, /--test-name-pattern "Windows supervisor"/);
   assert.match(workflow, /release-smoke\.mjs/);
   assert.match(workflow, /release-rollback\.mjs/);
   assert.match(workflow, /release-gate\.mjs/);
@@ -99,4 +101,12 @@ test("headless adapter overrides stay downstream of the platform audit and are c
   const adapter = fs.readFileSync(path.join(repoRoot,"scripts/aot/windows-adapter.ps1"),"utf8");
   assert.match(adapter, /New-ItemProperty -Path \$registry -Name \$icd -PropertyType DWord -Value 0 \|/);
   assert.match(adapter, /Remove-ItemProperty -Path \$registry -Name \$env:OXREACT_REGISTERED_ICD/);
+});
+
+test("matrix timeout leaves time to save partial evidence before the job wrapper exits", () => {
+  const outerSeconds = workflow.match(/with-timeout\.mjs (\d+) node scripts\/aot\/matrix\.mjs run/);
+  const innerMs = workflow.match(/--run-timeout-ms (\d+)/);
+  assert.ok(outerSeconds && innerMs);
+  assert.ok(Number(outerSeconds[1]) * 1000 - Number(innerMs[1]) >= 60_000);
+  assert.match(workflow, /for images in screenshots diffs/);
 });

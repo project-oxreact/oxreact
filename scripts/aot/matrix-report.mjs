@@ -1055,7 +1055,9 @@ export function renderMatrixSummaryMarkdown(report) {
   if (report.cli) {
     lines.push(`- **CLI Binary**: \`${report.cli.path}\` (${report.cli.version ?? "unknown"}, SHA-256 \`${report.cli.sha256 ?? "missing"}\`)`);
   }
-  lines.push(`- **Tracked Results Unchanged**: \`${report.trackedResults.unchanged}\` (${report.trackedResults.checkedFiles} files verified)`);
+  if (report.execution?.partial) lines.push(`- **Partial run**: ${report.execution.interrupted ?? "in progress or interrupted"}`);
+  if (report.runtime.verification.controlTransport) lines.push(`- **Control transport**: ${report.runtime.verification.controlTransport}`);
+  if (report.trackedResults) lines.push(`- **Tracked Results Unchanged**: \`${report.trackedResults.unchanged}\` (${report.trackedResults.checkedFiles} files verified)`);
   lines.push("");
 
   if (report.firstDivergence) {
@@ -1075,7 +1077,9 @@ export function renderMatrixSummaryMarkdown(report) {
   lines.push("| --- | --- | --- |");
   for (const [name, data] of Object.entries(report.lanes)) {
     let detail = "";
-    if (name === "react-inventory") {
+    if (data.status === "failing" && data.reason) {
+      detail = data.reason;
+    } else if (name === "react-inventory") {
       detail = `${data.inventoryTotals?.passingCases ?? 0} passing / ${data.inventoryTotals?.excludedCases ?? 0} excluded across ${data.inventoryTotals?.versions ?? 0} React versions`;
     } else if (name === "wpt-dom") {
       detail = `${data.passed}/${data.totalSubtests} subtests (${((data.passRate ?? 0) * 100).toFixed(1)}%)`;
