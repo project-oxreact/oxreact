@@ -3,12 +3,45 @@
 //! their expansion back into the same ordinary records.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
 use oxreact_types::journal::{AtomKind, NO_STRING, Opcode, Record};
 use oxreact_types::uiir::{Operand, SlotKind, ValidModule};
 
 use crate::StringTable;
+
+/// A multiply-rotate hasher for atom texts, eight bytes at a time. The
+/// tables it serves hold only module texts and never grow at runtime, so a
+/// document's text can at worst probe a fixed chain: SipHash's resistance
+/// to chosen keys buys nothing here, and costs a few nanoseconds for each
+/// atom a document defines.
+#[derive(Default)]
+pub(crate) struct TextHasher(u64);
+
+impl Hasher for TextHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(*word)).wrapping_mul(K);
+        }
+        let mut tail = [0u8; 8];
+        tail[..rest.len()].copy_from_slice(rest);
+        self.0 =
+            (self.0.rotate_left(5) ^ u64::from_le_bytes(tail) ^ rest.len() as u64).wrapping_mul(K);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.write(&(n as u64).to_le_bytes());
+    }
+}
+
+type TextMap<V> = HashMap<Box<[u16]>, V, BuildHasherDefault<TextHasher>>;
 
 /// An operand after compilation: atoms point at a binding key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +84,7 @@ pub struct CompiledModule {
     /// (atom kind, text) for each binding key.
     pub(crate) keys: Vec<(AtomKind, u32)>,
     /// Text to binding keys, per raw atom kind.
-    wanted: HashMap<u32, HashMap<Box<[u16]>, Vec<u32>>>,
+    wanted: HashMap<u32, TextMap<Vec<u32>>>,
     /// Templates by the opcode of their first op.
     by_first: HashMap<u8, Vec<usize>>,
 }
@@ -108,7 +141,7 @@ impl CompiledModule {
                 width: usize::from(template.nodes) + template.slots.len(),
             });
         }
-        let mut wanted: HashMap<u32, HashMap<Box<[u16]>, Vec<u32>>> = HashMap::new();
+        let mut wanted: HashMap<u32, TextMap<Vec<u32>>> = HashMap::new();
         for (key, (kind, si)) in keys.iter().enumerate() {
             wanted
                 .entry(*kind as u32)
@@ -227,6 +260,20 @@ impl AtomBinding {
         self.undo.len()
     }
 
+    /// The keys changed since [`Self::changes`] returned `mark`.
+    pub(crate) fn changed_since(&self, mark: usize) -> impl Iterator<Item = u32> + '_ {
+        self.undo[mark.min(self.undo.len())..]
+            .iter()
+            .map(|&(key, _)| key)
+    }
+
+    /// Whether a key was bound to a different id before it changed.
+    pub(crate) fn was_bound(&self, mark: usize, key: u32) -> bool {
+        self.undo[mark.min(self.undo.len())..]
+            .iter()
+            .any(|&(k, previous)| k == key && matches!(previous, Bound::Id(_)))
+    }
+
     pub(crate) fn id(&self, key: u32) -> Option<u32> {
         match self.bound[key as usize] {
             Bound::Id(id) => Some(id),
@@ -280,15 +327,23 @@ impl Matches {
     }
 
     pub(crate) fn raw(&mut self, index: usize) {
+        self.raw_run(index, 1);
+    }
+
+    /// `count` ordinary records from `index`.
+    pub(crate) fn raw_run(&mut self, index: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
         if let Some(Segment::Raw { start, len }) = self.segments.last_mut()
             && (*start + *len) as usize == index
         {
-            *len += 1;
+            *len += count as u32;
             return;
         }
         self.segments.push(Segment::Raw {
             start: index as u32,
-            len: 1,
+            len: count as u32,
         });
     }
 }

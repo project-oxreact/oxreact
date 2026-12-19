@@ -105,11 +105,11 @@ impl BatchDecoder {
         bytes: &'bytes [u8],
     ) -> Result<DecodedBatch<'state, 'bytes>, JournalError> {
         let batch = Batch::new(bytes).map_err(JournalError::Batch)?;
-        // With a plan installed every batch takes the planned path, even
-        // after the cost guard switched matching off, so a capture always
-        // describes the batch it came with.
+        // With a plan installed every batch takes the planned path while
+        // matching runs or a capture must describe the batch. Once the cost
+        // guard switched matching off, the plain loop below runs again.
         #[cfg(feature = "uiir")]
-        if self.plan.is_some() {
+        if self.plan.as_ref().is_some_and(|plan| !plan.plain()) {
             return self.validate_planned(batch);
         }
         let mut changes = State {
@@ -121,6 +121,10 @@ impl BatchDecoder {
                 .map_err(RecordError::Decode)
                 .and_then(|record| self.validate_record(record, batch.strings, &mut changes));
             result.map_err(|error| JournalError::Record { index, error })?;
+        }
+        #[cfg(feature = "uiir")]
+        if let Some(plan) = self.plan.as_deref_mut() {
+            plan.passed_plainly(batch.records.len());
         }
         Ok(DecodedBatch {
             batch,
@@ -539,11 +543,32 @@ impl BatchDecoder {
         };
         let records = batch.records;
         let strings = batch.strings;
-        let matching = plan.matching(records.len());
+        if !plan.matching(records.len()) {
+            self.plain_run(records, 0, records.len(), strings, &mut changes)?;
+            plan.raw(0, records.len());
+            // A batch too short for any template still teaches its atoms.
+            if plan.is_active() {
+                for bytes in records {
+                    if bytes[0] == Opcode::DefineAtom as u8 {
+                        self.observe_defined(plan, bytes, &changes);
+                    }
+                }
+            }
+            plan.finish(records.len());
+            return Ok(changes);
+        }
         let mut index = 0;
         while index < records.len() {
-            if matching
-                && plan.starts(&records[index])
+            // Records that can neither start an instance nor define an atom
+            // run through a copy of the plain loop.
+            let end = plan.next_stop(records, index);
+            if end > index {
+                self.plain_run(records, index, end, strings, &mut changes)?;
+                plan.raw(index, end - index);
+                index = end;
+                continue;
+            }
+            if plan.starts(&records[index])
                 && let Some(len) = plan.try_at(records, index, strings, |locals, outside| {
                     self.prove(&mut changes, locals, outside)
                 })
@@ -551,17 +576,70 @@ impl BatchDecoder {
                 index += len;
                 continue;
             }
-            let fresh = self.planned_record(&records[index], index, strings, &mut changes)?;
-            if let Some(id) = fresh
-                && let Some(atom) = changes.atoms.get(&id)
-            {
-                plan.observe_atom(id, atom.kind, &atom.text);
-            }
-            plan.raw(index);
+            self.ordinary_record(plan, records, index, strings, &mut changes)?;
+            plan.raw(index, 1);
             index += 1;
         }
         plan.finish(records.len());
         Ok(changes)
+    }
+
+    /// Validates one record with the same steps as [`Self::validate`]'s
+    /// loop, then teaches the plan the atom a DEFINE_ATOM record defined or
+    /// repeated: a repeat must have the same kind and text, so learning it
+    /// again changes nothing.
+    #[inline(always)]
+    fn ordinary_record(
+        &self,
+        plan: &mut crate::uiir::DocumentPlan,
+        records: &[[u8; RECORD_SIZE]],
+        index: usize,
+        strings: StringTable<'_>,
+        changes: &mut State,
+    ) -> Result<(), JournalError> {
+        let bytes = &records[index];
+        let result = Record::decode(bytes, index * RECORD_SIZE)
+            .map_err(RecordError::Decode)
+            .and_then(|record| self.validate_record(record, strings, changes));
+        result.map_err(|error| JournalError::Record { index, error })?;
+        if bytes[0] == Opcode::DefineAtom as u8 {
+            self.observe_defined(plan, bytes, changes);
+        }
+        Ok(())
+    }
+
+    /// Records `start..end`, validated exactly as [`Self::validate`]'s
+    /// loop does.
+    #[inline(always)]
+    fn plain_run(
+        &self,
+        records: &[[u8; RECORD_SIZE]],
+        start: usize,
+        end: usize,
+        strings: StringTable<'_>,
+        changes: &mut State,
+    ) -> Result<(), JournalError> {
+        for (index, bytes) in records.iter().enumerate().take(end).skip(start) {
+            let result = Record::decode(bytes, index * RECORD_SIZE)
+                .map_err(RecordError::Decode)
+                .and_then(|record| self.validate_record(record, strings, changes));
+            result.map_err(|error| JournalError::Record { index, error })?;
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn observe_defined(
+        &self,
+        plan: &mut crate::uiir::DocumentPlan,
+        bytes: &[u8; RECORD_SIZE],
+        changes: &State,
+    ) {
+        let id = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        if let Some(atom) = find_atom(changes, &self.state, id) {
+            plan.observe_atom(id, atom.kind, &atom.text);
+        }
     }
 
     /// Validates one record as plain validation does. Returns the id of an
@@ -713,7 +791,7 @@ impl BatchDecoder {
                         let values = &segments.values[values as usize..][..width];
                         let (locals, outside) = plan.instance_nodes(template, values);
                         let proved = self.prove(&mut changes, locals, outside);
-                        plan.note_instance(len, proved);
+                        plan.note_instance(template, len, proved);
                         if !proved {
                             plain(start as usize..start as usize + len, &mut changes)?;
                         }

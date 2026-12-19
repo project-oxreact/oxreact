@@ -6,11 +6,12 @@
 use std::sync::{Arc, Mutex};
 
 use oxreact_journal::uiir::{
-    AtomBinding, COMPACT_HEADER_SIZE, CompactBatchError, CompactError, CompiledModule,
-    DocumentPlan, InferConfig, Inference, Matcher, Plan, PlanConfig, PlanStats, PoolCandidate,
-    PoolCategories, PoolStats, PoolTrainer, ShadowConfig, ShadowMode, ShadowSession, ShadowTap,
-    Stop, add_pools, encode_compact, expand_to_batch, initial_batches, pool_operand, same_records,
-    scan_svg_paths, shadow_tap_file,
+    AtomBinding, COMPACT_HEADER_SIZE, CompactBatchError, CompactError, CompiledModule, CostModel,
+    DocumentPlan, InferConfig, Inference, MAX_CANDIDATES, Matcher, Plan, PlanConfig, PlanStats,
+    PoolCandidate, PoolCategories, PoolStats, PoolTrainer, ShadowConfig, ShadowMode, ShadowSession,
+    ShadowTap, Stop, TemplateStats, add_pools, add_template_stats, encode_compact, expand_to_batch,
+    initial_batches, pool_operand, replay_config, same_records, scan_svg_paths, select,
+    shadow_tap_file,
 };
 use oxreact_journal::{
     Asset, BatchDecoder, BatchWriter, JournalTap, TapBatch, TapEvent, TapFrame, TapHeader,
@@ -978,19 +979,24 @@ fn a_failed_proof_falls_back_to_the_plain_error() {
     // The same row, valid, still proves.
     write_row(&mut stream, fresh);
     let batches = stream.finish();
-    // The first is not even a structural match: an outside node may not be
-    // one of the instance's own locals. The others match and fail the proof.
-    for (bad, refuted) in [(1, 0), (2, 1), (3, 1)] {
-        let stats = assert_same_as_plain(
-            &module,
-            &[batches[0].clone(), batches[bad].clone()],
-            PlanConfig::default(),
-        );
+    // All three match the row's shape and fail the proof. In the first, the
+    // local that reuses the live list's id is not fresh. A capturing plan
+    // applies the exact rules, under which an outside node may not be one
+    // of the instance's own locals, so it rejects the first structurally.
+    for (bad, refuted, exact) in [(1, 1, 0), (2, 1, 1), (3, 1, 1)] {
+        let batches = [batches[0].clone(), batches[bad].clone()];
+        let stats = assert_same_as_plain(&module, &batches, PlanConfig::default());
         assert_eq!(
             (stats.instances, stats.refuted),
             (0, refuted),
             "batch {bad}"
         );
+        let capture = PlanConfig {
+            capture: true,
+            ..PlanConfig::default()
+        };
+        let stats = assert_same_as_plain(&module, &batches, capture);
+        assert_eq!((stats.instances, stats.refuted), (0, exact), "batch {bad}");
     }
     let stats = assert_same_as_plain(
         &module,
@@ -1097,6 +1103,7 @@ fn the_cost_guard_switches_matching_off() {
         probation_records: 16,
         min_matched_percent: 50,
         capture: false,
+        costs: None,
     };
     let stats = assert_same_as_plain(&list_row_module(), &stream.finish(), config);
     assert!(stats.disabled);
@@ -1690,4 +1697,466 @@ fn a_receiver_plans_plain_batches_after_compact_ones() {
     // The second batch holds the three rows.
     decoder.validate(&batches[1]).unwrap().commit();
     assert_eq!(decoder.plan().unwrap().stats().instances, 3);
+}
+
+// Selection, fast rejection and the cost guard. None of them may change a
+// validation result; each test compares with plain validation.
+
+/// The guard settings every equivalence test runs under.
+fn guard_settings() -> Vec<PlanConfig> {
+    let tight = CostModel {
+        template_allowance: 1,
+        document_allowance: 40,
+        ..CostModel::default()
+    };
+    vec![
+        PlanConfig::default(),
+        PlanConfig {
+            costs: None,
+            ..PlanConfig::default()
+        },
+        PlanConfig::bytes_first(),
+        PlanConfig {
+            probation_records: 0,
+            ..PlanConfig::default()
+        },
+        PlanConfig {
+            costs: Some(tight),
+            ..PlanConfig::default()
+        },
+        PlanConfig {
+            costs: Some(CostModel {
+                document_allowance: 0,
+                ..CostModel::default()
+            }),
+            ..PlanConfig::default()
+        },
+    ]
+}
+
+/// `<div>` followed by a style: tried by every `div`, matched by none.
+fn never_module(base: ValidModule) -> ValidModule {
+    use Operand::*;
+    let mut module = base.into_module();
+    let div = module.strings.iter().position(|t| *t == s("div")).unwrap() as u32;
+    module.strings.push(s("color"));
+    module.strings.push(s("red"));
+    let color = module.strings.len() as u32 - 2;
+    module.templates.push(Template {
+        id: 2,
+        name: div,
+        required_flags: 0,
+        nodes: 1,
+        slots: vec![],
+        ops: vec![
+            op(OpKind::CreateElement, Local(0), Atom(div), Zero),
+            op(OpKind::SetStyle, Local(0), Atom(color), String(color + 1)),
+        ],
+    });
+    module.validate().unwrap()
+}
+
+/// Rows, divs that only try templates, releases and a bad batch.
+fn mixed_stream() -> Vec<Vec<u8>> {
+    let mut stream = Stream::new();
+    stream.atoms();
+    let list = stream.container();
+    stream.end();
+    for batch in 0..12 {
+        for i in 0..3 {
+            stream.list_row(list, &format!("row {batch} {i}"));
+            let div = stream.container();
+            stream.rec(Opcode::Insert, list, div, 0);
+            if i == 1 {
+                stream.rec(Opcode::Release, div, 0, 0);
+            }
+        }
+        stream.end();
+    }
+    stream.finish()
+}
+
+#[test]
+fn every_guard_setting_gets_the_plain_result() {
+    let base = mixed_stream();
+    for module in [list_row_module(), never_module(list_row_module())] {
+        for config in guard_settings() {
+            let stats = assert_same_as_plain(&module, &base, config);
+            assert!(stats.records > 0);
+            // Flip one bit per batch: errors must name the same record.
+            for (batch, bit) in [(3, 7), (5, 130), (8, 300), (11, 64)] {
+                let mut copy = base.clone();
+                let at = 16 + bit / 8 % (copy[batch].len() - 16);
+                copy[batch][at] ^= 1 << (bit % 8);
+                assert_same_as_plain(&module, &copy, config);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_same_journal_gets_the_same_decisions_every_time() {
+    let module = never_module(list_row_module());
+    let batches = mixed_stream();
+    let config = PlanConfig {
+        capture: true,
+        costs: Some(CostModel {
+            template_allowance: 1,
+            ..CostModel::default()
+        }),
+        ..PlanConfig::default()
+    };
+    let run = || {
+        // Each decoder's hash maps have their own random seeds, so this also
+        // varies the order in which the plan learns the decoder's atoms.
+        let mut decoder = planned(&module, config);
+        let mut segments = Vec::new();
+        for bytes in &batches {
+            let decoded = decoder.validate(bytes).unwrap();
+            let matches = decoded.plan().unwrap().matches();
+            segments.push((matches.segments.clone(), matches.values.clone()));
+            decoded.commit();
+        }
+        let plan = decoder.plan().unwrap();
+        let templates: Vec<TemplateStats> = plan.template_stats().collect();
+        (plan.stats(), templates, segments)
+    };
+    let first = run();
+    assert!(
+        first.0.instances > 0 && first.0.retired == 1,
+        "{:?}",
+        first.0
+    );
+    for _ in 0..4 {
+        assert_eq!(run(), first);
+    }
+    let a = Plan::new(CompiledModule::new(module.clone()));
+    let b = Plan::new(CompiledModule::new(module));
+    assert_eq!(a.try_order(), b.try_order());
+    assert_eq!(a.summary(), b.summary());
+}
+
+#[test]
+fn a_longer_template_is_tried_before_one_it_starts_with() {
+    // The row alone comes first in the module, the row with its list
+    // insertion second.
+    let mut module = row_module().into_module();
+    let mut longer = list_row_module().into_module().templates.remove(0);
+    longer.id = 2;
+    module.templates.push(longer);
+    let module = module.validate().unwrap();
+    let plan = Plan::new(CompiledModule::new(module.clone()));
+    assert_eq!(plan.try_order(), vec![1, 0]);
+    let stats = assert_same_as_plain(&module, &list_rows(4), PlanConfig::default());
+    assert_eq!(stats.instances, 4);
+    assert_eq!(stats.matched_records, 4 * LIST_ROW_RECORDS as u64);
+}
+
+#[test]
+fn duplicate_and_excess_templates_are_never_tried() {
+    use Operand::*;
+    let mut module = list_row_module().into_module();
+    let mut twin = module.templates[0].clone();
+    twin.id = 2;
+    module.templates.push(twin);
+    let plan = Plan::new(CompiledModule::new(module.clone().validate().unwrap()));
+    let summary = plan.summary();
+    assert_eq!((summary.duplicates, summary.dispatched), (1, 1));
+    assert!(plan.is_dispatched(0) && !plan.is_dispatched(1));
+    let stats = assert_same_as_plain(
+        &module.clone().validate().unwrap(),
+        &list_rows(2),
+        PlanConfig::default(),
+    );
+    assert_eq!(stats.instances, 2);
+
+    // Twenty templates on one dispatch key: the sixteen longest stay.
+    let mut module = list_row_module().into_module();
+    module.templates.clear();
+    let div = module.strings.iter().position(|t| *t == s("div")).unwrap() as u32;
+    let class = module
+        .strings
+        .iter()
+        .position(|t| *t == s("class"))
+        .unwrap() as u32;
+    for i in 0..20u32 {
+        module.strings.push(s(&format!("c{i}")));
+        let value = module.strings.len() as u32 - 1;
+        let mut ops = vec![op(OpKind::CreateElement, Local(0), Atom(div), Zero)];
+        for _ in 0..=i % 5 {
+            ops.push(op(OpKind::SetAttr, Local(0), Atom(class), String(value)));
+        }
+        module.templates.push(Template {
+            id: i + 1,
+            name: value,
+            required_flags: 0,
+            nodes: 1,
+            slots: vec![],
+            ops,
+        });
+    }
+    let module = module.validate().unwrap();
+    let plan = Plan::new(CompiledModule::new(module.clone()));
+    let summary = plan.summary();
+    assert_eq!(
+        (summary.over_limit, summary.max_candidates),
+        (4, MAX_CANDIDATES)
+    );
+    // The four left out are the shortest, two ops each.
+    for (index, template) in module.templates().iter().enumerate() {
+        if !plan.is_dispatched(index) {
+            assert_eq!(template.ops.len(), 2);
+        }
+    }
+    assert_same_as_plain(&module, &mixed_stream(), PlanConfig::default());
+}
+
+#[test]
+fn a_template_that_never_pays_is_retired_and_losses_are_bounded() {
+    let module = never_module(list_row_module());
+    let batches = mixed_stream();
+    let config = PlanConfig {
+        costs: Some(CostModel {
+            template_allowance: 1,
+            ..CostModel::default()
+        }),
+        ..PlanConfig::default()
+    };
+    let mut decoder = planned(&module, config);
+    for bytes in &batches {
+        decoder.validate(bytes).unwrap().commit();
+    }
+    let plan = decoder.plan().unwrap();
+    let templates: Vec<TemplateStats> = plan.template_stats().collect();
+    assert!(templates[1].retired && templates[1].instances == 0);
+    assert!(templates[1].net_units < 0);
+    assert!(!templates[0].retired && templates[0].instances == 36);
+    assert!(plan.is_active());
+    assert_eq!(plan.stats().retired, 1);
+    // Retired, it is no longer tried. Each of the 36 rows and 36 list
+    // items starts with a `div` it would otherwise be tried on.
+    let attempts = templates[1].attempts;
+    assert!(attempts > 0 && attempts < 72 / 4, "{attempts} attempts");
+
+    // A document that may lose nothing stops at its first spending.
+    let config = PlanConfig {
+        costs: Some(CostModel {
+            document_allowance: 0,
+            ..CostModel::default()
+        }),
+        ..PlanConfig::default()
+    };
+    let stats = assert_same_as_plain(&module, &batches, config);
+    assert!(stats.disabled);
+    assert!(stats.net_units < 0);
+    assert_eq!(stats.planned_batches, 1);
+}
+
+/// `count` batches of one style each on a container, after the row atoms.
+fn style_batches(count: usize) -> (Stream, u32) {
+    let mut stream = Stream::new();
+    let list = stream.container();
+    let color = stream.atom(AtomKind::CssProperty, "color");
+    stream.end();
+    for i in 0..count {
+        stream
+            .writer
+            .record(
+                Opcode::SetStyle,
+                0,
+                list,
+                color,
+                format!("#{i:06}").as_str(),
+            )
+            .unwrap();
+        stream.end();
+    }
+    (stream, list)
+}
+
+#[test]
+fn an_idle_document_switches_off_and_then_validates_plainly() {
+    let (mut stream, _) = style_batches(40);
+    stream.atoms();
+    stream.end();
+    let batches = stream.finish();
+    let config = PlanConfig {
+        probation_records: 16,
+        ..PlanConfig::default()
+    };
+    let stats = assert_same_as_plain(&list_row_module(), &batches, config);
+    assert!(stats.disabled);
+    assert_eq!(stats.instances, 0);
+    // Every batch is still counted. The one-record batches are too short
+    // for any template, so none was planned.
+    let mut plain = BatchDecoder::new(NodeId::NONE).unwrap();
+    let records: u64 = batches
+        .iter()
+        .map(|bytes| {
+            let decoded = plain.validate(bytes).unwrap();
+            let count = decoded.records().count() as u64;
+            decoded.commit();
+            count
+        })
+        .sum();
+    assert_eq!(stats.batches, batches.len() as u64);
+    assert_eq!(stats.records, records);
+    assert_eq!(stats.planned_batches, 0);
+}
+
+#[test]
+fn a_compact_batch_after_plain_ones_binds_the_atoms_again() {
+    // The receiver's guard trips on plain batches, which then leave the
+    // binding alone. The row's atoms are defined during that time, and the
+    // compact batch after them must still find every one.
+    let (mut stream, list) = style_batches(30);
+    stream.atoms();
+    stream.end();
+    stream.list_row(list, "late");
+    let batches = stream.finish();
+    let module = list_row_module();
+    let compact = compact_stream(&module, &batches);
+    let mut receiver = planned(
+        &module,
+        PlanConfig {
+            probation_records: 4,
+            ..PlanConfig::default()
+        },
+    );
+    for bytes in &batches[..batches.len() - 1] {
+        receiver.validate(bytes).unwrap().commit();
+    }
+    assert!(!receiver.plan().unwrap().is_active());
+    let mut buffer = Vec::new();
+    let decoded = receiver
+        .validate_compact(compact.last().unwrap(), &mut buffer)
+        .unwrap();
+    assert_eq!(decoded.records().count(), LIST_ROW_RECORDS);
+    decoded.commit();
+    assert_eq!(receiver.plan().unwrap().stats().instances, 1);
+    let mut plain = BatchDecoder::new(NodeId::NONE).unwrap();
+    for bytes in &batches {
+        plain.validate(bytes).unwrap().commit();
+    }
+    assert_eq!(plain.snapshot(), receiver.snapshot());
+}
+
+#[test]
+fn validation_matching_ignores_constant_text_and_a_capture_does_not() {
+    let mut stream = Stream::new();
+    stream.atoms();
+    let list = stream.container();
+    stream.end();
+    for i in 0..5 {
+        // The template's data-testid is "row".
+        let row = stream.row_with(&format!("label {i}"), "row", &format!("item-{i}"));
+        stream.rec(Opcode::Insert, list, row, 0);
+    }
+    let batches = stream.finish();
+    let module = list_row_module();
+    let stats = assert_same_as_plain(&module, &batches, PlanConfig::default());
+    assert_eq!(stats.instances, 5);
+    let capture = PlanConfig {
+        capture: true,
+        ..PlanConfig::default()
+    };
+    let stats = assert_same_as_plain(&module, &batches, capture);
+    assert_eq!(stats.instances, 0);
+    // A string index outside the table fails both ways, as plainly.
+    let mut bad = batches.clone();
+    let records = (bad[1].len() - 16) / 16;
+    let at = 16 + (records - 2) * 16 + 12;
+    bad[1][at..at + 4].copy_from_slice(&999u32.to_le_bytes());
+    for config in [PlanConfig::default(), capture] {
+        assert_same_as_plain(&module, &bad, config);
+    }
+}
+
+#[test]
+fn a_head_past_the_signature_still_decides() {
+    use Operand::*;
+    // Ten styles: the tenth is beyond the eight heads in the signature.
+    let mut module = list_row_module().into_module();
+    let div = module.strings.iter().position(|t| *t == s("div")).unwrap() as u32;
+    module.strings.push(s("color"));
+    let color = module.strings.len() as u32 - 1;
+    let mut ops = vec![op(OpKind::CreateElement, Local(0), Atom(div), Zero)];
+    for _ in 0..10 {
+        ops.push(op(OpKind::SetStyle, Local(0), Atom(color), Slot(0)));
+    }
+    module.templates = vec![Template {
+        id: 1,
+        name: div,
+        required_flags: 0,
+        nodes: 1,
+        slots: vec![SlotKind::Text],
+        ops,
+    }];
+    let module = module.validate().unwrap();
+    let write = |important_at: Option<usize>| {
+        let mut stream = Stream::new();
+        stream.atoms();
+        let color = stream.atom(AtomKind::CssProperty, "color");
+        let node = stream.container();
+        for i in 0..10 {
+            let flags = if Some(i) == important_at {
+                STYLE_IMPORTANT
+            } else {
+                0
+            };
+            stream
+                .writer
+                .record(Opcode::SetStyle, flags, node, color, "red")
+                .unwrap();
+        }
+        stream.finish()
+    };
+    let stats = assert_same_as_plain(&module, &write(None), PlanConfig::default());
+    assert_eq!(stats.instances, 1);
+    for at in [0, 6, 9] {
+        let stats = assert_same_as_plain(&module, &write(Some(at)), PlanConfig::default());
+        assert_eq!(stats.instances, 0, "important at {at}");
+    }
+}
+
+/// Validates `batches` with a fresh decoder per call and returns the
+/// template counters, as a build would replay its training journals.
+fn replay_stats(batches: &[Vec<u8>], plan: Arc<Plan>, config: PlanConfig) -> Vec<TemplateStats> {
+    let mut decoder = BatchDecoder::new(NodeId::NONE).unwrap();
+    decoder.install_plan(DocumentPlan::new(plan, config));
+    for bytes in batches {
+        decoder.validate(bytes).unwrap().commit();
+    }
+    let mut total = Vec::new();
+    add_template_stats(&mut total, decoder.plan().unwrap().template_stats());
+    total
+}
+
+#[test]
+fn selection_keeps_the_templates_that_pay_and_is_deterministic() {
+    let module = never_module(list_row_module());
+    let training = mixed_stream();
+    let select_once = || {
+        select(module.clone(), CostModel::default(), |plan, config| {
+            assert_eq!(config, replay_config(CostModel::default()));
+            replay_stats(&training, plan, config)
+        })
+        .unwrap()
+    };
+    let (selected, report) = select_once();
+    assert_eq!(report.kept, vec![1]);
+    assert_eq!(report.dropped, vec![2]);
+    assert_eq!(report.rounds, 2);
+    assert!(report.stats[0].net_units > 0);
+    assert_eq!(selected.templates().len(), 1);
+    assert_eq!(select_once(), (selected.clone(), report));
+    // The selected module still validates everything as plainly.
+    assert_same_as_plain(&selected, &mixed_stream(), PlanConfig::default());
+    // A module whose templates all pay is kept whole, in one replay.
+    let (whole, report) = select(list_row_module(), CostModel::default(), |plan, config| {
+        replay_stats(&training, plan, config)
+    })
+    .unwrap();
+    assert_eq!((report.rounds, report.dropped.len()), (1, 0));
+    assert_eq!(whole, list_row_module());
 }

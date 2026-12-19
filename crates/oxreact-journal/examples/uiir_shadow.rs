@@ -8,8 +8,14 @@
 //!     [--module-out rows.uiir] [--pools all|none|paths,styles,resources]
 //!     [--scan-js BUILD_DIR] [--min-instances 4] [--min-count 2]
 //!     [--min-count-once 1] [--repeat 21]
+//!     [--select] [--keep-templates ID,ID]
 //!     [--per-batch] [--dump BATCH] [--variants a,b] [--assets]
 //! ```
+//!
+//! `--select` replays the training trace with the built module and keeps the
+//! templates whose attempts, checks and proofs cost less than they saved
+//! under the default cost model (`uiir::select`). `--keep-templates` keeps
+//! only the listed template ids, for calibration.
 //!
 //! Templates and pools come from `--train` (or `--module`) and are measured
 //! on `--test`, so nothing is judged on the trace that produced it unless
@@ -27,10 +33,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use oxreact_journal::uiir::{
-    AtomBinding, AtomText, CompiledModule, DocumentPlan, InferConfig, Inference, Matcher, Plan,
-    PlanConfig, PlanStats, PoolCategories, PoolIndex, PoolScratch, PoolStats, PoolTrainer,
-    ShadowConfig, ShadowMode, ShadowReport, ShadowSession, add_pools, encode_compact,
-    expand_to_batch, initial_batches, same_records, scan_svg_paths,
+    AtomBinding, AtomText, CompiledModule, CostModel, DocumentPlan, InferConfig, Inference,
+    Matcher, Plan, PlanConfig, PlanStats, PoolCategories, PoolIndex, PoolScratch, PoolStats,
+    PoolTrainer, ShadowConfig, ShadowMode, ShadowReport, ShadowSession, TemplateStats, add_pools,
+    add_template_stats, encode_compact, expand_to_batch, initial_batches, same_records,
+    scan_svg_paths, select,
 };
 use oxreact_journal::{BatchDecoder, StringTable, TapEvent, TapReader};
 use oxreact_types::journal::{Opcode, Record};
@@ -240,6 +247,8 @@ struct Args {
     per_batch: bool,
     dump: Option<usize>,
     variants: Option<String>,
+    select: bool,
+    keep_templates: Option<Vec<u32>>,
 }
 
 fn parse_pools(list: &str) -> PoolCategories {
@@ -281,6 +290,12 @@ fn args() -> Args {
         per_batch: flag("--per-batch"),
         dump: value("--dump").map(|v| v.parse().expect("batch index")),
         variants: value("--variants"),
+        select: flag("--select"),
+        keep_templates: value("--keep-templates").map(|v| {
+            v.split(',')
+                .map(|id| id.parse().expect("template id"))
+                .collect()
+        }),
     }
 }
 
@@ -304,13 +319,6 @@ impl Bench {
         decoder
     }
 
-    fn planned(&self, capture: bool) -> BatchDecoder {
-        self.planned_with(PlanConfig {
-            capture,
-            ..PlanConfig::default()
-        })
-    }
-
     fn planned_with(&self, config: PlanConfig) -> BatchDecoder {
         let mut decoder = self.seeded();
         decoder.install_plan(DocumentPlan::new(Arc::clone(&self.plan), config));
@@ -320,18 +328,27 @@ impl Bench {
     /// The planned path with the cost guard tripped before the first batch:
     /// what a document pays once matching is off.
     fn planned_off(&self) -> u64 {
-        let mut decoder = self.planned_with(PlanConfig {
+        self.validate_with(PlanConfig {
             probation_records: 0,
             min_matched_percent: 100,
-            capture: false,
-        });
+            ..PlanConfig::default()
+        })
+        .0
+    }
+
+    /// Planned validation of every batch with `config`: the time and the
+    /// document's counters.
+    fn validate_with(&self, config: PlanConfig) -> (u64, PlanStats, Vec<TemplateStats>) {
+        let mut decoder = self.planned_with(config);
         let started = Instant::now();
         for bytes in &self.batches {
             let decoded = decoder.validate(bytes).expect("batch");
             std::hint::black_box(decoded.records().count());
             decoded.commit();
         }
-        started.elapsed().as_nanos() as u64
+        let elapsed = started.elapsed().as_nanos() as u64;
+        let plan = decoder.plan().expect("plan");
+        (elapsed, plan.stats(), plan.template_stats().collect())
     }
 
     fn plain(&self) -> u64 {
@@ -345,21 +362,10 @@ impl Bench {
         started.elapsed().as_nanos() as u64
     }
 
-    fn planned_validate(&self) -> u64 {
-        let mut decoder = self.planned(false);
-        let started = Instant::now();
-        for bytes in &self.batches {
-            let decoded = decoder.validate(bytes).expect("batch");
-            std::hint::black_box(decoded.records().count());
-            decoded.commit();
-        }
-        started.elapsed().as_nanos() as u64
-    }
-
     /// The sending side: planned validation with capture, pooled strings,
     /// and the compact encoding.
-    fn sender(&self, pools: PoolCategories) -> (u64, u64) {
-        let mut decoder = self.planned(true);
+    fn sender(&self, pools: PoolCategories, config: PlanConfig) -> (u64, u64) {
+        let mut decoder = self.planned_with(config);
         let mut pooled = Vec::new();
         let mut scratch = PoolScratch::default();
         let mut stats = PoolStats::default();
@@ -395,7 +401,7 @@ impl Bench {
 
     /// The receiving side: instantiate and validate each compact batch.
     fn receiver(&self) -> u64 {
-        let mut decoder = self.planned(false);
+        let mut decoder = self.planned_with(PlanConfig::default());
         let mut buffer = Vec::new();
         let started = Instant::now();
         for compact in &self.compact {
@@ -466,13 +472,19 @@ impl Bench {
     /// The equivalence checks that precede any timing.
     fn check(&self) {
         let mut plain = self.seeded();
-        let mut planned = self.planned(false);
-        let mut receiver = self.planned(false);
+        let mut planned: Vec<BatchDecoder> = configs()
+            .into_iter()
+            .map(|(_, config)| self.planned_with(config))
+            .collect();
+        let mut receiver = self.planned_with(PlanConfig::default());
         let mut buffer = Vec::new();
         for (index, (bytes, compact)) in self.batches.iter().zip(&self.compact).enumerate() {
             let a = plain.validate(bytes).expect("batch");
-            let b = planned.validate(bytes).expect("planned batch");
-            assert_eq!(a.record_bytes(), b.record_bytes(), "batch {index}");
+            for decoder in &mut planned {
+                let b = decoder.validate(bytes).expect("planned batch");
+                assert_eq!(a.record_bytes(), b.record_bytes(), "batch {index}");
+                b.commit();
+            }
             let c = receiver
                 .validate_compact(compact, &mut buffer)
                 .expect("compact batch");
@@ -484,12 +496,84 @@ impl Bench {
                 "batch {index}"
             );
             a.commit();
-            b.commit();
             c.commit();
-            assert_eq!(plain.snapshot(), planned.snapshot(), "batch {index}");
+            for decoder in &planned {
+                assert_eq!(plain.snapshot(), decoder.snapshot(), "batch {index}");
+            }
             assert_eq!(plain.snapshot(), receiver.snapshot(), "batch {index}");
         }
     }
+}
+
+/// Validates a training trace with `plan`, for template selection.
+fn replay(trace: &Trace, plan: Arc<Plan>, config: PlanConfig) -> Vec<TemplateStats> {
+    let (node, initial) = initial_batches(&trace.document).expect("document.bin");
+    let mut decoder = BatchDecoder::new(node).expect("document node");
+    for bytes in initial {
+        decoder.validate(bytes).expect("initial batch").commit();
+    }
+    decoder.install_plan(DocumentPlan::new(plan, config));
+    for bytes in &trace.batches {
+        decoder.validate(bytes).expect("training batch").commit();
+    }
+    let mut total = Vec::new();
+    add_template_stats(&mut total, decoder.plan().expect("plan").template_stats());
+    total
+}
+
+/// The planned validation configurations every report compares.
+fn configs() -> [(&'static str, PlanConfig); 3] {
+    [
+        // The cost guard (the default).
+        ("planned_validate", PlanConfig::default()),
+        // Every template tried for the whole trace.
+        (
+            "planned_unguarded",
+            PlanConfig {
+                costs: None,
+                ..PlanConfig::default()
+            },
+        ),
+        // The first guard: 30% of records matched after 8,192.
+        (
+            "planned_share_guard",
+            PlanConfig {
+                costs: None,
+                min_matched_percent: 30,
+                ..PlanConfig::default()
+            },
+        ),
+    ]
+}
+
+fn stats_json(stats: &PlanStats) -> String {
+    format!(
+        "{{\"records\": {}, \"matched_records\": {}, \"instances\": {}, \"lookups\": {}, \"attempts\": {}, \"screened\": {}, \"refuted\": {}, \"retired\": {}, \"net_units\": {}, \"planned_batches\": {}, \"disabled\": {}}}",
+        stats.records,
+        stats.matched_records,
+        stats.instances,
+        stats.lookups,
+        stats.attempts,
+        stats.screened,
+        stats.refuted,
+        stats.retired,
+        stats.net_units,
+        stats.planned_batches,
+        stats.disabled
+    )
+}
+
+fn template_stats_json(stats: &[TemplateStats]) -> String {
+    stats
+        .iter()
+        .map(|t| {
+            format!(
+                "[{}, {}, {}, {}, {}, {}]",
+                t.attempts, t.screened, t.refuted, t.instances, t.net_units, t.retired
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn percentile(values: &[u64], p: usize) -> u64 {
@@ -512,9 +596,28 @@ fn shadow(
     pools: PoolCategories,
     per_batch: bool,
 ) -> (ShadowReport, Vec<Vec<u8>>, PlanStats) {
+    shadow_session(bench, pools, per_batch, false)
+}
+
+/// The shadow with the sender under the cost guard.
+fn shadow_with(
+    bench: &Bench,
+    pools: PoolCategories,
+    cost_guard: bool,
+) -> (ShadowReport, Vec<Vec<u8>>, PlanStats) {
+    shadow_session(bench, pools, false, cost_guard)
+}
+
+fn shadow_session(
+    bench: &Bench,
+    pools: PoolCategories,
+    per_batch: bool,
+    cost_guard: bool,
+) -> (ShadowReport, Vec<Vec<u8>>, PlanStats) {
     let config = ShadowConfig {
         mode: ShadowMode::Compare,
         pools,
+        cost_guard,
         ..ShadowConfig::default()
     };
     let initial: Vec<&[u8]> = bench.initial.iter().map(Vec::as_slice).collect();
@@ -635,7 +738,8 @@ fn main() {
         dump(&test, batch);
         return;
     }
-    let built = match (&args.module, &args.train) {
+    let train = args.train.as_deref().map(read_trace);
+    let mut built = match (&args.module, &train) {
         (Some(path), _) => {
             let bytes = std::fs::read(path).expect("module file");
             Built {
@@ -646,9 +750,54 @@ fn main() {
                 scanned_paths: 0,
             }
         }
-        (None, Some(path)) => build(&read_trace(path), &args),
+        (None, Some(train)) => build(train, &args),
         (None, None) => build(&test, &args),
     };
+    if let Some(keep) = &args.keep_templates {
+        let mut module = built.module.into_module();
+        module.templates.retain(|t| keep.contains(&t.id));
+        built.module = module.validate().expect("a subset validates");
+    }
+    if std::env::args().any(|a| a == "--opcodes") {
+        let mut counts = std::collections::BTreeMap::new();
+        walk(&test, |initial, records, _, _| {
+            if !initial {
+                for record in records {
+                    *counts.entry(format!("{:?}", record.op)).or_insert(0usize) += 1;
+                }
+            }
+        });
+        eprintln!("opcodes {counts:?}");
+        let (node, initial) = initial_batches(&test.document).expect("document.bin");
+        let mut decoder = BatchDecoder::new(node).expect("node");
+        for bytes in initial {
+            decoder.validate(bytes).expect("initial").commit();
+        }
+        let snapshot = decoder.snapshot();
+        eprintln!(
+            "initial atoms {} slots {}",
+            snapshot.atoms.len(),
+            snapshot.slots.len()
+        );
+    }
+    let mut selection_json = "null".to_owned();
+    let mut inferred_module = None;
+    if args.select {
+        inferred_module = Some(built.module.clone());
+        let train = train.as_ref().expect("--select replays the --train trace");
+        let (module, report) = select(built.module, CostModel::default(), |plan, config| {
+            replay(train, plan, config)
+        })
+        .expect("the selected module validates");
+        built.module = module;
+        selection_json = format!(
+            "{{\"rounds\": {}, \"kept\": {:?}, \"dropped\": {:?}, \"train_templates\": [{}]}}",
+            report.rounds,
+            report.kept,
+            report.dropped,
+            template_stats_json(&report.stats)
+        );
+    }
     let module = built.module.clone();
     let module_bytes = module.encode();
     if let Some(out) = &args.module_out {
@@ -656,19 +805,31 @@ fn main() {
     }
 
     let (node, initial) = initial_batches(&test.document).expect("document.bin");
-    let compiled = CompiledModule::new(module.clone());
-    let mut bench = Bench {
-        node,
-        initial: initial.iter().map(|b| b.to_vec()).collect(),
-        batches: test.batches.clone(),
-        plan: Plan::new(Arc::clone(&compiled)),
-        pools: PoolIndex::new(&module),
-        compiled,
-        compact: Vec::new(),
+    let bench_for = |module: &ValidModule| {
+        let compiled = CompiledModule::new(module.clone());
+        Bench {
+            node,
+            initial: initial.iter().map(|b| b.to_vec()).collect(),
+            batches: test.batches.clone(),
+            plan: Plan::new(Arc::clone(&compiled)),
+            pools: PoolIndex::new(module),
+            compiled,
+            compact: Vec::new(),
+        }
     };
+    let mut bench = bench_for(&module);
     let (report, compact, plan_stats) = shadow(&bench, args.pools, args.per_batch);
     bench.compact = compact;
     bench.check();
+    // With --select, the module before selection, checked and measured on
+    // the same trace.
+    let inferred = inferred_module.map(|module| {
+        let mut inferred = bench_for(&module);
+        let (report, compact, _) = shadow(&inferred, args.pools, false);
+        inferred.compact = compact;
+        inferred.check();
+        (inferred, report, module.templates().len())
+    });
     // Each pool category on its own, for bytes.
     let categories: Vec<(PoolCategory, ShadowReport)> = [
         PoolCategory::SvgPaths,
@@ -684,19 +845,54 @@ fn main() {
     // Timed variants, interleaved and rotated each round.
     type Variant<'a> = (&'static str, Box<dyn Fn() -> u64 + 'a>);
     let bench = &bench;
-    let mut variants: Vec<Variant> = vec![
-        ("plain_validate", Box::new(|| bench.plain())),
-        ("planned_validate", Box::new(|| bench.planned_validate())),
+    let mut variants: Vec<Variant> = vec![("plain_validate", Box::new(|| bench.plain()))];
+    for (name, config) in configs() {
+        variants.push((name, Box::new(move || bench.validate_with(config).0)));
+    }
+    variants.extend::<[Variant; 4]>([
         ("planned_matching_off", Box::new(|| bench.planned_off())),
-        ("sender", Box::new(|| bench.sender(args.pools).0)),
+        (
+            "sender",
+            Box::new(|| bench.sender(args.pools, PlanConfig::bytes_first()).0),
+        ),
+        (
+            "sender_guarded",
+            Box::new(|| {
+                let config = PlanConfig {
+                    capture: true,
+                    ..PlanConfig::default()
+                };
+                bench.sender(args.pools, config).0
+            }),
+        ),
         (
             "sender_no_pools",
-            Box::new(|| bench.sender(PoolCategories::NONE).0),
+            Box::new(|| {
+                bench
+                    .sender(PoolCategories::NONE, PlanConfig::bytes_first())
+                    .0
+            }),
         ),
+    ]);
+    variants.extend::<[Variant; 3]>([
         ("receiver", Box::new(|| bench.receiver())),
         ("old_sender", Box::new(|| bench.old_sender())),
         ("old_receiver", Box::new(|| bench.old_receiver())),
-    ];
+    ]);
+    if let Some((inferred, _, _)) = &inferred {
+        for (name, config) in [
+            ("inferred_validate", PlanConfig::default()),
+            (
+                "inferred_unguarded",
+                PlanConfig {
+                    costs: None,
+                    ..PlanConfig::default()
+                },
+            ),
+        ] {
+            variants.push((name, Box::new(move || inferred.validate_with(config).0)));
+        }
+    }
     for (category, _) in &categories {
         let name: &'static str = match category {
             PoolCategory::SvgPaths => "sender_paths_only",
@@ -704,7 +900,10 @@ fn main() {
             PoolCategory::Resources => "sender_resources_only",
         };
         let only = PoolCategories::only(*category);
-        variants.push((name, Box::new(move || bench.sender(only).0)));
+        variants.push((
+            name,
+            Box::new(move || bench.sender(only, PlanConfig::bytes_first()).0),
+        ));
     }
     if let Some(only) = &args.variants {
         variants.retain(|(name, _)| only.split(',').any(|o| o == *name));
@@ -737,16 +936,52 @@ fn main() {
         })
         .collect();
     let sender = report;
-    let plan_json = format!(
-        "{{\"attempts\": {}, \"screened\": {}, \"refuted\": {}, \"planned_batches\": {}, \"disabled\": {}}}",
-        plan_stats.attempts,
-        plan_stats.screened,
-        plan_stats.refuted,
-        plan_stats.planned_batches,
-        plan_stats.disabled
-    );
+    // The counters of each planned configuration, and of the sender.
+    let summary = bench.plan.summary();
+    let mut plans = vec![format!(
+        "\"summary\": {{\"templates\": {}, \"dispatched\": {}, \"duplicates\": {}, \"over_limit\": {}, \"max_candidates\": {}, \"max_compared\": {}, \"try_order\": {:?}}}",
+        summary.templates,
+        summary.dispatched,
+        summary.duplicates,
+        summary.over_limit,
+        summary.max_candidates,
+        summary.max_compared,
+        bench.plan.try_order()
+    )];
+    for (name, config) in configs() {
+        let (_, stats, templates) = bench.validate_with(config);
+        plans.push(format!(
+            "\"{name}\": {{\"stats\": {}, \"templates\": [{}]}}",
+            stats_json(&stats),
+            template_stats_json(&templates)
+        ));
+    }
+    plans.push(format!("\"sender\": {}", stats_json(&plan_stats)));
+    let guarded = shadow_with(bench, args.pools, true);
+    plans.push(format!(
+        "\"sender_guarded\": {{\"stats\": {}, \"compact_bytes\": {}, \"matched_records\": {}}}",
+        stats_json(&guarded.2),
+        guarded.0.compact_bytes,
+        guarded.0.matched_records
+    ));
+    if let Some((inferred, report, templates)) = &inferred {
+        let (_, guarded, _) = inferred.validate_with(PlanConfig::default());
+        let (_, unguarded, _) = inferred.validate_with(PlanConfig {
+            costs: None,
+            ..PlanConfig::default()
+        });
+        plans.push(format!(
+            "\"inferred\": {{\"templates\": {templates}, \"compact_bytes\": {}, \"matched_records\": {}, \"instances\": {}, \"validate\": {}, \"unguarded\": {}}}",
+            report.compact_bytes,
+            report.matched_records,
+            report.instances,
+            stats_json(&guarded),
+            stats_json(&unguarded)
+        ));
+    }
+    let plan_json = format!("{{\n    {}\n  }}", plans.join(",\n    "));
     println!(
-        "{{\n  \"test\": {:?},\n  \"train\": {:?},\n  \"module\": {{\"bytes\": {}, \"templates\": {}, \"pools\": {{{}}}, \"train_blocks\": {}, \"rejected_templates\": {}, \"rejected_pool_entries\": {}, \"scanned_path_literals\": {}}},\n  \"templates\": [\n    {}\n  ],\n  \"trace\": {{\"batches\": {}, \"records\": {}, \"bytes\": {}, \"record_bytes\": {}}},\n  \"plan\": {},\n  \"matched_records\": {},\n  \"instances\": {},\n  \"compact_bytes\": {},\n  \"compact_bytes_templates_only\": {},\n  \"compact_body_bytes\": {},\n  \"pools\": {{{}}},\n  \"pool_categories_alone\": {{{}}},\n  \"repeat\": {},\n  \"ns\": {{\n    {}\n  }}\n}}",
+        "{{\n  \"test\": {:?},\n  \"train\": {:?},\n  \"module\": {{\"bytes\": {}, \"templates\": {}, \"pools\": {{{}}}, \"train_blocks\": {}, \"rejected_templates\": {}, \"rejected_pool_entries\": {}, \"scanned_path_literals\": {}}},\n  \"templates\": [\n    {}\n  ],\n  \"trace\": {{\"batches\": {}, \"records\": {}, \"bytes\": {}, \"record_bytes\": {}}},\n  \"selection\": {},\n  \"plan\": {},\n  \"matched_records\": {},\n  \"instances\": {},\n  \"compact_bytes\": {},\n  \"compact_bytes_templates_only\": {},\n  \"compact_body_bytes\": {},\n  \"pools\": {{{}}},\n  \"pool_categories_alone\": {{{}}},\n  \"repeat\": {},\n  \"ns\": {{\n    {}\n  }}\n}}",
         args.test,
         args.train
             .as_deref()
@@ -764,6 +999,7 @@ fn main() {
         sender.records,
         sender.original_bytes,
         sender.original_record_bytes,
+        selection_json,
         plan_json,
         sender.matched_records,
         sender.instances,
