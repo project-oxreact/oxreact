@@ -87,3 +87,16 @@ test("Windows and Unix checkouts retain byte-identical build provenance inputs",
     assert.ok(attributes.includes("/" + name + " text eol=lf"));
   }
 });
+
+test("headless adapter overrides stay downstream of the platform audit and are cleaned up", () => {
+  const start = workflow.indexOf("./scripts/aot/windows-adapter.ps1");
+  const end = workflow.indexOf("./scripts/aot/windows-adapter.ps1 -Cleanup");
+  assert.ok(start > workflow.indexOf("release-audit.mjs collect"));
+  assert.ok(start < workflow.indexOf("tests/aot/desktop-matrix.mjs"));
+  assert.ok(end > workflow.indexOf("matrix.mjs run"));
+  assert.match(workflow.slice(workflow.lastIndexOf("if:",end),end), /always\(\)/);
+  assert.match(workflow, /FONTCONFIG_FILE=.*fonts-linux.conf/);
+  const adapter = fs.readFileSync(path.join(repoRoot,"scripts/aot/windows-adapter.ps1"),"utf8");
+  assert.match(adapter, /New-ItemProperty -Path \$registry -Name \$icd -PropertyType DWord -Value 0 \|/);
+  assert.match(adapter, /Remove-ItemProperty -Path \$registry -Name \$env:OXREACT_REGISTERED_ICD/);
+});

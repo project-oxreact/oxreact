@@ -492,6 +492,25 @@ the relative gates. All absolute gates passed, with cold peak RSS
 above the reference and recorded separately. This snapshot predates the
 subsequent controller, realm and embedded-module changes.
 
+### Desktop CI rehearsal
+
+The [first full three-platform run](https://github.com/project-oxreact/oxreact/actions/runs/50489802904)
+passed the V8 exclusion audits and disposable installer checks for Linux
+x64, macOS arm64 and Windows x64. The installed Counter kept its data
+through failed update, upgrade, rollback and reinstall. The run failed
+the release criteria. Windows software rendering timed out on Workbench
+and Excalidraw. Chromium image comparisons diverged on each platform.
+The macOS and Windows matrix jobs timed out before saving a report.
+
+The headless Windows comparisons now use the Vulkan software renderer in
+the workspace's pinned Playwright Chromium build. A [Windows probe](https://github.com/project-oxreact/oxreact/actions/runs/50509106090)
+checked the temporary driver registration, launched the earlier Counter
+binary by digest, captured a screenshot and verified cleanup. The driver
+is selected after the native audit. No Chromium files are added to the app.
+Linux comparisons select Liberation Sans and slight hinting for consistent
+metrics. The local frame-preview check then matched all nine checkpoints
+and its screenshot differed on 1,045 of 480,000 pixels (0.218%).
+
 ## Support and rollout
 
 QuickJS-ng is the working experimental backend. The small semantic probe

@@ -70,7 +70,7 @@ jobs:
             strace \
             binutils \
             fonts-dejavu-core \
-            fonts-liberation
+            fonts-liberation2
           icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
           if [ -n "$icd" ]; then
             echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
@@ -218,6 +218,22 @@ jobs:
         shell: bash
         run: node scripts/with-timeout.mjs 200 node --test tests/aot/portable-control.test.mjs
 
+      - name: Match Linux font metrics for browser comparisons
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.build_cli.outcome == 'success' }}
+        shell: bash
+        run: |
+          export FONTCONFIG_FILE="$PWD/tests/aot/platform/fonts-linux.conf"
+          fc-match -f '%{family}\n' sans-serif | grep -F 'Liberation Sans'
+          echo "FONTCONFIG_FILE=$FONTCONFIG_FILE" >> "$GITHUB_ENV"
+
+      - name: Select the pinned Windows software adapter for headless comparisons
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build_cli.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          node scripts/with-timeout.mjs 600 node node_modules/playwright-core/cli.js install chromium --no-shell
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          ./scripts/aot/windows-adapter.ps1
+
       - name: Compare six packaged apps across V8, compact source and bytecode
         if: ${{ !cancelled() && steps.build_cli.outcome == 'success' }}
         shell: bash
@@ -296,6 +312,11 @@ jobs:
           if [ -f "$dir/report.json" ]; then cp "$dir/report.json" "$evidence/matrix.json"; fi
           if [ -f "$dir/summary.md" ]; then cp "$dir/summary.md" "$evidence/matrix.md"; fi
           exit "$failed"
+
+      - name: Remove temporary Windows software adapter registration
+        if: ${{ always() && runner.os == 'Windows' && env.OXREACT_REGISTERED_ICD != '' }}
+        shell: pwsh
+        run: ./scripts/aot/windows-adapter.ps1 -Cleanup
 
       - name: Upload platform release evidence
         if: always()
