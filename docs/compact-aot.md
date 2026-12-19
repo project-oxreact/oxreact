@@ -526,6 +526,19 @@ the totals exclude unmeasured bundle metadata.
 | macOS arm64 | 99,637,600 | 72,084,464 | 27.65% |
 | Windows x64 | 109,551,152 | 79,294,816 | 27.62% |
 
+Current fixture manifests also record every installed file, including
+macOS bundle metadata and the split pack. The compressed download estimate
+adds the raw DEFLATE level 1 sizes of individual files. It excludes
+archive headers, installer logic and transport overhead. Keep it separate
+from actual installer sizes and the gzip-9 ledger. To compare three
+downloaded platform directories, each containing `evidence.json`,
+`installation.json` and `apps/fixtures.json`, run
+
+```sh
+node scripts/aot/desktop-size.mjs --evidence-dir target/aot-release \
+  --out target/aot-release/desktop-size.json
+```
+
 The report recognizes the earlier Windows CRLF lockfile for comparison.
 Release verification requires byte equality. Checkouts now pin LF.
 

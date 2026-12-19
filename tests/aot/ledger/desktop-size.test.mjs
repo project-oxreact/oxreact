@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -22,9 +23,7 @@ const realEvidence = path.join(repoRoot, "target/aot/gates");
 
 const sha = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const tempRoot = () => {
-  const base = "/tmp/opencode";
-  fs.mkdirSync(base, { recursive: true });
-  return fs.mkdtempSync(path.join(base, "desktop-size-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "desktop-size-"));
 };
 const writeJson = (file, value) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -339,7 +338,7 @@ test("real downloaded 3-platform evidence produces the sanitized measured report
 
     // Sanitized: no runner paths or local workspace paths anywhere in the report.
     const serialized = JSON.stringify(parsed);
-    for (const forbidden of ["/home/runner", "C:\\\\runner", "/Users/runner", "/home/ofekb", "/tmp/"]) {
+    for (const forbidden of ["/home/runner", "C:\\\\runner", "/Users/runner", process.env.HOME ?? "/home/runner", "/tmp/"]) {
       assert.equal(serialized.includes(forbidden), false, `report leaked ${forbidden}`);
     }
     assert.equal(serialized.includes("runner"), false);

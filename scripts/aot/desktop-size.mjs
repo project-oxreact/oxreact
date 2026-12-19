@@ -11,6 +11,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { validateDistributionMeasurement } from "./distribution-size.mjs";
+
 export const SCHEMA = "oxreact-aot-desktop-size/1";
 export const FIXTURES = Object.freeze(["shell", "counter", "virtual-list", "shadcn", "workbench", "excalidraw"]);
 export const VARIANTS = Object.freeze(["A", "B", "C"]);
@@ -447,12 +449,66 @@ function compareVariants(platformId, baseline, candidate) {
   };
 }
 
+function compareCompleteDistribution(platformId, baselineVariant, candidateVariant, baseline, candidate) {
+  const installedDeltaBytes = candidate.totalInstalledBytes - baseline.totalInstalledBytes;
+  const compressedProxyDeltaBytes = candidate.compressedDownloadProxyBytes - baseline.compressedDownloadProxyBytes;
+  return {
+    platform: platformId,
+    baselineVariant,
+    candidateVariant,
+    baseline: {
+      totalInstalledBytes: baseline.totalInstalledBytes,
+      executableBytes: baseline.executableBytes,
+      splitPackBytes: baseline.splitPackBytes,
+      ancillaryBytes: baseline.ancillaryBytes,
+      compressedDownloadProxyBytes: baseline.compressedDownloadProxyBytes,
+    },
+    candidate: {
+      totalInstalledBytes: candidate.totalInstalledBytes,
+      executableBytes: candidate.executableBytes,
+      splitPackBytes: candidate.splitPackBytes,
+      ancillaryBytes: candidate.ancillaryBytes,
+      compressedDownloadProxyBytes: candidate.compressedDownloadProxyBytes,
+    },
+    installedDeltaBytes,
+    installedDeltaPct: relativeDeltaPct(baseline.totalInstalledBytes, candidate.totalInstalledBytes),
+    installedReductionPct: reductionPct(baseline.totalInstalledBytes, candidate.totalInstalledBytes),
+    installedSmaller: installedDeltaBytes < 0,
+    compressedProxyDeltaBytes,
+    compressedProxyDeltaPct: relativeDeltaPct(baseline.compressedDownloadProxyBytes, candidate.compressedDownloadProxyBytes),
+    compressedProxyReductionPct: reductionPct(baseline.compressedDownloadProxyBytes, candidate.compressedDownloadProxyBytes),
+    compressedProxySmaller: compressedProxyDeltaBytes < 0,
+    bothSmaller: installedDeltaBytes < 0 && compressedProxyDeltaBytes < 0,
+    executableDeltaBytes: candidate.executableBytes - baseline.executableBytes,
+    splitPackDeltaBytes: candidate.splitPackBytes - baseline.splitPackBytes,
+    ancillaryDeltaBytes: candidate.ancillaryBytes - baseline.ancillaryBytes,
+  };
+}
+
+function summarizeCompleteVariant(measurement) {
+  return {
+    totalInstalledBytes: measurement.totalInstalledBytes,
+    executableBytes: measurement.executableBytes,
+    splitPackBytes: measurement.splitPackBytes,
+    ancillaryBytes: measurement.ancillaryBytes,
+    ancillary: measurement.ancillary,
+    ancillaryFileCount: measurement.ancillaryFileCount,
+    fileCount: measurement.fileCount,
+    files: measurement.files,
+    ancillaryFiles: measurement.ancillaryFiles,
+    compressedDownloadProxyBytes: measurement.compressedDownloadProxyBytes,
+    compressedDownloadProxy: measurement.compressedDownloadProxy,
+  };
+}
+
 function validateFixtureRows(platformId, raw, platformIdInfo, evidence, errors, selectedFixtures) {
   const info = platformIdInfo;
   if (!Array.isArray(raw)) {
     errors.push("apps/fixtures.json: must be a JSON array");
-    return {};
+    return { fixtures: {}, hooksConsistent: false, hookValue: null, measurements: { detected: false, present: 0, missing: [] } };
   }
+  const hasAnyDistributionMeasurement = raw.some((row) => isObject(row) &&
+    Object.prototype.hasOwnProperty.call(row, "distributionSize"));
   const rowsByPair = new Map();
   for (let i = 0; i < raw.length; i += 1) {
     const row = raw[i];
@@ -476,6 +532,8 @@ function validateFixtureRows(platformId, raw, platformIdInfo, evidence, errors, 
   }
   const hookValues = new Set();
   const normalized = {};
+  const measurementMissing = [];
+  let measurementPresent = 0;
   for (const name of selectedFixtures) {
     normalized[name] = { variants: {}, comparisons: {} };
     for (const variant of VARIANTS) {
@@ -541,6 +599,25 @@ function validateFixtureRows(platformId, raw, platformIdInfo, evidence, errors, 
             `wholeExecutableBytes ${row.wholeExecutableBytes} is smaller than runtimeBytes + packBytes ${row.runtimeBytes + row.packBytes}`);
         }
       }
+      let distributionValidation = null;
+      if (hasAnyDistributionMeasurement) {
+        if (!isObject(row.distributionSize)) {
+          rowErrors.push("distributionSize measurement is missing");
+          measurementMissing.push({ platform: platformId, fixture: name, variant });
+        } else {
+          distributionValidation = validateDistributionMeasurement(row.distributionSize, { platform: platformId, row });
+          for (const message of distributionValidation.errors) rowErrors.push(message);
+          if (distributionValidation.ok) measurementPresent += 1;
+          if (Object.prototype.hasOwnProperty.call(row, "installedDistributionBytes") &&
+              row.installedDistributionBytes !== row.distributionSize.totalInstalledBytes) {
+            rowErrors.push("installedDistributionBytes does not match distributionSize.totalInstalledBytes");
+          }
+          if (Object.prototype.hasOwnProperty.call(row, "compressedDownloadProxyBytes") &&
+              row.compressedDownloadProxyBytes !== row.distributionSize.compressedDownloadProxyBytes) {
+            rowErrors.push("compressedDownloadProxyBytes does not match distributionSize.compressedDownloadProxyBytes");
+          }
+        }
+      }
       if (rowErrors.length > 0) {
         for (const message of rowErrors) errors.push(`apps/fixtures.json ${label}: ${message}`);
       }
@@ -560,6 +637,9 @@ function validateFixtureRows(platformId, raw, platformIdInfo, evidence, errors, 
       };
       if (rowErrors.length === 0) {
         baseRow.distribution = distributionFor(platformId, baseRow);
+      }
+      if (hasAnyDistributionMeasurement && distributionValidation?.ok) {
+        baseRow.distributionSize = row.distributionSize;
       }
       normalized[name].variants[variant] = baseRow;
     }
@@ -598,7 +678,16 @@ function validateFixtureRows(platformId, raw, platformIdInfo, evidence, errors, 
   if (hookValues.size > 1) {
     errors.push("apps/fixtures.json: hooks flag is not consistent across fixture rows");
   }
-  return { fixtures: normalized, hooksConsistent: hookValues.size <= 1, hookValue: hookValues.size === 1 ? [...hookValues][0] : null };
+  return {
+    fixtures: normalized,
+    hooksConsistent: hookValues.size <= 1,
+    hookValue: hookValues.size === 1 ? [...hookValues][0] : null,
+    measurements: {
+      detected: hasAnyDistributionMeasurement,
+      present: measurementPresent,
+      missing: measurementMissing,
+    },
+  };
 }
 
 /**
@@ -673,6 +762,7 @@ export function buildDesktopSizeReport(options = {}) {
   const platformsReport = {};
   const requiredFixtures = [...fixtures];
   const platformGateSummary = {};
+  const platformMeasurementInfo = {};
   for (const platformId of platforms) {
     const info = PLATFORM_INFO[platformId];
     const errors = platformErrors[platformId];
@@ -695,7 +785,8 @@ export function buildDesktopSizeReport(options = {}) {
     const compactSha = evidence?.artifacts?.compact?.sha256 ?? null;
     const fixtureResult = fixturesRaw !== null
       ? validateFixtureRows(platformId, fixturesRaw, info, evidence, errors, fixtures)
-      : { fixtures: {}, hooksConsistent: false, hookValue: null };
+      : { fixtures: {}, hooksConsistent: false, hookValue: null, measurements: { detected: false, present: 0, missing: [] } };
+    platformMeasurementInfo[platformId] = fixtureResult.measurements ?? { detected: false, present: 0, missing: [] };
     // Filter to the selected fixture scope while rejecting invalid required rows.
     const selectedFixtures = {};
     for (const fixtureName of fixtures) {
@@ -799,9 +890,157 @@ export function buildDesktopSizeReport(options = {}) {
       installer.ephemeralOnly === true && installer.developerHooks === true && installer.offline === true &&
       installer.releases.length === 2;
   });
-  const status = validationOk && allFixturesSmaller && installerOk ? "pass" : "fail";
+  const anyCompleteMeasurements = platforms.some((id) => platformMeasurementInfo[id]?.detected === true);
+  let completeDistribution = null;
+  if (anyCompleteMeasurements || options.explainMissing === true) {
+    const completePlatforms = {};
+    const allMissingMeasurements = [];
+    for (const platformId of platforms) {
+      const platform = platformsReport[platformId];
+      const validation = platform?.validation?.ok === true;
+      const platformErrors = [...(platform?.validation?.errors ?? [])];
+      const completeFixtures = {};
+      const platformReasons = [];
+      if (!validation) platformReasons.push(...platformErrors);
+      for (const fixtureName of fixtures) {
+        const fixture = platform?.fixtures?.[fixtureName] ?? { variants: {}, comparisons: {} };
+        const measurements = {};
+        const summaryVariants = {};
+        for (const variant of VARIANTS) {
+          const measurement = fixture.variants?.[variant]?.distributionSize;
+          if (isObject(measurement)) {
+            measurements[variant] = measurement;
+            summaryVariants[variant] = summarizeCompleteVariant(measurement);
+          } else {
+            summaryVariants[variant] = null;
+            allMissingMeasurements.push({ platform: platformId, fixture: fixtureName, variant });
+          }
+        }
+        const comparisons = {};
+        for (const [baselineVariant, candidateVariant] of [["A", "B"], ["A", "C"], ["B", "C"]]) {
+          const baseline = measurements[baselineVariant];
+          const candidate = measurements[candidateVariant];
+          if (isObject(baseline) && isObject(candidate)) {
+            comparisons[`${baselineVariant}->${candidateVariant}`] =
+              compareCompleteDistribution(platformId, baselineVariant, candidateVariant, baseline, candidate);
+          }
+        }
+        const primary = comparisons["A->C"] ?? null;
+        const fixtureReasons = [];
+        if (!primary) fixtureReasons.push(`${fixtureName}: complete installed/compressed distribution measurement is missing`);
+        else {
+          if (!primary.installedSmaller) {
+            fixtureReasons.push(`${fixtureName}: complete installed distribution is not smaller (${primary.installedDeltaBytes} bytes)`);
+          }
+          if (!primary.compressedProxySmaller) {
+            fixtureReasons.push(`${fixtureName}: compressed download proxy is not smaller (${primary.compressedProxyDeltaBytes} bytes)`);
+          }
+        }
+        const fixturePass = validation && primary?.bothSmaller === true;
+        if (!fixturePass) platformReasons.push(...fixtureReasons);
+        completeFixtures[fixtureName] = {
+          variants: summaryVariants,
+          comparisons,
+          gate: {
+            scope: "complete-installed-and-compressed-proxy",
+            status: fixturePass ? "pass" : "fail",
+            installedSmaller: primary?.installedSmaller ?? null,
+            compressedProxySmaller: primary?.compressedProxySmaller ?? null,
+            bothSmaller: primary?.bothSmaller ?? null,
+            installedDeltaBytes: primary?.installedDeltaBytes ?? null,
+            installedReductionPct: primary?.installedReductionPct ?? null,
+            compressedProxyDeltaBytes: primary?.compressedProxyDeltaBytes ?? null,
+            compressedProxyReductionPct: primary?.compressedProxyReductionPct ?? null,
+            reasons: [...new Set(fixtureReasons)],
+          },
+        };
+      }
+      const requiredComparisons = fixtures.map((name) => completeFixtures[name]?.comparisons?.["A->C"] ?? null);
+      const allInstalledSmaller = requiredComparisons.length > 0 &&
+        requiredComparisons.every((entry) => entry?.installedSmaller === true);
+      const allCompressedProxySmaller = requiredComparisons.length > 0 &&
+        requiredComparisons.every((entry) => entry?.compressedProxySmaller === true);
+      const platformMissing = allMissingMeasurements.filter((entry) => entry.platform === platformId);
+      const platformPass = validation && allInstalledSmaller && allCompressedProxySmaller && platformMissing.length === 0;
+      if (!platformPass && platformReasons.length === 0) {
+        platformReasons.push("complete installed/compressed distribution measurements are incomplete or invalid");
+      }
+      completePlatforms[platformId] = {
+        platform: platformId,
+        packaging: platform?.packaging ?? PLATFORM_INFO[platformId].packaging,
+        fixtures: completeFixtures,
+        gate: {
+          scope: "complete-installed-and-compressed-proxy",
+          status: platformPass ? "pass" : "fail",
+          measured: platformMissing.length === 0,
+          validation: validation ? "pass" : "fail",
+          allFixturesInstalledSmaller: allInstalledSmaller,
+          allFixturesCompressedProxySmaller: allCompressedProxySmaller,
+          requiredFixtures: [...fixtures],
+          missingMeasurements: platformMissing,
+          reasons: [...new Set(platformReasons)],
+        },
+      };
+    }
+    const completeReasons = [];
+    for (const missing of allMissingMeasurements) {
+      completeReasons.push(`${missing.platform}/${missing.fixture} ${missing.variant}: complete distribution measurement is missing`);
+    }
+    for (const platformId of platforms) {
+      if (completePlatforms[platformId]?.gate?.status !== "pass") {
+        for (const reason of completePlatforms[platformId]?.gate?.reasons ?? []) {
+          if (!completeReasons.includes(`${platformId}: ${reason}`)) completeReasons.push(`${platformId}: ${reason}`);
+        }
+      }
+    }
+    const completeMeasured = allMissingMeasurements.length === 0 && anyCompleteMeasurements;
+    const completePass = validationOk && completeMeasured && platforms.every((id) => completePlatforms[id]?.gate?.status === "pass");
+    if (!completePass && allMissingMeasurements.length === 0 && completeReasons.length === 0) {
+      completeReasons.push("complete installed/compressed distribution evidence is incomplete or invalid");
+    }
+    completeDistribution = {
+      schema: "oxreact-aot-desktop-complete-distribution/1",
+      scope: "m0-m8-complete-installed-and-compressed-distribution",
+      measured: completeMeasured,
+      historicalMeasurementAvailable: anyCompleteMeasurements,
+      missingMeasurements: allMissingMeasurements,
+      explanation: completeMeasured
+        ? "Complete installed distribution sizes include every regular file in each actual output (executable, split macOS pack and ancillary bundle metadata/resources), and compressedDownloadProxyBytes is a deterministic deflateRawSync(level=1) proxy named as such, not an installer/archive download size."
+        : anyCompleteMeasurements
+          ? "One or more apps/fixtures.json rows are missing valid distributionSize measurements or compressedDownloadProxyBytes; complete installed/compressed distribution evidence is incomplete. Re-run scripts/aot/fixtures.mjs (or supply measured fixture records with distributionSize) for every fixture variant."
+          : "Historical apps/fixtures.json records do not include distributionSize measurements or compressedDownloadProxyBytes. Re-run scripts/aot/fixtures.mjs on each platform (or supply measured fixture records with distributionSize) to measure complete installed distributions including macOS ancillary bundle files and the deterministic compressed download proxy.",
+      platforms: completePlatforms,
+      gate: {
+        scope: "m0-m8-complete-installed-and-compressed-distribution",
+        status: completePass ? "pass" : "fail",
+        measured: completeMeasured,
+        requiredPlatforms: [...platforms],
+        requiredFixtures: [...fixtures],
+        reasons: [...new Set(completeReasons)],
+        platforms: Object.fromEntries(platforms.map((id) => [id, completePlatforms[id]?.gate ?? null])),
+      },
+    };
+    if (anyCompleteMeasurements) {
+      for (const platformId of platforms) {
+        platformsReport[platformId].completeDistributionGate = completePlatforms[platformId]?.gate ?? null;
+      }
+    }
+  }
+  const completeStatusPass = completeDistribution === null || !anyCompleteMeasurements
+    ? true
+    : completeDistribution.gate.status === "pass";
+  const effectiveAllFixturesSmaller = allFixturesSmaller && completeStatusPass;
+  const status = validationOk && effectiveAllFixturesSmaller && installerOk ? "pass" : "fail";
   const reasons = [...new Set(gateReasons)];
   if (!installerOk && validationOk) reasons.push("one or more installer provenance/size records are missing or invalid");
+  if (anyCompleteMeasurements && completeDistribution) {
+    for (const reason of completeDistribution.gate.reasons) {
+      if (!reasons.includes(reason)) reasons.push(reason);
+    }
+    if (!completeStatusPass && reasons.length === 0) {
+      reasons.push("complete installed/compressed distribution gate did not pass");
+    }
+  }
   const met50Values = platforms.map((id) => platformsReport[id]?.gate?.met50PctRuntimeObjective ?? null);
   const met50 = met50Values.every((value) => value === true) ? true
     : met50Values.some((value) => value === false) ? false : null;
@@ -822,6 +1061,84 @@ export function buildDesktopSizeReport(options = {}) {
     }])),
     errors: [...globalErrors],
   };
+  const summary = {
+    platformCount: platforms.length,
+    fixtureCount: fixtures.length,
+    variantCount: VARIANTS.length,
+    fixtureRuns: Object.values(platformsReport).reduce(
+      (count, platform) => count + Object.values(platform.fixtures).reduce((sum, fixture) => sum + Object.keys(fixture.variants).length, 0),
+      0,
+    ),
+    requiredPlatforms: [...platforms],
+    requiredFixtures: [...fixtures],
+    platforms: platformGateSummary,
+    allFixturesSmaller,
+    allPlatformsValid: platforms.every((id) => platformsReport[id]?.validation?.ok === true),
+    installers: Object.fromEntries(platforms.map((id) => [id, platformsReport[id]?.installer ? {
+      kind: platformsReport[id].installer.kind,
+      target: platformsReport[id].installer.target,
+      templateSha256: platformsReport[id].installer.templateSha256,
+      releases: platformsReport[id].installer.releases,
+      delta: platformsReport[id].installer.delta,
+    } : null])),
+    sizeObjective50: {
+      targetPct: 50,
+      reportedSeparately: true,
+      met: met50,
+      byPlatform: Object.fromEntries(platforms.map((id) => [id, {
+        runtimeReductionPct: platformsReport[id]?.gate?.runtimeReductionPct ?? null,
+        totalDistributionReductionPct: platformsReport[id]?.gate?.totalDistributionReductionPct ?? null,
+        met: platformsReport[id]?.gate?.met50PctRuntimeObjective ?? null,
+      }])),
+    },
+  };
+  if (anyCompleteMeasurements && completeDistribution) {
+    summary.completeDistribution = {
+      measured: completeDistribution.measured,
+      status: completeDistribution.gate.status,
+      allFixturesInstalledSmaller: completeDistribution.gate.platforms !== undefined &&
+        platforms.every((id) => completeDistribution.gate.platforms[id]?.allFixturesInstalledSmaller === true),
+      allFixturesCompressedProxySmaller: platforms.every((id) =>
+        completeDistribution.gate.platforms[id]?.allFixturesCompressedProxySmaller === true),
+      platforms: Object.fromEntries(platforms.map((id) => [id, {
+        status: completeDistribution.platforms[id]?.gate?.status ?? "fail",
+        allFixturesInstalledSmaller: completeDistribution.platforms[id]?.gate?.allFixturesInstalledSmaller ?? false,
+        allFixturesCompressedProxySmaller: completeDistribution.platforms[id]?.gate?.allFixturesCompressedProxySmaller ?? false,
+      }])),
+    };
+  }
+  const gate = {
+    scope: "m8-size-evidence",
+    status,
+    validation: validationOk ? "pass" : "fail",
+    provenance: provenanceOk ? "pass" : "fail",
+    size: effectiveAllFixturesSmaller ? "pass" : "fail",
+    installerProvenance: installerOk ? "pass" : "fail",
+    requiredPlatforms: [...platforms],
+    requiredFixtures: [...fixtures],
+    met50PctRuntimeObjective: met50,
+    reasons,
+    platforms: platformGateSummary,
+  };
+  if (anyCompleteMeasurements && completeDistribution) {
+    gate.completeDistribution = completeDistribution.gate.status;
+  }
+  const historicalResidualLimits = [
+    "macOS app bundles store the pack at Contents/Resources/app.oxpak; apps/fixtures.json records the executable and standalone split pack sizes but not Info.plist, PkgInfo, _CodeSignature or other bundle metadata, so totalDistributionBytes sums the measured executable and split pack and excludes unmeasured metadata from both comparison sides.",
+    "Installer rehearse sizes come from ephemeral developer-hooks offline runs without production signing; launch/update claims in installation.json and packaged launch results are recorded separately and are not used as size evidence or size gate failures.",
+    "This report evaluates size evidence only; compatibility, performance, signing, publishing and rollback gates are independent.",
+  ];
+  const residualLimits = anyCompleteMeasurements
+    ? [
+      "Complete installed distribution measurements include all regular files in each actual output: single-file executables plus macOS Contents/Info.plist, PkgInfo, _CodeSignature, THIRD_PARTY_NOTICES and other ancillary bundle files alongside the split Contents/Resources/app.oxpak pack. compressedDownloadProxyBytes is a deterministic deflateRawSync(level=1) proxy over the complete installed file set, named as a proxy rather than an installer/archive download size.",
+      ...historicalResidualLimits.slice(1),
+    ]
+    : options.explainMissing === true
+      ? [
+        ...historicalResidualLimits,
+        "Historical report compatibility: this legacy apps/fixtures.json has no distributionSize measurements; complete installed/compressed distribution measurements are missing and explained under completeDistribution.missingMeasurements. Re-run scripts/aot/fixtures.mjs on each platform or supply measured fixture records to populate them.",
+      ]
+      : historicalResidualLimits;
   const report = {
     schema: SCHEMA,
     kind: "desktop-size-report",
@@ -829,56 +1146,11 @@ export function buildDesktopSizeReport(options = {}) {
     sanitized: true,
     platforms: platformsReport,
     provenance,
-    summary: {
-      platformCount: platforms.length,
-      fixtureCount: fixtures.length,
-      variantCount: VARIANTS.length,
-      fixtureRuns: Object.values(platformsReport).reduce(
-        (count, platform) => count + Object.values(platform.fixtures).reduce((sum, fixture) => sum + Object.keys(fixture.variants).length, 0),
-        0,
-      ),
-      requiredPlatforms: [...platforms],
-      requiredFixtures: [...fixtures],
-      platforms: platformGateSummary,
-      allFixturesSmaller,
-      allPlatformsValid: platforms.every((id) => platformsReport[id]?.validation?.ok === true),
-      installers: Object.fromEntries(platforms.map((id) => [id, platformsReport[id]?.installer ? {
-        kind: platformsReport[id].installer.kind,
-        target: platformsReport[id].installer.target,
-        templateSha256: platformsReport[id].installer.templateSha256,
-        releases: platformsReport[id].installer.releases,
-        delta: platformsReport[id].installer.delta,
-      } : null])),
-      sizeObjective50: {
-        targetPct: 50,
-        reportedSeparately: true,
-        met: met50,
-        byPlatform: Object.fromEntries(platforms.map((id) => [id, {
-          runtimeReductionPct: platformsReport[id]?.gate?.runtimeReductionPct ?? null,
-          totalDistributionReductionPct: platformsReport[id]?.gate?.totalDistributionReductionPct ?? null,
-          met: platformsReport[id]?.gate?.met50PctRuntimeObjective ?? null,
-        }])),
-      },
-    },
-    gate: {
-      scope: "m8-size-evidence",
-      status,
-      validation: validationOk ? "pass" : "fail",
-      provenance: provenanceOk ? "pass" : "fail",
-      size: allFixturesSmaller ? "pass" : "fail",
-      installerProvenance: installerOk ? "pass" : "fail",
-      requiredPlatforms: [...platforms],
-      requiredFixtures: [...fixtures],
-      met50PctRuntimeObjective: met50,
-      reasons,
-      platforms: platformGateSummary,
-    },
-    residualLimits: [
-      "macOS app bundles store the pack at Contents/Resources/app.oxpak; apps/fixtures.json records the executable and standalone split pack sizes but not Info.plist, PkgInfo, _CodeSignature or other bundle metadata, so totalDistributionBytes sums the measured executable and split pack and excludes unmeasured metadata from both comparison sides.",
-      "Installer rehearse sizes come from ephemeral developer-hooks offline runs without production signing; launch/update claims in installation.json and packaged launch results are recorded separately and are not used as size evidence or size gate failures.",
-      "This report evaluates size evidence only; compatibility, performance, signing, publishing and rollback gates are independent.",
-    ],
+    summary,
+    gate,
+    residualLimits,
   };
+  if (completeDistribution !== null) report.completeDistribution = completeDistribution;
   return report;
 }
 
@@ -889,12 +1161,17 @@ function parseArgs(argv) {
     platforms: null,
     fixtures: null,
     out: null,
+    explainMissing: false,
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--help" || arg === "-h") {
       opts.help = true;
+      continue;
+    }
+    if (arg === "--explain-missing") {
+      opts.explainMissing = true;
       continue;
     }
     if (!arg.startsWith("--")) throw new DesktopSizeError("BAD_ARGUMENT", `unexpected argument ${JSON.stringify(arg)}`);
@@ -930,6 +1207,9 @@ Options:
   --repo-root PATH      Checkout supplying canonical lockfiles (default: repo root)
   --platforms A,B       Platforms to validate (default: linux-x64,darwin-arm64,win32-x64)
   --fixtures A,B        Fixture names to report (default: all six)
+  --explain-missing     Keep the historical report compatible and explain
+                        which complete installed/compressed distribution
+                        measurements are absent from legacy fixture records
   --out PATH            Also write the sanitized JSON report to PATH
   --help                Show this help
 
@@ -947,6 +1227,7 @@ export function main(argv = process.argv.slice(2)) {
     repoRoot: opts.repoRoot,
     platforms: opts.platforms,
     fixtures: opts.fixtures,
+    explainMissing: opts.explainMissing,
   });
   const json = `${JSON.stringify(report, null, 2)}\n`;
   if (opts.out) {
