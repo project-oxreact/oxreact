@@ -63,6 +63,7 @@ pub struct LayoutEngine {
     fonts: Fonts,
     document_fonts: Vec<DocumentFont>,
     lines: inline::LineCache,
+    svgs: svg::GeometryCache,
     images: ImageCatalog,
     ids: fragments::FragmentIds,
     margins: fragments::Margins,
@@ -92,6 +93,7 @@ impl LayoutEngine {
             calcs: Rc::default(),
             fonts: &mut self.fonts,
             lines: &mut self.lines,
+            svgs: &mut self.svgs,
         };
         let root = boxes::build(
             &mut tree,
@@ -121,6 +123,7 @@ impl LayoutEngine {
             &mut self.ids,
             f64::from(cascade.device_pixel_ratio()),
         );
+        self.svgs.finish_layout();
         if let (Some(start), Some(boxes_done), Some(taffy_done)) = (start, boxes_done, taffy_done) {
             eprintln!(
                 "oxreact-layout boxes_us={} taffy_us={} emit_us={}",
@@ -173,6 +176,7 @@ impl LayoutEngine {
             calcs: Rc::new(calcs),
             fonts: &mut self.fonts,
             lines: &mut self.lines,
+            svgs: &mut self.svgs,
         };
         let root = plan.attach(&mut tree, owner, css, style);
         scrollbars::layout(
@@ -231,6 +235,7 @@ struct BoxTree<'a> {
     calcs: Rc<Calcs>,
     fonts: &'a mut Fonts,
     lines: &'a mut inline::LineCache,
+    svgs: &'a mut svg::GeometryCache,
 }
 
 struct BoxNode {

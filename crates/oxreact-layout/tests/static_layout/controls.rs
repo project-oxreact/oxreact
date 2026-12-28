@@ -61,7 +61,7 @@ fn frame() -> FrameInput<'static> {
     }
 }
 
-fn decoder(pack: &Pack) -> BatchDecoder {
+pub(super) fn decoder(pack: &Pack) -> BatchDecoder {
     let document = pack.document().unwrap();
     let mut decoder = BatchDecoder::new(document.id).unwrap();
     for bytes in document.batches() {

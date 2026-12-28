@@ -114,6 +114,8 @@ enum Slot<T> {
 #[derive(Debug)]
 struct Node {
     dom: DomNode,
+    /// The last batch that wrote this node or a descendant.
+    revision: u64,
     style: ElementDataWrapper,
     selector_id: Option<style::Atom>,
     selector_classes: Vec<style::Atom>,
@@ -279,6 +281,7 @@ impl Node {
     fn new(dom: DomNode) -> Box<Self> {
         Box::new(Self {
             dom,
+            revision: 0,
             style: Default::default(),
             inline_style: None,
             presentational_hints: None,
@@ -381,6 +384,13 @@ impl Document {
 
     pub fn children(&self, id: NodeId) -> Option<&[NodeId]> {
         Some(&self.node(id)?.children)
+    }
+
+    /// A number that differs whenever the attributes, text or children of
+    /// this node or any descendant may have changed. No two documents share
+    /// one. It does not cover styles.
+    pub fn revision(&self, id: NodeId) -> Option<u64> {
+        Some(self.node(id)?.revision)
     }
 
     pub fn text(&self, id: NodeId) -> Option<&[u16]> {

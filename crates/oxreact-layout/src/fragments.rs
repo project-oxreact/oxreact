@@ -542,6 +542,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 state,
             );
         }
+        let children = data.children.clone();
         let content = match &data.content {
             Content::Control(control) => {
                 if control.native {
@@ -577,12 +578,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Content::Replaced(_, crate::Replacement::BrokenImage) => {
                 crate::controls::broken_image(content_box.size, data.style.direction.is_rtl())
             }
-            Content::Replaced(_, crate::Replacement::Svg) => FragmentContent::Svg(Arc::new(
-                crate::svg::geometry(self.document, owner, content_box.size).unwrap_or_default(),
-            )),
+            Content::Replaced(_, crate::Replacement::Svg) => FragmentContent::Svg(
+                self.tree
+                    .svgs
+                    .geometry(self.document, owner, content_box.size),
+            ),
             _ => FragmentContent::None,
         };
-        let children = data.children.clone();
         let scroll_owner = scroll
             .filter(|scroll| scroll.scroll_x || scroll.scroll_y)
             .map_or(scroll_owner, |scroll| scroll.owner);

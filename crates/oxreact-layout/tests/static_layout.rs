@@ -1190,6 +1190,147 @@ fn resolves_svg_paints_from_presentation_attributes_and_css() {
 }
 
 #[test]
+fn reuses_inline_svg_geometry_until_something_it_shows_changes() {
+    use std::sync::Arc;
+
+    use oxreact_types::fragment::{SvgGeometry, SvgPaint};
+
+    let mut fixture = Fixture::new(
+        "body { margin: 0 }
+         .blue { color: blue }
+         .bare path { fill: lime }
+         .big svg { width: 40px }",
+    );
+    let namespace: Vec<u16> = "http://www.w3.org/2000/svg".encode_utf16().collect();
+    let ns = fixture
+        .journal
+        .intern(AtomKind::Namespace, &namespace)
+        .unwrap();
+    let outer = fixture.element(BODY, "div", &[]);
+    let svg = fixture.element_ns(
+        outer,
+        "svg",
+        &[("width", "20"), ("height", "20"), ("viewBox", "0 0 20 20")],
+        ns,
+    );
+    let group = fixture.element_ns(svg, "g", &[], ns);
+    let path = fixture.element_ns(
+        group,
+        "path",
+        &[("d", "M0 0H10V10Z"), ("fill", "currentColor")],
+        ns,
+    );
+    let sibling = fixture.element(BODY, "div", &[]);
+    fixture.text(sibling, "a");
+    let text = fixture.next;
+    let mut atom = |kind, name: &str| {
+        let name: Vec<u16> = name.encode_utf16().collect();
+        fixture.journal.intern(kind, &name).unwrap()
+    };
+    let class = atom(AtomKind::Attribute, "class");
+    let d = atom(AtomKind::Attribute, "d");
+    let path_tag = atom(AtomKind::Tag, "path");
+    let pack = fixture.pack();
+
+    let (send, _updates) = oxreact_types::render::resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, Url::parse("https://app.test/").unwrap(), send).unwrap();
+    let input = scrollbar_tests::input(oxreact_types::engine::ScrollbarTheme::Fluent);
+    let mut decoder = control_tests::decoder(&pack);
+    let mut step = |edit: &dyn Fn(&mut BatchWriter)| -> Arc<SvgGeometry> {
+        let mut writer = BatchWriter::new();
+        edit(&mut writer);
+        apply(&mut engine, &mut decoder, writer);
+        engine.update_layout(&input).unwrap();
+        let (tree, _) = engine.snapshot();
+        let FragmentContent::Svg(geometry) = &find(tree, svg).content else {
+            panic!("expected SVG geometry");
+        };
+        Arc::clone(geometry)
+    };
+    let color = |r, g, b| Some(SvgPaint::Color(PaintColor::srgb(r, g, b, 1.0)));
+
+    let first = step(&|_| {});
+    assert_eq!(first.paths[0].fill, color(0.0, 0.0, 0.0));
+
+    // Another element's text, and a layout with the same paints.
+    let same = step(&|w| w.record(Opcode::SetText, 0, text, "a b", 0).unwrap());
+    assert!(Arc::ptr_eq(&first, &same));
+
+    // An inherited color reaches currentColor without a write to the SVG.
+    let blue = step(&|w| w.record(Opcode::SetAttr, 0, outer, class, "blue").unwrap());
+    assert_eq!(blue.paths[0].fill, color(0.0, 0.0, 1.0));
+
+    // A selector that matches only a descendant.
+    let lime = step(&|w| w.record(Opcode::SetAttr, 0, outer, class, "bare").unwrap());
+    assert_eq!(lime.paths[0].fill, color(0.0, 1.0, 0.0));
+
+    // The box size, and through it the viewBox scale.
+    let big = step(&|w| w.record(Opcode::SetAttr, 0, outer, class, "big").unwrap());
+    assert_ne!(big.paths[0].commands, first.paths[0].commands);
+    let small = step(&|w| w.record(Opcode::SetAttr, 0, outer, class, "").unwrap());
+    assert_eq!(small, first);
+
+    // An attribute below the root, then an added and a removed child.
+    let moved = step(&|w| {
+        w.record(Opcode::SetAttr, 0, path, d, "M5 5H10V10Z")
+            .unwrap()
+    });
+    assert_ne!(moved.paths[0].commands, first.paths[0].commands);
+    let added = text + 1;
+    let two = step(&|w| {
+        w.record(Opcode::CreateElement, 0, added, path_tag, ns)
+            .unwrap();
+        w.record(Opcode::SetAttr, 0, added, d, "M0 0H5V5Z").unwrap();
+        w.record(Opcode::Insert, 0, group, added, 0).unwrap();
+    });
+    assert_eq!(two.paths.len(), 2);
+    let one = step(&|w| w.record(Opcode::Remove, 0, group, added, 0).unwrap());
+    assert_eq!(one, moved);
+}
+
+#[test]
+fn does_not_reuse_inline_svg_geometry_across_documents() {
+    use std::sync::Arc;
+
+    let namespace: Vec<u16> = "http://www.w3.org/2000/svg".encode_utf16().collect();
+    // The documents differ only in the path data: node IDs, batch counts,
+    // sizes and paints are the same.
+    let [(first, svg), (second, _)] = ["M0 0H10V10Z", "M5 5H10V10Z"].map(|d| {
+        let mut fixture = Fixture::new("body { margin: 0 }");
+        let ns = fixture
+            .journal
+            .intern(AtomKind::Namespace, &namespace)
+            .unwrap();
+        let svg = fixture.element_ns(BODY, "svg", &[("width", "20"), ("height", "20")], ns);
+        fixture.element_ns(svg, "path", &[("d", d)], ns);
+        (fixture.pack(), svg)
+    });
+    let media = screen(VIEWPORT.width, VIEWPORT.height, 1.0);
+    let [first, second] = [&first, &second].map(|pack| {
+        let url = Url::parse("https://app.test/index.html").unwrap();
+        let (mut doc, _, mut cascade) = Cascade::from_pack(pack, url, media.clone()).unwrap();
+        cascade.update(&mut doc, media.clone()).unwrap();
+        (doc, cascade)
+    });
+
+    let mut engine = LayoutEngine::default();
+    let mut geometry = |(doc, cascade): &(_, Cascade<'_>)| {
+        let tree = engine.layout(doc, cascade, VIEWPORT);
+        let FragmentContent::Svg(geometry) = &find(&tree, svg).content else {
+            panic!("expected SVG geometry");
+        };
+        Arc::clone(geometry)
+    };
+    let a = geometry(&first);
+    assert!(Arc::ptr_eq(&a, &geometry(&first)));
+    let b = geometry(&second);
+    assert_ne!(a.paths[0].commands, b.paths[0].commands);
+    assert!(Arc::ptr_eq(&b, &geometry(&second)));
+    assert_eq!(a, geometry(&first));
+}
+
+#[test]
 fn leaves_the_range_box_at_the_authored_track_height() {
     let mut fixture = Fixture::new(
         "body { margin: 0 }

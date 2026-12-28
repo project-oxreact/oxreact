@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use markup5ever::{LocalName, Namespace, ns};
 use oxreact_journal::{BatchDecoder, DecodedBatch, JournalError};
@@ -16,6 +17,10 @@ use super::{
 };
 
 pub use oxreact_types::engine::FlushReport;
+
+/// Stamps the nodes each applied batch writes. Every document draws from it,
+/// because two documents can use the same node IDs.
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReplayError {
@@ -278,6 +283,9 @@ impl Document {
         }
         self.snapshot_changes(&slots);
         self.relocated.extend(relocated);
+        // mark_dirty stages every ancestor of a changed node, so stamping the
+        // staged nodes also stamps each subtree that holds a change.
+        let revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
         for (slot, entry) in slots {
             let entry = match entry {
                 Slot::Live(dom) => {
@@ -301,13 +309,16 @@ impl Document {
                             self.selector_pending.insert(node.id);
                         }
                         node.dom = dom;
+                        node.revision = revision;
                         continue;
                     }
                     if dom.element().is_some() {
                         self.selector_dirty.insert(dom.id);
                         self.selector_pending.insert(dom.id);
                     }
-                    Slot::Live(Node::new(dom))
+                    let mut node = Node::new(dom);
+                    node.revision = revision;
+                    Slot::Live(node)
                 }
                 Slot::Vacant(generation) => Slot::Vacant(generation),
                 Slot::Retired => Slot::Retired,

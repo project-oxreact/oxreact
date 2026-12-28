@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use std::fmt::Write;
+use std::{collections::HashMap, fmt::Write, sync::Arc};
 
 use oxreact_mirror::Document;
 use oxreact_text::Fonts;
@@ -13,7 +13,97 @@ use style::{
     values::computed::{SVGPaint, SVGPaintKind},
 };
 
-pub(crate) fn geometry(document: &Document, root: NodeId, size: Size) -> Option<SvgGeometry> {
+/// The geometry of each inline SVG in the last layout. Writing one out and
+/// parsing it again costs far more than checking that nothing it was made
+/// from has changed.
+#[derive(Debug, Default)]
+pub(crate) struct GeometryCache(HashMap<NodeId, CachedGeometry>);
+
+#[derive(Debug)]
+struct CachedGeometry {
+    /// With `size` and `paints`, everything `write_node` reads.
+    revision: Option<u64>,
+    size: Size,
+    paints: Vec<(NodeId, Option<Paints>)>,
+    geometry: Arc<SvgGeometry>,
+    used: bool,
+}
+
+/// The computed values `write_paints` carries into the SVG source.
+#[derive(Debug, PartialEq)]
+struct Paints {
+    color: AbsoluteColor,
+    fill: SVGPaint,
+    stroke: SVGPaint,
+}
+
+impl GeometryCache {
+    pub fn geometry(&mut self, document: &Document, root: NodeId, size: Size) -> Arc<SvgGeometry> {
+        let revision = document.revision(root);
+        if let Some(cached) = self.0.get_mut(&root)
+            && cached.revision == revision
+            && cached.size == size
+            && cached
+                .paints
+                .iter()
+                .all(|(id, paints)| paints_match(document, *id, paints.as_ref()))
+        {
+            cached.used = true;
+            return Arc::clone(&cached.geometry);
+        }
+        let geometry = Arc::new(geometry(document, root, size).unwrap_or_default());
+        self.0.insert(
+            root,
+            CachedGeometry {
+                revision,
+                size,
+                paints: subtree_paints(document, root),
+                geometry: Arc::clone(&geometry),
+                used: true,
+            },
+        );
+        geometry
+    }
+
+    /// Drops the SVGs that this layout did not show.
+    pub fn finish_layout(&mut self) {
+        self.0.retain(|_, cached| std::mem::take(&mut cached.used));
+    }
+}
+
+fn paints_match(document: &Document, id: NodeId, paints: Option<&Paints>) -> bool {
+    match (document.computed_style(id), paints) {
+        (Some(css), Some(paints)) => {
+            *css.get_color() == paints.color
+                && *css.get_fill() == paints.fill
+                && *css.get_stroke() == paints.stroke
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn subtree_paints(document: &Document, root: NodeId) -> Vec<(NodeId, Option<Paints>)> {
+    let mut paints = Vec::new();
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        if document.svg_element(id).is_none() {
+            continue;
+        }
+        paints.push((
+            id,
+            document.computed_style(id).map(|css| Paints {
+                color: *css.get_color(),
+                fill: css.get_fill().clone(),
+                stroke: css.get_stroke().clone(),
+            }),
+        ));
+        pending.extend(document.children(id).unwrap_or_default());
+    }
+    paints
+}
+
+fn geometry(document: &Document, root: NodeId, size: Size) -> Option<SvgGeometry> {
     if size.width <= 0.0 || size.height <= 0.0 {
         return None;
     }
