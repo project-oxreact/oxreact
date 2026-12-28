@@ -97,6 +97,40 @@ pub enum Filter {
     TextShadow(crate::Shadow),
 }
 
+impl Filter {
+    /// An upper bound, in whole device pixels, on how far this filter moves
+    /// ink from the pixel it reads to the pixel it writes. The blur samples
+    /// `gaussian` in `effects.wgsl` takes stay inside it.
+    pub fn reach(&self, scale: f64) -> u32 {
+        // Three deviations, sampled at most every `radius / 64` pixels.
+        let blur = |sigma: f32| {
+            if sigma <= 0.0 {
+                return 0.0;
+            }
+            let radius = (f64::from(sigma) * scale * 3.0).ceil();
+            radius + (radius / 64.0).ceil() + 1.0
+        };
+        let shadow = |shadow: &crate::Shadow, sigma: f32| {
+            let offset = shadow.offset.x.abs().max(shadow.offset.y.abs());
+            blur(sigma) + (f64::from(offset) * scale).ceil() + 1.0
+        };
+        let reach = match self {
+            Self::Blur(sigma) => blur(*sigma),
+            Self::DropShadow(value) => shadow(value, value.blur),
+            Self::TextShadow(value) => shadow(value, value.blur * 0.5),
+            _ => 0.0,
+        };
+        reach as u32
+    }
+
+    /// The reach of `filters` applied one after another.
+    pub fn total_reach(filters: &[Self], scale: f64) -> u32 {
+        filters.iter().fold(0, |reach: u32, filter| {
+            reach.saturating_add(filter.reach(scale))
+        })
+    }
+}
+
 impl From<oxreact_types::fragment::Filter> for Filter {
     fn from(value: oxreact_types::fragment::Filter) -> Self {
         crate::shared::filter(value)

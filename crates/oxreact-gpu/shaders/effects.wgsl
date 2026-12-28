@@ -8,6 +8,8 @@ struct Params {
     options: vec4u,
     values: vec4f,
     color: vec4f,
+    // Where the target, source, backdrop and mask start in the frame.
+    origins: array<vec4i, 2>,
 }
 
 @group(0) @binding(3) var<uniform> params: Params;
@@ -22,10 +24,23 @@ fn straight(p: vec4f) -> vec3f {
     return p.rgb / max(p.a, 1e-6);
 }
 
+// Inputs are addressed by frame pixel and transparent outside their surface.
+fn sample_source(p: vec2i) -> vec4f {
+    let q = p - params.origins[0].zw;
+    if any(q < vec2i(0)) || any(q >= vec2i(textureDimensions(source))) { return vec4f(0.0); }
+    return textureLoad(source, q, 0);
+}
+
 fn sample_backdrop(p: vec2i) -> vec4f {
-    let dimensions = vec2i(textureDimensions(backdrop));
-    if any(p < vec2i(0)) || any(p >= dimensions) { return vec4f(0.0); }
-    return textureLoad(backdrop, p, 0);
+    let q = p - params.origins[1].xy;
+    if any(q < vec2i(0)) || any(q >= vec2i(textureDimensions(backdrop))) { return vec4f(0.0); }
+    return textureLoad(backdrop, q, 0);
+}
+
+fn sample_mask(p: vec2i) -> f32 {
+    let q = p - params.origins[1].zw;
+    if any(q < vec2i(0)) || any(q >= vec2i(textureDimensions(mask))) { return 0.0; }
+    return textureLoad(mask, q, 0).a;
 }
 
 fn lum(c: vec3f) -> f32 {
@@ -86,8 +101,11 @@ fn blend(b: vec3f, s: vec3f, mode: u32) -> vec3f {
     }
 }
 
-fn gaussian(p: vec2i, sigma: f32, vertical: bool, clamp_edges: bool) -> vec4f {
-    if sigma <= 0.0 { return textureLoad(source, p, 0); }
+// `clamp_edges` repeats the edge of the source, so the surface must end where
+// the frame does on every side that the kernel can cross.
+fn gaussian(at: vec2i, sigma: f32, vertical: bool, clamp_edges: bool) -> vec4f {
+    if sigma <= 0.0 { return sample_source(at); }
+    let p = at - params.origins[0].zw;
     let radius = ceil(sigma * 3.0);
     let step = max(1.0, ceil(radius / 64.0));
     let taps = i32(ceil(radius / step));
@@ -144,20 +162,20 @@ fn color_filter(src: vec4f, kind: u32, value: f32) -> vec4f {
 
 fn opacity(p: vec2i) -> f32 {
     var amount = clamp(params.values.x, 0.0, 1.0);
-    if params.options.w != 0u { amount *= textureLoad(mask, p, 0).a; }
+    if params.options.w != 0u { amount *= sample_mask(p); }
     return amount;
 }
 
 @fragment
 fn draw(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let p = vec2i(position.xy);
+    let p = vec2i(position.xy) + params.origins[0].xy;
     if params.options.x == 9u {
         let q = p - vec2i(i32(round(params.values.y)), i32(round(params.values.z)));
         let dim = vec2i(textureDimensions(source));
         if any(q < vec2i(0)) || any(q >= dim) { return vec4f(0.0); }
         return textureLoad(source, q, 0) * clamp(params.values.x, 0.0, 1.0);
     }
-    let src = textureLoad(source, p, 0);
+    let src = sample_source(p);
     switch params.options.x {
         case 1u: { return color_filter(src, params.options.y, params.values.x); }
         case 2u: { return gaussian(p, params.values.x, params.options.y != 0u, params.options.z != 0u); }
@@ -173,7 +191,7 @@ fn draw(@builtin(position) position: vec4f) -> @location(0) vec4f {
             return src + shadow * (1.0 - src.a);
         }
         case 4u: {
-            let b = textureLoad(backdrop, p, 0);
+            let b = sample_backdrop(p);
             let s = src * opacity(p);
             if params.options.y == 16u { return min(s + b, vec4f(1.0)); }
             let overlap = blend(straight(b), straight(s), params.options.y) * (s.a * b.a);
@@ -183,14 +201,14 @@ fn draw(@builtin(position) position: vec4f) -> @location(0) vec4f {
             );
         }
         case 5u: {
-            let amount = textureLoad(mask, p, 0).a * opacity(p);
-            return mix(textureLoad(backdrop, p, 0), src, amount);
+            let amount = sample_mask(p) * opacity(p);
+            return mix(sample_backdrop(p), src, amount);
         }
         case 6u: { return vec4f(src.rgb * src.a, src.a); }
         case 7u: { return vec4f(straight(src), src.a); }
         case 8u: {
             var paint = params.color;
-            if params.options.y != 0u { paint = textureLoad(backdrop, p, 0); }
+            if params.options.y != 0u { paint = sample_backdrop(p); }
             return vec4f(paint.rgb, paint.a * text_coverage(src.a, paint.rgb));
         }
         default: { return src * opacity(p); }

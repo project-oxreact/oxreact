@@ -26,6 +26,8 @@ pub(crate) struct FrameClock {
     last_vsync: Option<Instant>,
     last_target: Option<Instant>,
     minimum_interval: Option<Duration>,
+    /// When the last frame started to latch.
+    last_latch: Option<Instant>,
     /// The last tick presented nothing, so no compositor frame callback
     /// will pace the next one.
     unpresented: bool,
@@ -44,6 +46,7 @@ impl FrameClock {
             last_vsync: None,
             last_target: None,
             minimum_interval: None,
+            last_latch: None,
             unpresented: false,
             sequence: 0,
         }
@@ -81,6 +84,15 @@ impl FrameClock {
         self.last_target = None;
     }
 
+    /// The window was covered, so the last frame no longer counts as shown.
+    /// The redraw that restores it can come before that frame's latch and
+    /// still needs a frame. A plain reset keeps the latch: a new refresh rate
+    /// leaves the frame on screen, and must not let a queue of redraws by.
+    pub fn occluded(&mut self) {
+        self.reset();
+        self.last_latch = None;
+    }
+
     pub fn tick(&mut self, vsync: Instant, viewport: Viewport) -> FrameTick {
         self.sequence += 1;
         let vsync = self.last_vsync.map_or(vsync, |last| last.max(vsync));
@@ -113,6 +125,18 @@ impl FrameClock {
             commit_deadline: present_at - lead,
             viewport,
         }
+    }
+
+    pub fn latched(&mut self, at: Instant) {
+        self.last_latch = Some(at);
+    }
+
+    /// Whether the last frame latched after this redraw was due, and so shows
+    /// all it asked for. Presenting blocks for a display refresh, so while
+    /// every frame requests the next one, a queue of redraws would never
+    /// drain and each frame would latch that many refreshes late.
+    pub fn superseded(&self, redraw: Instant) -> bool {
+        self.last_latch.is_some_and(|latch| redraw < latch)
     }
 
     /// A tick whose frame was already on screen skipped its present.
@@ -263,6 +287,55 @@ mod tests {
             scale: 1.0,
             epoch,
         }
+    }
+
+    #[test]
+    fn redraws_queued_while_a_frame_presents_do_not_delay_later_frames() {
+        use std::collections::VecDeque;
+        let refresh = Duration::from_millis(8);
+        let mut clock = FrameClock::new(true);
+        clock.use_nominal_pacing();
+        clock.refresh(refresh);
+        let mut now = Instant::now();
+        // A slow frame let ten redraws pile up.
+        let mut queue: VecDeque<_> = (0..10).map(|i| now + refresh * i).collect();
+        now += refresh * 10;
+        let mut late = Vec::new();
+        while late.len() < 20 {
+            let at = queue.pop_front().expect("an animation keeps redrawing");
+            if clock.superseded(at) {
+                continue;
+            }
+            let tick = clock.tick(at, viewport(1));
+            now = now.max(tick.commit_deadline);
+            clock.latched(now);
+            late.push(now - tick.vsync);
+            // Presenting blocks for a refresh, then the next frame is due.
+            now += refresh;
+            clock.presented(now, Duration::from_millis(1));
+            queue.push_back(clock.next_redraw(tick, now));
+        }
+        assert_eq!(late[0], refresh * 10);
+        assert!(late[1..].iter().all(|late| *late <= refresh), "{late:?}");
+    }
+
+    #[test]
+    fn occlusion_keeps_the_restoring_redraw_but_a_new_refresh_rate_drops_stale_ones() {
+        let start = Instant::now();
+        let mut clock = FrameClock::new(true);
+        clock.tick(start, viewport(1));
+        // The window was covered and restored just before the frame latched,
+        // and the render thread reads both commands after it.
+        let restore = start + Duration::from_millis(1);
+        clock.latched(start + Duration::from_millis(2));
+        clock.refresh(Duration::from_millis(8));
+        assert!(clock.superseded(restore));
+        clock.occluded();
+        assert!(!clock.superseded(restore));
+        // The restored frame covers the redraws queued behind that one.
+        clock.tick(restore, viewport(1));
+        clock.latched(start + Duration::from_millis(4));
+        assert!(clock.superseded(start + Duration::from_millis(3)));
     }
 
     #[test]

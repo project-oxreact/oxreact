@@ -7,14 +7,14 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use oxreact_paint::{
-    BorderStyle, ClipId, ClipShape, CommittedFrame, EffectId, GradientGeometry, ImageSource,
-    InversePlane, Matrix, Primitive, PropertyRefs, RoundedRect, SamplingMode, ScrollbarArrow,
-    ScrollbarMark, resolve_gradient,
+    BorderStyle, ClipId, ClipShape, CommittedFrame, EffectId, Filter, GradientGeometry,
+    ImageSource, InversePlane, Matrix, Primitive, PropertyRefs, RoundedRect, SamplingMode,
+    ScrollbarArrow, ScrollbarMark, project_bounds, resolve_gradient,
 };
 use oxreact_types::{
     Point, Rect, Size,
     fragment::{BackgroundImage, FragmentId},
-    render::ResourceKey,
+    render::{ResourceKey, Viewport},
 };
 
 use super::{
@@ -23,6 +23,7 @@ use super::{
     depth,
     paths::Paths,
     resources::{Resources, texture},
+    tiles::{PixelRect, intersection, outset, pixel_bounds, union},
 };
 use crate::{Error, SCENE_FORMAT, extent};
 
@@ -151,6 +152,30 @@ pub(super) struct Batch {
     pub effect: EffectId,
     pub texture: usize,
     pub scissor: [u32; 4],
+    /// The device pixels its instances can paint. `None` when they are all
+    /// outside the scissor.
+    pub ink: Option<PixelRect>,
+}
+
+/// The device pixels of its parent that an isolated group can change.
+/// Everywhere else it is transparent, and compositing it is the identity.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Extent {
+    pub content: Option<PixelRect>,
+    pub backdrop: Option<PixelRect>,
+}
+
+impl Extent {
+    pub fn all(self) -> Option<PixelRect> {
+        join(self.content, self.backdrop)
+    }
+}
+
+fn join(a: Option<PixelRect>, b: Option<PixelRect>) -> Option<PixelRect> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(union(a, b)),
+        (a, b) => a.or(b),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -167,6 +192,8 @@ pub(super) struct Prepared {
     pub matrices: Vec<Matrix>,
     pub clips: Vec<Clip>,
     pub masks: Vec<Masks>,
+    pub extents: Vec<Extent>,
+    viewport: Viewport,
 }
 
 fn border_instance(
@@ -279,6 +306,8 @@ impl Prepared {
             matrices,
             clips,
             masks: Vec::new(),
+            extents: Vec::new(),
+            viewport,
         };
         let prefix = frame.frame.resource_updates;
         let full = [0, 0, viewport.device[0], viewport.device[1]];
@@ -561,8 +590,58 @@ impl Prepared {
                 composite,
                 backdrop,
             });
+            // A mask down to the root clip is empty outside the clip's scissor.
+            // Under another group's clip, that group's filters come first.
+            let cut = if stop == ClipId(0) {
+                scissor[effect.clip.0 as usize]
+            } else {
+                full
+            };
+            scene.extents.push(Extent {
+                // Joined with the content below.
+                content: Some(cut),
+                backdrop: backdrop.and_then(|index| {
+                    let mask = &scene.instances[index as usize];
+                    intersection(scene.ink(mask)?, cut)
+                }),
+            });
+        }
+        let mut ink = vec![None; scene.extents.len()];
+        for batch in &scene.batches {
+            let slot = &mut ink[batch.effect.0 as usize];
+            *slot = join(*slot, batch.ink);
+        }
+        // A node's parent precedes it, so children are complete first.
+        for index in (1..ink.len()).rev() {
+            let effect = &props.effects[index];
+            let reach = Filter::total_reach(&effect.filters, viewport.scale);
+            let extent = &mut scene.extents[index];
+            extent.content = ink[index]
+                .zip(extent.content)
+                .and_then(|(ink, cut)| intersection(outset(ink, reach, viewport.device), cut));
+            let parent = effect.parent.0 as usize;
+            ink[parent] = join(ink[parent], extent.all());
         }
         Ok(scene)
+    }
+
+    /// The device pixels that the vertex quad of `instance` can touch, with
+    /// two more on each side for f32 vertex arithmetic and raster rounding.
+    fn ink(&self, instance: &Instance) -> Option<PixelRect> {
+        let [x, y, w, h] = instance.bounds;
+        let world = self.matrices[instance.flags[0] as usize];
+        let scale = self.viewport.scale as f32;
+        project_bounds(Rect::new(x, y, w, h), world)
+            // Past this, f32 vertices are too coarse for the margin.
+            .filter(|quad| {
+                [quad.origin.x, quad.origin.y, quad.max_x(), quad.max_y()]
+                    .iter()
+                    .all(|edge| (edge * scale).abs() <= 1_048_576.0)
+            })
+            .map_or(
+                Some([0, 0, self.viewport.device[0], self.viewport.device[1]]),
+                |quad| pixel_bounds(inflate(quad, 2.0 / scale), self.viewport, false),
+            )
     }
 
     fn push_mask(
@@ -593,6 +672,9 @@ impl Prepared {
 
     fn push(&mut self, instance: Instance, effect: EffectId, texture: usize, scissor: [u32; 4]) {
         let index = self.instances.len() as u32;
+        let ink = self
+            .ink(&instance)
+            .and_then(|ink| intersection(ink, scissor));
         self.instances.push(instance);
         if let Some(last) = self.batches.last_mut()
             && last.effect == effect
@@ -600,12 +682,14 @@ impl Prepared {
             && last.scissor == scissor
         {
             last.indices.end += 1;
+            last.ink = join(last.ink, ink);
         } else {
             self.batches.push(Batch {
                 indices: index..index + 1,
                 effect,
                 texture,
                 scissor,
+                ink,
             });
         }
     }

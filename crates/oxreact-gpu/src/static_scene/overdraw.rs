@@ -118,7 +118,7 @@ impl Overdraw {
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        raster: &super::BoundRaster<'_>,
+        raster: &mut super::BoundRaster<'_>,
         batches: &[Batch],
         size: [u32; 2],
     ) -> Target {
@@ -147,7 +147,13 @@ impl Overdraw {
                 })],
                 ..Default::default()
             });
-            raster.draw_with(&self.count, &mut pass, batches, [0, 0, size[0], size[1]], 0);
+            raster.draw_with(
+                device,
+                &self.count,
+                &mut pass,
+                batches,
+                [0, 0, size[0], size[1]],
+            );
         }
         let heat = Target::new(device, size);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {

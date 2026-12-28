@@ -413,7 +413,7 @@ The shaders are in `crates/oxreact-gpu/shaders/`. One shader, `static.wgsl`, dra
 
 **Batching.** Items are in stacking order. Adjacent items share a draw when they use the same pipeline and bind group. An item may join an earlier batch out of order if its bounds overlap nothing drawn in between, which keeps text and boxes from splitting into hundreds of draws. Opaque items skip that check: they draw front to back with a depth test, so hidden pixels cost a depth comparison instead of a fragment shader.
 
-**Tile caching.** Layers are cut into 512 × 512 device-pixel tiles kept as textures. A frame re-renders only tiles that intersect damage. Scrolling a static list moves tiles and renders only the strip entering the viewport.
+**Tile caching.** Layers are cut into 512 × 512 device-pixel tiles kept as textures. A frame re-renders only tiles that intersect damage. An effect group’s offscreen surface covers only the pixels its content paints in the area being drawn, plus what its filters read around them, and comes from a pool. Scrolling a static list moves tiles and renders only the strip entering the viewport.
 
 **Color and antialiasing.** Blending happens in sRGB-encoded space, with `Rgba8Unorm` and `Bgra8Unorm` targets rather than the `*Srgb` formats, because browsers blend that way and designs are tuned against it. Edges get analytic coverage from SDFs, so no MSAA is needed.
 

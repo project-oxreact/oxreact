@@ -9,7 +9,7 @@ use super::{
     Target,
     color::{premul, srgb},
     texture_entry,
-    tiles::PixelRect,
+    tiles::{PixelRect, copy, intersection, outset},
 };
 use crate::SCENE_FORMAT;
 
@@ -19,6 +19,84 @@ pub(super) struct Params {
     options: [u32; 4],
     values: [f32; 4],
     color: [f32; 4],
+    origins: [[i32; 2]; 4],
+}
+
+/// Sides of pooled surfaces are multiples of this, so groups of about the
+/// same size share one.
+const SURFACE_STEP: u32 = 64;
+/// Frames a pooled surface may go unused before it is freed.
+const SURFACE_FRAMES: u32 = 30;
+
+/// A render target that covers `area` of the frame's device pixels.
+#[derive(Debug)]
+pub(super) struct Surface {
+    pub target: Target,
+    pub area: PixelRect,
+}
+
+impl Surface {
+    fn origin(&self) -> [i32; 2] {
+        [self.area[0] as i32, self.area[1] as i32]
+    }
+
+    /// Copy the part of `from` that both surfaces cover.
+    pub fn copy_from(&self, encoder: &mut wgpu::CommandEncoder, from: &Self) {
+        let Some([x, y, w, h]) = intersection(self.area, from.area) else {
+            return;
+        };
+        copy(
+            encoder,
+            &from.target,
+            [x - from.area[0], y - from.area[1]],
+            &self.target,
+            [x - self.area[0], y - self.area[1], w, h],
+        );
+    }
+}
+
+/// Offscreen surfaces of effect groups, reused within a frame and across
+/// frames. A frame's passes run in order, so a surface is free again as soon
+/// as the pass that reads it is encoded.
+#[derive(Debug, Default)]
+pub(super) struct Surfaces {
+    free: Vec<(Target, u32)>,
+}
+
+impl Surfaces {
+    /// A surface covering at least `area` of a frame of `size`. It holds
+    /// earlier pixels. It passes the frame's edge on no side, and ends at the
+    /// edge wherever `area` does.
+    pub fn take(&mut self, device: &wgpu::Device, area: PixelRect, size: [u32; 2]) -> Surface {
+        let side = |axis: usize| {
+            area[axis + 2]
+                .next_multiple_of(SURFACE_STEP)
+                .min(size[axis])
+        };
+        let [w, h] = [side(0), side(1)];
+        let area = [area[0].min(size[0] - w), area[1].min(size[1] - h), w, h];
+        let known = self
+            .free
+            .iter()
+            .position(|(target, _)| [target.texture.width(), target.texture.height()] == [w, h]);
+        let target = match known {
+            Some(index) => self.free.swap_remove(index).0,
+            None => Target::new(device, [w, h]),
+        };
+        Surface { target, area }
+    }
+
+    pub fn put(&mut self, surface: Surface) {
+        self.free.push((surface.target, 0));
+    }
+
+    /// Free the surfaces that recent frames did not use.
+    pub fn end_frame(&mut self) {
+        self.free.retain_mut(|(_, unused)| {
+            *unused += 1;
+            *unused <= SURFACE_FRAMES
+        });
+    }
 }
 
 impl Params {
@@ -71,7 +149,7 @@ impl Params {
         Self {
             options: [9, 0, 0, 0],
             values: [alpha, origin[0] as f32, origin[1] as f32, 0.0],
-            color: [0.0; 4],
+            ..Self::zeroed()
         }
     }
 }
@@ -168,6 +246,33 @@ impl Effects {
         self.draw_in(device, encoder, target, inputs, params, over, None);
     }
 
+    /// Draw into `area` of the frame, which `target` covers. Pixels of the
+    /// target outside `area` keep their value.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Surface,
+        inputs: [&Surface; 3],
+        mut params: Params,
+        over: bool,
+        area: PixelRect,
+    ) {
+        let [source, backdrop, mask] = inputs;
+        params.origins = [target, source, backdrop, mask].map(Surface::origin);
+        let [x, y, w, h] = area;
+        self.draw_in(
+            device,
+            encoder,
+            &target.target,
+            inputs.map(|input| &input.target.view),
+            params,
+            over,
+            Some([x - target.area[0], y - target.area[1], w, h]),
+        );
+    }
+
     /// Like `draw`, limited to `area` of the target when one is given.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_in(
@@ -209,7 +314,7 @@ impl Effects {
         });
         let mut pass = target.pass(
             encoder,
-            if over {
+            if over || area.is_some() {
                 wgpu::LoadOp::Load
             } else {
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -221,26 +326,6 @@ impl Effects {
         pass.set_pipeline(if over { &self.over } else { &self.replace });
         pass.set_bind_group(0, &bind, &[]);
         pass.draw(0..3, 0..1);
-    }
-
-    pub fn filter<'a>(
-        &'a self,
-        device: &'a wgpu::Device,
-        encoder: &'a mut wgpu::CommandEncoder,
-        source: Target,
-        size: [u32; 2],
-        scale: f32,
-        backdrop: bool,
-    ) -> Filters<'a> {
-        Filters {
-            effects: self,
-            device,
-            encoder,
-            source,
-            size,
-            scale,
-            backdrop,
-        }
     }
 
     pub fn canvas_text_coverage(
@@ -305,15 +390,28 @@ impl Effects {
             false,
         );
         let filters: Vec<_> = filters.iter().copied().map(Filter::from).collect();
-        let filtered = self
-            .filter(device, &mut encoder, premultiplied, size, 1.0, false)
-            .apply(&filters);
+        let area = [0, 0, size[0], size[1]];
+        let premultiplied = Surface {
+            target: premultiplied,
+            area,
+        };
+        let filtered = Filters {
+            effects: self,
+            device,
+            encoder: &mut encoder,
+            surfaces: &mut Surfaces::default(),
+            size,
+            scale: 1.0,
+            backdrop: false,
+        }
+        .apply(&premultiplied, &filters, area)
+        .unwrap_or(premultiplied);
         let straight = Target::new(device, size);
         self.draw(
             device,
             &mut encoder,
             &straight,
-            [&filtered.view; 3],
+            [&filtered.target.view; 3],
             Params {
                 options: [7, 0, 0, 0],
                 ..Params::zeroed()
@@ -325,21 +423,35 @@ impl Effects {
     }
 }
 
+/// Applies a filter list to one surface.
 pub(super) struct Filters<'a> {
-    effects: &'a Effects,
-    device: &'a wgpu::Device,
-    encoder: &'a mut wgpu::CommandEncoder,
-    source: Target,
-    size: [u32; 2],
-    scale: f32,
-    backdrop: bool,
+    pub effects: &'a Effects,
+    pub device: &'a wgpu::Device,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    pub surfaces: &'a mut Surfaces,
+    /// The frame's extent. Filters see nothing outside it.
+    pub size: [u32; 2],
+    pub scale: f32,
+    pub backdrop: bool,
 }
 
 impl Filters<'_> {
-    pub fn apply(mut self, filters: &[Filter]) -> Target {
-        for operation in filters {
-            match *operation {
-                Filter::Blur(sigma) => self.source = self.blur(sigma),
+    /// The result of `filters` in `area`, or `None` when there are none.
+    /// `source` must cover `area` and the filters' total reach around it.
+    pub fn apply(
+        &mut self,
+        source: &Surface,
+        filters: &[Filter],
+        area: PixelRect,
+    ) -> Option<Surface> {
+        let mut last: Option<Surface> = None;
+        for (index, operation) in filters.iter().enumerate() {
+            // What the filters after this one still read.
+            let rest = Filter::total_reach(&filters[index + 1..], f64::from(self.scale));
+            let area = outset(area, rest, self.size);
+            let source = last.as_ref().unwrap_or(source);
+            let next = match *operation {
+                Filter::Blur(sigma) => self.blur(source, sigma, area),
                 Filter::DropShadow(shadow) | Filter::TextShadow(shadow) => {
                     let shadow_only = matches!(operation, Filter::TextShadow(_));
                     let sigma = if shadow_only {
@@ -347,7 +459,12 @@ impl Filters<'_> {
                     } else {
                         shadow.blur
                     };
-                    let blurred = self.blur(sigma);
+                    let offset = Filter::DropShadow(oxreact_paint::Shadow {
+                        blur: 0.0,
+                        ..shadow
+                    });
+                    let read = outset(area, offset.reach(f64::from(self.scale)), self.size);
+                    let blurred = self.blur(source, sigma, read);
                     let params = Params {
                         options: [3, shadow_only as u32, 0, 0],
                         values: [
@@ -357,8 +474,11 @@ impl Filters<'_> {
                             0.0,
                         ],
                         color: premul(srgb(shadow.color)),
+                        ..Params::zeroed()
                     };
-                    self.source = self.pass(params, &blurred.view);
+                    let shadowed = self.pass(params, source, &blurred, area);
+                    self.surfaces.put(blurred);
+                    shadowed
                 }
                 _ => {
                     let (kind, value) = match *operation {
@@ -374,50 +494,55 @@ impl Filters<'_> {
                             unreachable!()
                         }
                     };
-                    self.source = self.pass(
-                        Params {
-                            options: [1, kind, 0, 0],
-                            ..Params::opacity(value)
-                        },
-                        &self.source.view.clone(),
-                    );
+                    let params = Params {
+                        options: [1, kind, 0, 0],
+                        ..Params::opacity(value)
+                    };
+                    self.pass(params, source, source, area)
                 }
+            };
+            if let Some(used) = last.replace(next) {
+                self.surfaces.put(used);
             }
         }
-        self.source
+        last
     }
 
-    fn blur(&mut self, sigma: f32) -> Target {
+    fn blur(&mut self, source: &Surface, sigma: f32, area: PixelRect) -> Surface {
         if sigma <= 0.0 {
-            return self.source.clone();
+            let same = self.surfaces.take(self.device, area, self.size);
+            same.copy_from(self.encoder, source);
+            return same;
         }
         let mut params = Params {
             options: [2, 0, self.backdrop as u32, 0],
             ..Params::opacity(sigma * self.scale)
         };
-        let horizontal = self.pass(params, &self.source.view.clone());
+        let reach = Filter::Blur(sigma).reach(f64::from(self.scale));
+        let [_, y, _, h] = outset(area, reach, self.size);
+        let horizontal = self.pass(params, source, source, [area[0], y, area[2], h]);
         params.options[1] = 1;
-        let vertical = Target::new(self.device, self.size);
-        self.effects.draw(
-            self.device,
-            self.encoder,
-            &vertical,
-            [&horizontal.view; 3],
-            params,
-            false,
-        );
+        let vertical = self.pass(params, &horizontal, &horizontal, area);
+        self.surfaces.put(horizontal);
         vertical
     }
 
-    fn pass(&mut self, params: Params, secondary: &wgpu::TextureView) -> Target {
-        let target = Target::new(self.device, self.size);
-        self.effects.draw(
+    fn pass(
+        &mut self,
+        params: Params,
+        source: &Surface,
+        secondary: &Surface,
+        area: PixelRect,
+    ) -> Surface {
+        let target = self.surfaces.take(self.device, area, self.size);
+        self.effects.compose(
             self.device,
             self.encoder,
             &target,
-            [&self.source.view, secondary, secondary],
+            [source, secondary, secondary],
             params,
             false,
+            area,
         );
         target
     }
@@ -428,6 +553,30 @@ mod tests {
     use super::*;
     use crate::{StaticRenderer, readback_rgba};
     use oxreact_canvas::TextPaint;
+
+    #[test]
+    fn pooled_surfaces_end_at_the_frame_and_are_reused_until_they_go_stale() {
+        if std::env::var("OXREACT_GPU_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        let renderer = pollster::block_on(StaticRenderer::headless()).unwrap();
+        let device = renderer.device();
+        let mut surfaces = Surfaces::default();
+        let size = [1000, 40];
+        let edge = surfaces.take(device, [930, 5, 70, 35], size);
+        assert_eq!(edge.area, [872, 0, 128, 40]);
+        let first = edge.target.texture.clone();
+        surfaces.put(edge);
+        surfaces.end_frame();
+        let again = surfaces.take(device, [3, 0, 100, 40], size);
+        assert_eq!(again.area, [3, 0, 128, 40]);
+        assert!(again.target.texture == first);
+        surfaces.put(again);
+        for _ in 0..=SURFACE_FRAMES {
+            surfaces.end_frame();
+        }
+        assert!(surfaces.free.is_empty());
+    }
 
     #[test]
     fn canvas_text_uses_the_foreground_to_correct_glyph_coverage() {

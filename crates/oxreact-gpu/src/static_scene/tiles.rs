@@ -139,7 +139,22 @@ pub(super) fn intersection(a: PixelRect, b: PixelRect) -> Option<PixelRect> {
     (right > x && bottom > y).then(|| [x, y, right - x, bottom - y])
 }
 
-fn pixel_bounds(rect: Rect, viewport: Viewport, aligned: bool) -> Option<PixelRect> {
+/// `area` grown by `reach` pixels on every side, inside a viewport of `size`.
+pub(super) fn outset([x, y, w, h]: PixelRect, reach: u32, size: [u32; 2]) -> PixelRect {
+    let [left, top] = [x.saturating_sub(reach), y.saturating_sub(reach)];
+    let right = (x + w).saturating_add(reach).min(size[0]);
+    let bottom = (y + h).saturating_add(reach).min(size[1]);
+    [left, top, right - left, bottom - top]
+}
+
+pub(super) fn union(a: PixelRect, b: PixelRect) -> PixelRect {
+    let [x, y] = [a[0].min(b[0]), a[1].min(b[1])];
+    let right = (a[0] + a[2]).max(b[0] + b[2]);
+    let bottom = (a[1] + a[3]).max(b[1] + b[3]);
+    [x, y, right - x, bottom - y]
+}
+
+pub(super) fn pixel_bounds(rect: Rect, viewport: Viewport, aligned: bool) -> Option<PixelRect> {
     let scale = viewport.scale;
     let [mut x, mut y, mut right, mut bottom] =
         [rect.origin.x, rect.origin.y, rect.max_x(), rect.max_y()]
